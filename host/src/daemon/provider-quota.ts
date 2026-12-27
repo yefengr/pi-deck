@@ -1,7 +1,6 @@
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import type { ProviderQuota, ProviderSnapshot, QuotaFailureReason } from '@pi-deck/protocol/control';
-import { readProviders } from '@yefengr/pi-provider-manager/managed';
+import type { ProviderQuota, ProviderSnapshot, QuotaFailureReason } from '@pi-air/protocol/control';
 import { loadManagedQuotaCredentials } from './provider-quota-credentials.js';
 import { QuotaRequestError, quotaFailureReason } from './provider-quota-errors.js';
 import type { QuotaTransport } from './provider-quota-http.js';
@@ -124,8 +123,10 @@ export class ProviderQuotas {
   }
 
   private async readSnapshot(): Promise<ProviderSnapshot | undefined> {
-    try { return await readProviders(this.dir); }
-    catch { return undefined; }
+    try {
+      const { readProviders } = await import('@yefengr/pi-provider-manager/managed');
+      return await readProviders(this.dir);
+    } catch { return undefined; }
   }
 
   members(group: string): readonly string[] | undefined {

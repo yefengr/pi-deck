@@ -1,8 +1,8 @@
 import { Button } from "@mantine/core";
 import { Info, LoaderCircle, RefreshCw } from "lucide-react";
 import { useContext, useRef, useState } from "react";
-import type { WireCommand } from "@pi-deck/protocol/session";
-import type { ThinkingLevel } from "@/lib/pi-deck/types";
+import type { WireCommand } from "@pi-air/protocol/session";
+import type { ThinkingLevel } from "@/lib/pi-air/types";
 import { useI18n } from "@/lib/i18n";
 import { matchCommands, NO_SLASH_COMMANDS, type CommandMatch, type ComposerCommand } from "@/lib/pwa/composer-slash-commands";
 import type { OperationAction } from "@/lib/pwa/operation-feedback";

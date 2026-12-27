@@ -181,7 +181,7 @@ test("native Back closes the tool reader before popstate returns, then ordinary 
   const selector = ".pwa-tool-reader[role='dialog']";
   try {
     flushSync(() => setOpened(true));
-    await expect.poll(() => window.history.state?.piDeckToolReader).toBe(true);
+    await expect.poll(() => window.history.state?.piAirToolReader).toBe(true);
     await expect.poll(() => getComputedStyle(document.querySelector(selector)!).opacity).toBe("1");
     nativePopstate();
     // 不等待轮询：UA 转场结束时目标界面必须已经提交，阅读器与遮罩都不再播放退出动画。
@@ -189,7 +189,7 @@ test("native Back closes the tool reader before popstate returns, then ordinary 
     expect(document.querySelector(".mantine-Drawer-overlay")).toBeNull();
 
     flushSync(() => setOpened(true));
-    await expect.poll(() => window.history.state?.piDeckToolReader).toBe(true);
+    await expect.poll(() => window.history.state?.piAirToolReader).toBe(true);
     await expect.poll(() => getComputedStyle(document.querySelector(selector)!).opacity).toBe("1");
     flushSync(() => setOpened(false));
     expect(document.querySelector(selector)).not.toBeNull();

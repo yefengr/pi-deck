@@ -26,7 +26,7 @@ require_clean_checkout() {
 }
 
 run_pr_browser_tests() (
-  scratch=$(mktemp -d "${TMPDIR:-/tmp}/pi-deck-macos-pr.XXXXXX")
+  scratch=$(mktemp -d "${TMPDIR:-/tmp}/pi-air-macos-pr.XXXXXX")
   trap 'rm -rf -- "$scratch"' EXIT
   report="$scratch/browser.json"
 
@@ -66,14 +66,14 @@ if [[ "$mode" == pr ]]; then
   # 一次构建为浏览器回归、Host 测试和真实 Host E2E 准备产物。
   pnpm build
   run_pr_browser_tests
-  pnpm --filter @yefengr/pi-deck test
+  pnpm --filter @yefengr/pi-air test
   pnpm --filter pwa test:e2e:host
 elif [[ "$mode" == full ]]; then
   pnpm typecheck
   pnpm lint
   pnpm build
   # Host 测试会并发拉起 SDK Worker，避免与多组 Chromium 争抢限时文件读取的执行窗口。
-  pnpm -r --filter '!pwa' --filter '!pi-deck-workspace' test
+  pnpm -r --filter '!pwa' --filter '!pi-air-workspace' test
   # 打包冒烟会重建 dist，必须等所有使用本次构建的测试退出。
   node scripts/lib/verify-macos-tests.mjs
 fi

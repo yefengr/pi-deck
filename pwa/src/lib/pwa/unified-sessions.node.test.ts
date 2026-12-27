@@ -1,7 +1,7 @@
-import type { SlotSummary } from "@pi-deck/protocol/control";
-import type { Endpoint } from "@pi-deck/protocol/outer";
+import type { SlotSummary } from "@pi-air/protocol/control";
+import type { Endpoint } from "@pi-air/protocol/outer";
 import { expect, test } from "vitest";
-import type { DiscoveredDevice } from "../pi-deck/device-discovery";
+import type { DiscoveredDevice } from "../pi-air/device-discovery";
 import type { TimelineSessionSummary } from "./timeline-store";
 import { buildUnifiedSessions, type BuildUnifiedSessionsOptions, type UnifiedSessionDeviceRead } from "./unified-sessions";
 

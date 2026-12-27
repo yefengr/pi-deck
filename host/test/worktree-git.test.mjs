@@ -10,7 +10,7 @@ import { WorktreeGit, worktreeGone, worktreeIdentity } from '../dist/daemon/work
 
 const signal = new AbortController().signal;
 const createInput = (name) => ({ mode: 'new-branch', name, branch: `feature/${name}`, base_ref: 'HEAD' });
-const failure = (code) => ({ name: 'DeckError', code, message: code });
+const failure = (code) => ({ name: 'AirError', code, message: code });
 
 function identity(path) {
   const stat = lstatSync(path, { bigint: true });
@@ -22,7 +22,7 @@ function workspace(tree) {
 }
 
 async function fixture(t) {
-  const home = await realpath(await mkdtemp(join(tmpdir(), 'deck git-')));
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'air git-')));
   t.after(() => rm(home, { recursive: true, force: true }));
   const agentDir = join(home, 'profile', 'agent');
   const managed = join(dirname(agentDir), 'worktrees');
@@ -34,8 +34,8 @@ async function fixture(t) {
     env: { HOME: home, PATH: process.env.PATH }, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8',
   }).trim();
   git(repo, 'init', '-b', 'main');
-  git(repo, 'config', 'user.name', 'Pi Deck test');
-  git(repo, 'config', 'user.email', 'deck@example.invalid');
+  git(repo, 'config', 'user.name', 'Pi Air test');
+  git(repo, 'config', 'user.email', 'air@example.invalid');
   git(repo, 'commit', '--allow-empty', '-m', 'init');
   const project = { cwd, project_id: randomUUID(), name: 'project', ...identity(cwd) };
   const env = { HOME: home, PATH: process.env.PATH, PI_CODING_AGENT_DIR: join(home, 'wrong', 'agent'),

@@ -7,7 +7,7 @@ import { Client, control, eventually, fixture, pair, session, sessionFrame } fro
 
 test('项目登记遵守卷的大小写规则，真实 Worker 可恢复，原目录被替换后拒绝启动和恢复', { timeout: 35_000 }, async (t) => {
   const f = await fixture(t);
-  const name = 'DeckProject';
+  const name = 'AirProject';
   const project = join(f.scratch, name);
   const alias = join(f.scratch, name.toLowerCase());
   mkdirSync(project);

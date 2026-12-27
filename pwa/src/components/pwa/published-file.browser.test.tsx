@@ -3,8 +3,8 @@ import { flushSync } from "react-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
 import { Modal } from "@mantine/core";
-import { PUBLISHED_FILE_TYPE, type PublishedFileDescriptor } from "@pi-deck/protocol/session";
-import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import { PUBLISHED_FILE_TYPE, type PublishedFileDescriptor } from "@pi-air/protocol/session";
+import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { renderPwa } from "@/test/browser/render";
 import { resetTextSizeStateForTest, setTextSize, TEXT_SIZE_STORAGE_KEY } from "@/lib/ui/text-size";
@@ -283,7 +283,7 @@ test("unchanged streaming text takes its formal block position, then opens and r
   await button.click();
   await expect.element(reader.getByText("Fetching…", { exact: true })).toBeVisible();
   const imageDrawer = reader.element();
-  await expect.poll(() => window.history.state?.piDeckFileReader).toBeTruthy();
+  await expect.poll(() => window.history.state?.piAirFileReader).toBeTruthy();
   expect(imageDrawer.textContent).not.toContain("result");
   h.publish({ ...linkedReady, fileName: "new.png", mimeType: "image/png", text: undefined, preview: imagePreview, url: blobUrl(imageBlob) });
   imageLoad.finish();
@@ -304,7 +304,7 @@ test("a mobile link with unknown MIME opens only a lightbox when Host identifies
   const link = h.screen.getByRole("button", { name: "Linked file" });
   h.refreshReference.mockImplementationOnce(async () => h.publish({ phase: "opening", receivedBytes: 0 }));
   await link.click();
-  await expect.poll(() => history.state?.piDeckFileReader).toBe(true);
+  await expect.poll(() => history.state?.piAirFileReader).toBe(true);
   expect(document.querySelector(".pwa-file-reader")).toBeNull();
   h.publish({ phase: "reading", receivedBytes: 0, fileName: "new.png", mimeType: "image/png", preview: imagePreview });
   await waitForFileDrawer();
@@ -315,7 +315,7 @@ test("a mobile link with unknown MIME opens only a lightbox when Host identifies
   expect([...document.querySelectorAll('[role="dialog"]')]).toEqual([surface]);
   expect(surface.hasAttribute("data-image-reader")).toBe(true);
   expect(document.querySelectorAll(".pwa-scrim")).toHaveLength(1);
-  expect(history.state?.piDeckLightbox).toBeUndefined();
+  expect(history.state?.piAirLightbox).toBeUndefined();
   history.back();
   await expect.poll(() => surface.isConnected).toBe(false);
   await expect.element(link).toHaveFocus();
@@ -331,7 +331,7 @@ test.each([true, false])("mobile reference follows verified video=%s despite the
   const link = h.screen.getByRole("button", { name: "Linked file" });
   h.refreshReference.mockImplementationOnce(async () => h.publish({ phase: "opening", receivedBytes: 0 }));
   await link.click();
-  await expect.poll(() => history.state?.piDeckFileReader).toBe(true);
+  await expect.poll(() => history.state?.piAirFileReader).toBe(true);
   if (actualVideo) {
     expect(document.querySelector(".pwa-file-reader")).toBeNull();
     h.publish({ ...mp4, phase: "reading", fileName: "report.md" });
@@ -347,7 +347,7 @@ test.each([true, false])("mobile reference follows verified video=%s despite the
     expect(document.querySelector("video, .pwa-file-reader[data-image-reader]")).toBeNull();
   }
   expect(h.refreshReference).toHaveBeenCalledOnce();
-  expect(history.state?.piDeckLightbox).toBeUndefined();
+  expect(history.state?.piAirLightbox).toBeUndefined();
   history.back();
   await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
   await expect.element(link).toHaveFocus();
@@ -474,7 +474,7 @@ test.each(["opening", "reading"] as const)("closing during %s cancels only this 
   });
   await button.click();
   await expect.element(h.screen.getByRole("dialog").getByText("Fetching…")).toBeVisible();
-  await expect.poll(() => window.history.state?.piDeckFileReader).toBeTruthy();
+  await expect.poll(() => window.history.state?.piAirFileReader).toBeTruthy();
   if (phase === "opening") await userEvent.keyboard("{Escape}");
   else history.back();
   await expect.poll(() => h.cancel.mock.calls.length).toBe(1);
@@ -504,7 +504,7 @@ test("withdrawing the reference during a download releases the reader and cancel
   await act(async () => pending.finish());
   expect(h.cancel).toHaveBeenCalledTimes(1);
   await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
-  await expect.poll(() => window.history.state?.piDeckFileReader).toBeUndefined();
+  await expect.poll(() => window.history.state?.piAirFileReader).toBeUndefined();
   expect(h.reading).toHaveBeenLastCalledWith(false);
   await h.screen.unmount();
 });
@@ -793,7 +793,7 @@ test("published Markdown shares document preview, original metadata, TOC and sav
   expect(document.querySelector(".pwa-file-reader a[download]")?.getAttribute("href")).toBe(url);
   await h.screen.getByRole("button", { name: "Close file reader" }).click();
   await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
-  await expect.poll(() => window.history.state?.piDeckFileReader).toBeFalsy();
+  await expect.poll(() => window.history.state?.piAirFileReader).toBeFalsy();
   await h.screen.unmount();
 });
 
@@ -865,10 +865,10 @@ test("system Back closes only the file reader without cancelling transfer", asyn
   await h.screen.getByRole("button", { name: "View", exact: true }).click();
   // 历史标记可能早于 Portal 挂载；先确认打开态，避免把尚未挂载误判为返回后的卸载。
   await expect.element(h.screen.getByRole("dialog", { name: descriptor.file_name, exact: true })).toBeVisible();
-  await expect.poll(() => window.history.state?.piDeckFileReader).toBeTruthy();
+  await expect.poll(() => window.history.state?.piAirFileReader).toBeTruthy();
   window.history.back();
   // 等原生返回提交后再卸载，防止 cleanup 对尚未撤回的记录再次调用 history.back()。
-  await expect.poll(() => window.history.state?.piDeckFileReader).toBeUndefined();
+  await expect.poll(() => window.history.state?.piAirFileReader).toBeUndefined();
   await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
   expect(h.cancel).not.toHaveBeenCalled();
   await h.screen.unmount();
@@ -892,7 +892,7 @@ test.each([390, 1280].flatMap(width => [false, true].map(reduce => ({ width, red
     };
     requestAnimationFrame(tick);
     await h.screen.getByRole("button", { name: "View", exact: true }).click();
-    await expect.poll(() => window.history.state?.piDeckFileReader).toBeTruthy();
+    await expect.poll(() => window.history.state?.piAirFileReader).toBeTruthy();
     await new Promise(resolve => setTimeout(resolve, 500));
     stop = true;
     if (reduce) {
@@ -1206,7 +1206,7 @@ test("reader mounts text only after its enter motion ends", async () => {
 test("native Back closes the file reader before popstate returns without cancelling transfer", async () => {
   const h = await harness({ items: [event(published())], initial: { phase: "ready", receivedBytes: 20, preview: { kind: "text" }, text: "safe content", url: blobUrl() } });
   await h.screen.getByRole("button", { name: "View", exact: true }).click();
-  await expect.poll(() => window.history.state?.piDeckFileReader).toBeTruthy();
+  await expect.poll(() => window.history.state?.piAirFileReader).toBeTruthy();
   // 注入 UA 信号但仍使用真实 React 与 Drawer；不模拟 Safari 的原生转场。
   const popstate = new PopStateEvent("popstate", { state: null });
   Object.defineProperty(popstate, "hasUAVisualTransition", { value: true });
@@ -1224,7 +1224,7 @@ test.each(["scope", "provider"] as const)("reused nonempty timeline destroys the
   const h = await harness({ items: [event(published())], initial: ready });
   const removedListener = vi.spyOn(window, "removeEventListener");
   await h.screen.getByRole("button", { name: "View", exact: true }).click();
-  await expect.poll(() => window.history.state?.piDeckFileReader).toBeTruthy();
+  await expect.poll(() => window.history.state?.piAirFileReader).toBeTruthy();
   // 阅读器先收起挂载、随后才进入，等对话框真正渲染后再取引用。
   await expect.poll(() => document.querySelector(".pwa-file-reader")).not.toBeNull();
   const oldDialog = document.querySelector<HTMLElement>(".pwa-file-reader")!;
@@ -1243,7 +1243,7 @@ test.each(["scope", "provider"] as const)("reused nonempty timeline destroys the
   await expect.poll(() => h.unpin.mock.calls.length).toBe(1);
   expect(h.unpin).toHaveBeenCalledExactlyOnceWith("publication");
   await expect.poll(() => h.reading.mock.lastCall?.[0]).toBe(false);
-  await expect.poll(() => window.history.state?.piDeckFileReader, { timeout: 5000 }).toBeUndefined();
+  await expect.poll(() => window.history.state?.piAirFileReader, { timeout: 5000 }).toBeUndefined();
   expect(removedListener.mock.calls.some(([type]) => String(type) === "popstate")).toBe(true);
   expect(focus).not.toHaveBeenCalled();
   expect(listFocus).not.toHaveBeenCalled();
@@ -1275,8 +1275,8 @@ test("same scope keeps the reader and lock across item replacement, missing stat
   // 阅读器先以收起态挂载、下一帧才打开，等对话框出现后再取引用。
   await expect.poll(() => document.querySelector(".pwa-file-reader")).not.toBeNull();
   const dialog = document.querySelector(".pwa-file-reader");
-  await expect.poll(() => window.history.state?.piDeckFileReader).toBeTruthy();
-  const marker = window.history.state.piDeckFileReader;
+  await expect.poll(() => window.history.state?.piAirFileReader).toBeTruthy();
+  const marker = window.history.state.piAirFileReader;
   h.setItems([event(published({ ...descriptor }))]);
   h.update(undefined, { canFetch: false, active: false });
   h.removeState();
@@ -1286,7 +1286,7 @@ test("same scope keeps the reader and lock across item replacement, missing stat
   expect(document.querySelector(".pwa-file-reader")).toBe(dialog);
   expect(h.reading).toHaveBeenLastCalledWith(true);
   expect(h.unpin).not.toHaveBeenCalled();
-  expect(window.history.state.piDeckFileReader).toBe(marker);
+  expect(window.history.state.piAirFileReader).toBe(marker);
   await h.screen.getByRole("button", { name: "Close file reader" }).click();
   await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
   await expect.poll(() => h.reading.mock.lastCall?.[0]).toBe(false);
@@ -1340,7 +1340,7 @@ test.each([1280, 390])("image zoom preserves 12px screen-space corners through t
     expect(screenImageRadii(picture)).toEqual(Array(8).fill(12));
     await h.screen.getByRole("button", { name: "Close file reader" }).click();
     await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
-    await expect.poll(() => window.history.state?.piDeckFileReader === true).toBe(false);
+    await expect.poll(() => window.history.state?.piAirFileReader === true).toBe(false);
   } finally {
     await h.screen.unmount();
   }
@@ -1585,7 +1585,7 @@ test("the lightbox alone owns Back and outside taps over a narrow desktop previe
   await h.screen.getByRole("button", { name: "Zoom in" }).click();
   for (const action of ["back", "outside"] as const) {
     await fullscreen.click();
-    await expect.poll(() => history.state?.piDeckLightbox).toBe(true);
+    await expect.poll(() => history.state?.piAirLightbox).toBe(true);
     const overlay = document.querySelector<HTMLElement>(".pwa-file-reader[data-image-reader]")!;
     await expect.poll(() => overlay.hasAttribute("data-pwa-moving")).toBe(false);
     expect(preview.inert).toBe(true);
@@ -1593,20 +1593,20 @@ test("the lightbox alone owns Back and outside taps over a narrow desktop previe
     if (action === "back") history.back();
     else await userEvent.click(overlay.querySelector<HTMLElement>(".pwa-file-image-stage")!, { position: { x: 4, y: 4 } });
     await expect.poll(() => overlay.isConnected).toBe(false);
-    await expect.poll(() => history.state?.piDeckLightbox).toBeUndefined();
-    expect(history.state?.piDeckFileReader).toBe(true);
+    await expect.poll(() => history.state?.piAirLightbox).toBeUndefined();
+    expect(history.state?.piAirFileReader).toBe(true);
     expect(preview.inert).toBe(false);
     expect(preview.textContent).toContain("150%");
     await expect.element(fullscreen).toHaveFocus();
   }
   await fullscreen.click();
-  await expect.poll(() => history.state?.piDeckLightbox).toBe(true);
+  await expect.poll(() => history.state?.piAirLightbox).toBe(true);
   const lightbox = document.querySelector<HTMLElement>(".pwa-file-reader[data-image-reader]")!;
   await expect.poll(() => lightbox.hasAttribute("data-pwa-moving")).toBe(false);
   lightbox.querySelector<HTMLElement>(".pwa-tool-reader-close")!.focus();
   expect(lightbox.contains(document.activeElement)).toBe(true);
   await page.viewport(390, 844);
-  await expect.poll(() => history.state?.piDeckLightbox).toBeUndefined();
+  await expect.poll(() => history.state?.piAirLightbox).toBeUndefined();
   expect(document.querySelectorAll(".pwa-file-reader")).toHaveLength(1);
   expect(preview.hasAttribute("data-image-reader")).toBe(true);
   await expect.poll(() => preview.contains(document.activeElement)).toBe(true);

@@ -1,7 +1,7 @@
 import { act as reactAct, StrictMode, useLayoutEffect } from "react";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-react";
-import { MAX_LAUNCH_COMMANDS, type LaunchWireModel } from "@pi-deck/protocol/control";
+import { MAX_LAUNCH_COMMANDS, type LaunchWireModel } from "@pi-air/protocol/control";
 import { ControlClient, ControlResponseError } from "../control/control-client";
 import { previewKey, storePreview, useProjectLaunchCatalog } from "./use-project-launch-catalog";
 import { draftChoice, savedPreview, switchLevel } from './project-model-choice';

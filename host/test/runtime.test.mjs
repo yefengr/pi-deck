@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { decodePairOk } from '@pi-deck/protocol/control';
+import { decodePairOk } from '@pi-air/protocol/control';
 import { controlRoute, withLimit } from '../../relay/test/client.mjs';
 import { Client, control, eventually, fixture, pair, session, sessionFrame, subscribe } from './fixture.mjs';
 

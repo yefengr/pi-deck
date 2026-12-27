@@ -1,6 +1,6 @@
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
-import { launchWireCommandSchema, MAX_LAUNCH_COMMANDS, type LaunchWireCommand } from '@pi-deck/protocol/control';
-import { commandNameSchema, MAX_COMMANDS, type WireCommand } from '@pi-deck/protocol/session';
+import { launchWireCommandSchema, MAX_LAUNCH_COMMANDS, type LaunchWireCommand } from '@pi-air/protocol/control';
+import { commandNameSchema, MAX_COMMANDS, type WireCommand } from '@pi-air/protocol/session';
 import { commandDescription } from './command-description.js';
 import type { Sdk } from './runtime.js';
 

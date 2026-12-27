@@ -3,7 +3,7 @@ import { useLayoutEffect } from "react";
 /** 可视高度比同宽度的无键盘基准矮出这么多才认定软键盘弹出；浏览器工具栏伸缩只有几十 px，iPad 外接键盘的快捷栏约 55px。 */
 const KEYBOARD_MIN_HEIGHT = 120;
 export const SOFT_KEYBOARD_ATTRIBUTE = "data-soft-keyboard";
-export const SOFT_KEYBOARD_BASELINE_KEY = "pi-deck-soft-keyboard-baselines";
+export const SOFT_KEYBOARD_BASELINE_KEY = "pi-air-soft-keyboard-baselines";
 
 /** open：已检测到软键盘，输入区随即停靠。 */
 export type SoftKeyboardState = "open";

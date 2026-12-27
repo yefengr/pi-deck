@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { MAX_FRAGMENT_BYTES, TOOL_DETAIL_LEASE_MS, type ClientFrame, type ServerFrame } from "@pi-deck/protocol/session";
+import { MAX_FRAGMENT_BYTES, TOOL_DETAIL_LEASE_MS, type ClientFrame, type ServerFrame } from "@pi-air/protocol/session";
 import type { TimelineRuntime } from "./runtime.js";
 import type { DetailResult } from "./tool_detail_source.js";
 import { toolDetailStore } from "./tool_detail_store.js";

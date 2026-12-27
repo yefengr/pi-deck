@@ -4,7 +4,7 @@ import { isAbsolute, join } from 'node:path';
 import { PersistentIdentities, samePersistentIdentity } from './filesystem-identity.js';
 import { readPrivateFile, writePrivateFileAtomic } from './store-files.js';
 import { STATE_FILE, STATE_MAX_BYTES } from './store-types.js';
-import { DeckError, type Slot, type Store } from './store.js';
+import { AirError, type Slot, type Store } from './store.js';
 import { LIVE_STATES } from './supervisor-journal.js';
 import { firstLine } from './session-header.js';
 import { canonicalizeDirectory, canonicalizeSessionFile, readDirectoryIdentity } from './supervisor-paths.js';
@@ -107,16 +107,16 @@ export function rebindProject(
   store: Store, agentDir: string, projectId: string, apply: boolean, identities = new PersistentIdentities(),
 ): RebindSummary {
   const project = store.state.projects.find((candidate) => candidate.project_id === projectId);
-  if (!project) throw new DeckError('not_found');
+  if (!project) throw new AirError('not_found');
   const slots = store.state.slots.filter((slot) => slot.project_id === projectId);
-  if (slots.some((slot) => LIVE_STATES.has(slot.state))) throw new DeckError('stop_workers_first');
+  if (slots.some((slot) => LIVE_STATES.has(slot.state))) throw new AirError('stop_workers_first');
 
   const current = readDirectoryIdentity(project.cwd, 'project_unavailable');
-  if (current.path !== project.cwd || current.ino !== project.ino) throw new DeckError('project_unavailable');
+  if (current.path !== project.cwd || current.ino !== project.ino) throw new AirError('project_unavailable');
   const persistentIdentity = identities.read(current.path, `${current.dev}:${current.ino}`, 'directory', 'project_unavailable');
-  if (!persistentIdentity || persistentIdentity.ino !== current.ino) throw new DeckError('project_identity_unavailable');
+  if (!persistentIdentity || persistentIdentity.ino !== current.ino) throw new AirError('project_identity_unavailable');
   if (project.persistentIdentity && !samePersistentIdentity(project.persistentIdentity, persistentIdentity)) {
-    throw new DeckError('project_unavailable');
+    throw new AirError('project_unavailable');
   }
 
   const sessions = slots.some((slot) => slot.state !== 'unknown') ? sessionsDirectory(agentDir) : undefined;
@@ -135,9 +135,9 @@ export function rebindProject(
   if (!apply || (!projectChanged && !slotChanges.size)) return summary;
 
   const latest = readDirectoryIdentity(project.cwd, 'project_unavailable');
-  if (latest.path !== current.path || latest.dev !== current.dev || latest.ino !== current.ino) throw new DeckError('project_unavailable');
+  if (latest.path !== current.path || latest.dev !== current.dev || latest.ino !== current.ino) throw new AirError('project_unavailable');
   const latestPersistent = identities.read(latest.path, `${latest.dev}:${latest.ino}`, 'directory', 'project_unavailable');
-  if (!latestPersistent || !samePersistentIdentity(persistentIdentity, latestPersistent)) throw new DeckError('project_unavailable');
+  if (!latestPersistent || !samePersistentIdentity(persistentIdentity, latestPersistent)) throw new AirError('project_unavailable');
   summary.backup = backupState(store);
   store.update((draft) => {
     if (projectChanged) {

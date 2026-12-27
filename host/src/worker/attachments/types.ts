@@ -1,4 +1,4 @@
-import type { AttachmentDescriptor, AttachmentPreview } from "@pi-deck/protocol/session";
+import type { AttachmentDescriptor, AttachmentPreview } from "@pi-air/protocol/session";
 import type { FileHandle } from "node:fs/promises";
 
 export type AttachmentErrorCode = "invalid_scope" | "not_found" | "invalid_upload" | "too_large" |

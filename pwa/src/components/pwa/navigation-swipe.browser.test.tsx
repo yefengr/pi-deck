@@ -75,7 +75,7 @@ async function returned() {
 
 beforeEach(async () => {
   window.history.replaceState({ swipeBase: marker }, "", "/app");
-  window.localStorage.removeItem("pi-deck-sidebar-collapsed");
+  window.localStorage.removeItem("pi-air-sidebar-collapsed");
   window.getSelection()?.removeAllRanges();
   await page.viewport(390, 700);
   await enableTouch();
@@ -84,9 +84,9 @@ afterEach(async () => {
   await resetTouch();
   vi.restoreAllMocks();
   window.getSelection()?.removeAllRanges();
-  if (window.history.state?.piDeckSettings) {
+  if (window.history.state?.piAirSettings) {
     window.history.back();
-    await expect.poll(() => window.history.state?.piDeckSettings).toBeUndefined();
+    await expect.poll(() => window.history.state?.piAirSettings).toBeUndefined();
   }
   await mounted?.unmount();
   mounted = undefined;
@@ -129,7 +129,7 @@ test("G2 chooser and remove-pairing confirmation keep the underlying navigation 
 test("G3 synthetic settings swipe reuses workspace history return and restores focus", async () => {
   const { screen } = await setup();
   await openSettings();
-  expect(window.history.state.piDeckSettings.origin).toEqual({ kind: "workspace" });
+  expect(window.history.state.piAirSettings.origin).toEqual({ kind: "workspace" });
   syntheticSwipe(settingsCopy());
   await returned();
   await expect.element(screen.getByRole("button", { name: "Open navigation" })).toHaveFocus();
@@ -142,7 +142,7 @@ test.each(["synthetic", "CDP"] as const)("G3 %s settings return restores expande
   const scrollTop = navigationScroll().scrollTop;
   await screen.getByRole("button", { name: "Open settings" }).click();
   await expect.poll(() => root().hasAttribute("data-view-transition")).toBe(false);
-  expect(window.history.state.piDeckSettings.origin).toEqual({ kind: "navigation", scrollTop });
+  expect(window.history.state.piAirSettings.origin).toEqual({ kind: "navigation", scrollTop });
   if (mode === "synthetic") {
     syntheticCapture(settings());
     syntheticSwipe(settingsCopy());
@@ -166,7 +166,7 @@ test("G3 stays disabled while page transition is paused, then works once state s
   syntheticSwipe(settingsCopy());
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
   expect(settingsOpen()).toBe(true);
-  expect(window.history.state.piDeckSettings).toBeDefined();
+  expect(window.history.state.piAirSettings).toBeDefined();
   animations.forEach((animation) => animation.finish());
   await expect.poll(() => root().hasAttribute("data-view-transition")).toBe(false);
   syntheticSwipe(settingsCopy());
@@ -223,7 +223,7 @@ test("G3 CDP settings vertical drag scrolls without returning, then description 
   await touchDrag(touchOrigin(scroll, 360, 590), 0, -190);
   await expect.poll(() => scroll.scrollTop).toBeGreaterThan(20);
   expect(settingsOpen()).toBe(true);
-  expect(window.history.state.piDeckSettings).toBeDefined();
+  expect(window.history.state.piAirSettings).toBeDefined();
   scroll.scrollTop = 0;
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
   await touchDrag(touchOrigin(settingsCopy(), 32), 130, 0);

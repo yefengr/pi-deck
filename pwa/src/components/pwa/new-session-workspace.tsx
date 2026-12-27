@@ -1,7 +1,7 @@
 import { Button, Menu, UnstyledButton } from "@mantine/core";
 import { Check, ChevronDown, Computer, Folder } from "lucide-react";
 import type { KeyboardEvent, Ref } from "react";
-import type { ProjectSummary, WorktreeSummary } from "@pi-deck/protocol/control";
+import type { ProjectSummary, WorktreeSummary } from "@pi-air/protocol/control";
 import type { ControlClient } from "@/lib/control/control-client";
 import { WorktreePicker } from "./worktree-picker";
 import { BrandMark } from "@/components/pwa/brand-mark";

@@ -7,7 +7,7 @@ import { autoSessionTitle } from './auto-session-title.js';
 // 仅随本次工具调用传到同步认领的总线请求，不把标题拼入任务正文。
 export const worktreeTitle = new AsyncLocalStorage<string | undefined>();
 
-export function registerDeckWorktree(pi: ExtensionAPI): void {
+export function registerAirWorktree(pi: ExtensionAPI): void {
   registerManagedWorktree({ ...pi, registerTool(tool) {
     if (tool.name !== 'worktree_create') return pi.registerTool(tool);
     if (!Type.IsObject(tool.parameters)) throw new Error('工作树创建参数格式无效');

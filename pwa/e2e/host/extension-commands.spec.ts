@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { inner, observeWire, pairPage, prepareContext, startWorld, submitFirstMessage } from "./fixture";
 
-const COMMAND = "/deck-extension-fixture";
+const COMMAND = "/air-extension-fixture";
 const EXTENSION_INPUT = "Synthetic user input from the extension";
 
 test("真实 Host：扩展命令可发现、忙时只排队、不伪造原生用户消息", async ({ browser }) => {
@@ -27,7 +27,7 @@ test("真实 Host：扩展命令可发现、忙时只排队、不伪造原生用
     const send = page.getByRole("button", { name: "发送消息", exact: true });
     await expect.poll(() => typeof world.inputs[0]?.release).toBe("function");
 
-    await input.pressSequentially("/deck-ext");
+    await input.pressSequentially("/air-ext");
     await page.getByRole("region", { name: "Pi 命令", exact: true }).getByRole("button", { name: COMMAND, exact: true }).click();
     await expect(input).toHaveValue(`${COMMAND} `);
     expect(world.inputs).toHaveLength(1);

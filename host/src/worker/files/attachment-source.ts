@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstat, readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SessionManager } from '@earendil-works/pi-coding-agent';
-import type { AttachmentDescriptor } from '@pi-deck/protocol/session';
+import type { AttachmentDescriptor } from '@pi-air/protocol/session';
 import { safeAttachmentFileName } from '../attachments/storage-path.js';
 import { attachmentRecords } from '../timeline/attachment_content.js';
 

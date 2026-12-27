@@ -1,4 +1,4 @@
-import type { AttachmentDescriptor, ClientFrame, ServerFrame } from "@pi-deck/protocol/session";
+import type { AttachmentDescriptor, ClientFrame, ServerFrame } from "@pi-air/protocol/session";
 import type { TimelineScope } from "./timeline-runtime";
 
 export type AttachmentCapability = {

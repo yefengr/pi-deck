@@ -2,10 +2,11 @@ import { useState, type ComponentProps } from "react";
 import { QuotaTransportDisconnected } from "@/lib/control/provider-quota-subscription";
 import { afterEach, expect, test, vi } from "vitest";
 import { cleanup } from "vitest-browser-react";
-import type { ProviderQuota, ProviderQuotaEvent } from "@pi-deck/protocol/control";
+import type { ProviderQuota, ProviderQuotaEvent } from "@pi-air/protocol/control";
 import { renderPwa } from "@/test/browser/render";
 import { enableTouch, resetTouch } from "@/test/browser/swipe";
 import { setLanguagePreference } from "@/lib/i18n";
+import { FINE_POINTER_QUERY } from "@/lib/ui/viewport-queries";
 import { ProviderQuotaSection as QuotaSection } from "./provider-quota-section";
 import { useProviderQuota, type ProviderQuotaSource } from "./provider-quota";
 
@@ -47,6 +48,24 @@ const items = () => Array.from(document.querySelectorAll(".pwa-provider-quota-it
 const alerts = () => Array.from(document.querySelectorAll(".pwa-provider-quota-alerts li"))
   .filter(row => row.closest(".pwa-collapse")?.hasAttribute("data-open")).map(row => row.textContent);
 
+const quotaRowGap = 4;
+const refreshEdgeInset = 2;
+
+function refreshBounds(button: Element) {
+  // 依据设计按输入能力推导；Linux Chromium 关闭触控模拟后可能仍报告粗指针。
+  const fineOnly = matchMedia(FINE_POINTER_QUERY).matches && !matchMedia("(any-pointer: coarse)").matches;
+  const size = fineOnly ? 24 : 28;
+  const box = button.getBoundingClientRect();
+  expect(box.width).toBe(size);
+  expect(box.height).toBe(size);
+  return box;
+}
+
+function headingGridOffset(heading: DOMRect, refresh: DOMRect) {
+  // 按钮借用上下各 4px；剩余高度若超过标题单行高度，居中标题会产生亚像素偏移。
+  return Math.max(0, refresh.height - 2 * quotaRowGap - heading.height) / 2;
+}
+
 function renderFoldableQuota(source: ReturnType<typeof quotaFixture>, onFillingChange?: (filling: boolean) => void) {
   function FoldableQuota() {
     const [collapsed, setCollapsed] = useState(false);
@@ -86,20 +105,20 @@ test("shows separate account IDs, actual Codex windows, multiple currencies and 
   expect(plan.textContent).toContain("Monthly · Used64.80 / 100.00 USD");
   expect(noAmounts.textContent).toBe("Other relayUnlimited");
   const refreshButton = screen.getByRole("button", { name: "Refresh quotas" }).element();
-  const box = refreshButton.getBoundingClientRect();
-  expect(box.width).toBe(24);
-  expect(box.height).toBe(24);
+  const box = refreshBounds(refreshButton);
   const heading = screen.getByRole("heading", { name: "Quotas" }).element().getBoundingClientRect();
   const account = first.querySelector(".pwa-provider-quota-summary")!;
   const accountBounds = account.getBoundingClientRect();
   const meter = first.querySelector(".pwa-provider-quota-meter")!.getBoundingClientRect();
   expect(meter.height).toBe(3);
   expect(heading.top + heading.height / 2).toBeCloseTo(box.top + box.height / 2, 0);
-  expect(accountBounds.top - heading.bottom).toBe(4);
+  expect(accountBounds.top - heading.bottom).toBeCloseTo(quotaRowGap + headingGridOffset(heading, box), 1);
   expect(accountBounds.top).toBeGreaterThanOrEqual(box.bottom);
   expect(account.lastElementChild!.getBoundingClientRect().right).toBeCloseTo(meter.right, 0);
-  // 取圆形热区的中心和四边中点，圆角外部不属于命中区。
-  for (const [x, y] of [[12, 12], [12, 2], [2, 12], [22, 12], [12, 22]]) {
+  // 检查实际热区的中心和四边中点，不采样圆角外部。
+  const center = box.width / 2;
+  const insideFarEdge = box.width - refreshEdgeInset;
+  for (const [x, y] of [[center, center], [center, refreshEdgeInset], [refreshEdgeInset, center], [insideFarEdge, center], [center, insideFarEdge]]) {
     expect(document.elementFromPoint(box.left + x, box.top + y)?.closest("button")).toBe(refreshButton);
   }
   expect(refreshButton.hasAttribute("title")).toBe(false);
@@ -142,9 +161,7 @@ for (const language of ["en", "zh"] as const) {
     expect(times.map((time) => time.parentElement?.textContent?.replace(/\s+/g, " "))).toEqual(zh
       ? ["12/27 10:29 重置", `${year + 1}/1/2 14:05 重置`]
       : ["Resets Dec 27, 10:29 AM", `Resets Jan 2, ${year + 1}, 2:05 PM`]);
-    const box = section.getByRole("button", { name: zh ? "刷新额度" : "Refresh quotas" }).element().getBoundingClientRect();
-    expect(box.width).toBe(24);
-    expect(box.height).toBe(24);
+    refreshBounds(section.getByRole("button", { name: zh ? "刷新额度" : "Refresh quotas" }).element());
   });
 
   test(`shows only low quota windows by account and keeps live values through a desktop fold (${language})`, async () => {
@@ -223,10 +240,11 @@ test("shows pending rows in reset order and keeps the fast result while the slow
   await expect.element(screen.getByText("Checking quotas…")).not.toBeInTheDocument();
 });
 
-for (const touch of [false, true]) test(`first balance aligns at the right edge below refresh (${touch ? "touch" : "mouse"})`, async ({ onTestFinished }) => {
-  if (touch) {
+for (const emulateTouch of [false, true]) test(`first balance aligns at the right edge below refresh (${emulateTouch ? "touch" : "without enabling touch"})`, async ({ onTestFinished }) => {
+  if (emulateTouch) {
     await enableTouch();
     onTestFinished(resetTouch);
+    expect(matchMedia("(any-pointer: coarse)").matches).toBe(true);
   }
   const accountName = "Synthetic finance wallet with a very long account name";
   const source = quotaFixture([entry(21, accountName, { kind: "deepseek", balances: [{ currency: "CNY", balance: 58.2 }] }), codex]);
@@ -235,21 +253,30 @@ for (const touch of [false, true]) test(`first balance aligns at the right edge 
   </ProviderQuotaSection></div>);
   const account = screen.getByRole("button", { name: accountName, exact: true });
   await expect.element(account).toBeVisible();
-  const refresh = screen.getByRole("button", { name: "Refresh quotas" }).element();
-  const box = refresh.getBoundingClientRect();
+  const refresh = screen.getByRole("button", { name: "Refresh quotas" });
+  const button = refresh.element();
+  const box = refreshBounds(button);
   const balance = screen.getByText("58.20 CNY", { exact: true }).element();
   const [first, next] = items().map(item => item.getBoundingClientRect());
-  const heading = screen.getByRole("heading", { name: "Quotas" }).element().getBoundingClientRect();
+  const title = screen.getByRole("heading", { name: "Quotas" }).element();
+  const heading = title.getBoundingClientRect();
   const previous = document.querySelector("[data-last-detail]")!.getBoundingClientRect();
-  const quota = refresh.closest(".pwa-provider-quota")!;
+  const quota = button.closest(".pwa-provider-quota")!;
   const separatorTop = quota.getBoundingClientRect().top;
-  const separatorWidth = parseFloat(getComputedStyle(quota).borderTopWidth);
+  const { borderTopWidth, marginTop, paddingTop, rowGap } = getComputedStyle(quota);
+  const separatorWidth = parseFloat(borderTopWidth);
   expect(separatorWidth).toBeGreaterThan(0);
+  expect(marginTop).toBe("12px");
+  expect(paddingTop).toBe("12px");
+  expect(rowGap).toBe(`${quotaRowGap}px`);
   expect(separatorTop - previous.bottom).toBe(12);
-  expect(heading.top - separatorTop - separatorWidth).toBe(12);
-  expect(box.width).toBe(touch ? 28 : 24);
-  expect(box.height).toBe(box.width);
-  const icon = refresh.querySelector("svg")!.getBoundingClientRect();
+  const titleOffset = headingGridOffset(heading, box);
+  expect(heading.top - separatorTop - separatorWidth).toBeCloseTo(12 + titleOffset, 1);
+  expect(first.top - heading.bottom).toBeCloseTo(quotaRowGap + titleOffset, 1);
+  const statusFontSize = matchMedia("(pointer: coarse)").matches ? "17px" : "14px";
+  expect(getComputedStyle(title).fontSize).toBe(statusFontSize);
+  expect(getComputedStyle(balance).fontSize).toBe(statusFontSize);
+  const icon = button.querySelector("svg")!.getBoundingClientRect();
   expect(icon.width).toBe(14);
   expect(icon.right).toBe(first.right);
   expect(box.top).toBeGreaterThanOrEqual(previous.bottom);
@@ -258,11 +285,15 @@ for (const touch of [false, true]) test(`first balance aligns at the right edge 
   expect(document.elementFromPoint(first.right - 2, first.top + 1)?.closest("button")).toBeNull();
   expect(balance.scrollWidth).toBeLessThanOrEqual(balance.clientWidth);
   expect(first.height).toBeCloseTo(parseFloat(getComputedStyle(balance).lineHeight), 0);
-  expect(next.top - first.bottom).toBe(4);
+  expect(next.top - first.bottom).toBe(quotaRowGap);
   expect(next.top).toBeGreaterThanOrEqual(box.bottom);
+  const edgeY = box.height / 2;
+  expect(document.elementFromPoint(box.left + refreshEdgeInset, box.top + edgeY)?.closest("button")).toBe(button);
   await account.click();
   await expect.element(screen.getByRole("tooltip")).toHaveTextContent(accountName);
   expect(source.refresh).not.toHaveBeenCalled();
+  await refresh.click({ position: { x: refreshEdgeInset, y: edgeY } });
+  expect(source.refresh).toHaveBeenCalledTimes(1);
 });
 
 test("desktop collapse releases filling without interrupting first results", async () => {

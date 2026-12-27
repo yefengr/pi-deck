@@ -1,16 +1,17 @@
 import { addAbortListener } from 'node:events';
 import { Worker } from 'node:worker_threads';
-import { quotaCredentials } from '@yefengr/pi-provider-manager/managed';
 import type { QuotaAuthInput, QuotaAuthResult } from '../worker/provider-quota-auth.js';
+import { sdkEnvironment } from './environment.js';
 import { QuotaRequestError, quotaFailureReason } from './provider-quota-errors.js';
 
 const PROXY_ENV = /^(?:(?:http|https|all|no)_proxy|node_use_env_proxy)$/i;
 
 function loadCodexCredentials(agentDir: string, id: string, revision: string, signal: AbortSignal) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !PROXY_ENV.test(key)));
+  const env = sdkEnvironment(process.env, agentDir);
+  for (const key of Object.keys(env)) if (PROXY_ENV.test(key)) delete env[key];
   const workerData: QuotaAuthInput = { kind: 'provider-quota-auth', agentDir, id, revision };
   const worker = new Worker(new URL('../worker/main.js', import.meta.url), { env, workerData });
-  return new Promise<Awaited<ReturnType<typeof quotaCredentials>>>((resolve, reject) => {
+  return new Promise<Extract<QuotaAuthResult, { ok: true }>['credentials']>((resolve, reject) => {
     let result: QuotaAuthResult | undefined;
     const abort = addAbortListener(signal, () => worker.postMessage('abort'));
     worker.once('message', (message: QuotaAuthResult) => { result = message; });
@@ -31,8 +32,9 @@ export async function loadManagedQuotaCredentials(
 ): Promise<{ token: string; accountId?: string } | undefined> {
   try {
     signal.throwIfAborted();
-    const result = kind === 'codex' ? await loadCodexCredentials(agentDir, id, revision, signal)
-      : await quotaCredentials(agentDir, id, kind, revision, signal);
+    const result = kind === 'codex'
+      ? await loadCodexCredentials(agentDir, id, revision, signal)
+      : await (await import('@yefengr/pi-provider-manager/managed')).quotaCredentials(agentDir, id, kind, revision, signal);
     signal.throwIfAborted();
     return result;
   } catch (error) {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { PeerChannel } from "@/lib/pi-deck/peer-channel";
+import type { PeerChannel } from "@/lib/pi-air/peer-channel";
 import { TimelineEventFragmentAssembler } from "@/lib/pwa/timeline-transfer";
 import { TimelineHistoryLoader, TIMELINE_PAGE_SIZE } from "@/lib/pwa/timeline-history-loader";
 import { HistoryBudgetExceeded, HistoryReadBudget } from "./history-read-budget";
@@ -20,8 +20,8 @@ import { endDisplayBatch, scheduleContextInvalidation } from "./session-status-p
 import { useTimelineViewport } from "@/lib/pwa/use-timeline-viewport";
 import { leftQueueIntoTimeline, queuedMessageSnapshot } from "@/lib/pwa/queued-message-display";
 import { useTimelineEarlier } from "@/lib/pwa/use-timeline-earlier";
-import type { ClientFrame } from "@/lib/pi-deck/protocol-v2/frames";
-import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import type { ClientFrame } from "@/lib/pi-air/protocol-v2/frames";
+import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 
 type MutableRef<T> = { current: T };
 type StartLiveOptions = {

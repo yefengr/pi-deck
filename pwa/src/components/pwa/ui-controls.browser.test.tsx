@@ -34,9 +34,9 @@ function PrimitiveHarness() {
     <Button>Primary</Button>
     <Button variant="default">Secondary</Button>
     <Button variant="outline" color="red">Danger</Button>
-    <Button variant="transparent" color="piDeck">Text</Button>
+    <Button variant="transparent" color="piAir">Text</Button>
     <ActionIcon aria-label="Default icon"><span aria-hidden="true">+</span></ActionIcon>
-    <ActionIcon variant="filled" color="piDeck" aria-label="Primary icon"><span aria-hidden="true">+</span></ActionIcon>
+    <ActionIcon variant="filled" color="piAir" aria-label="Primary icon"><span aria-hidden="true">+</span></ActionIcon>
     <ActionIcon aria-label="Disabled icon" disabled><span aria-hidden="true">+</span></ActionIcon>
     <Badge className="pwa-presence-label online">ONLINE</Badge>
     <Badge className="pwa-current-label">Current</Badge>
@@ -218,7 +218,7 @@ test.each(["light", "dark"] as const)("form labels sit 8px above inputs in %s mo
 });
 
 const gap = (upper: Element, lower: Element) => Math.round(lower.getBoundingClientRect().top - upper.getBoundingClientRect().bottom);
-const onlineEndpoint = (id: string): PwaEndpointRecord => ({ id: `endpoint:${id}`, deviceId: "device", endpointId: id, runtimeInstanceId: id, name: `Pi ${id}`, cwd: "/repo/pi-deck", online: true, updatedAt: 1 });
+const onlineEndpoint = (id: string): PwaEndpointRecord => ({ id: `endpoint:${id}`, deviceId: "device", endpointId: id, runtimeInstanceId: id, name: `Pi ${id}`, cwd: "/repo/pi-air", online: true, updatedAt: 1 });
 
 test("empty states space icon, title, description and the next block by one layout layer", async () => {
   await page.viewport(1280, 900);

@@ -1,6 +1,6 @@
-import type { AttachmentDescriptor } from "../pi-deck/protocol-v2/schema";
-import { encodeClientFrameV2 } from "../pi-deck/protocol-v2";
-import type { PeerChannel } from "../pi-deck/peer-channel";
+import type { AttachmentDescriptor } from "../pi-air/protocol-v2/schema";
+import { encodeClientFrameV2 } from "../pi-air/protocol-v2";
+import type { PeerChannel } from "../pi-air/peer-channel";
 import { type TimelinePending, type TimelineRuntime, type TimelineRuntimeChange, type TimelineScope } from "./timeline-runtime";
 import type { OwnSendCapture } from "./use-timeline-viewport";
 import type { AttachmentCapability } from "./attachment-upload-types";

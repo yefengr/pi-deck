@@ -2,7 +2,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { StreamDisplayBuffer } from "./stream-display-buffer";
 import { StreamDisplayScheduler } from "./stream-display-scheduler";
 import { STRUCTURE_GAP_MS } from "./stream-structure-gate";
-import type { TimelinePartial } from "../pi-deck/protocol-v2/schema";
+import type { TimelinePartial } from "../pi-air/protocol-v2/schema";
 import type { TimelineViewItem } from "./timeline-runtime";
 
 function partial(text: string, mode: "assistant" | "thinking" | "blocks" | "tool" = "assistant", status: "delta" | "running" = "delta"): TimelineViewItem {

@@ -15,7 +15,7 @@ async function get(url) {
 async function checkRelay(config) {
   await get(new URL('/health', config.RELAY_URL));
   await new Promise((resolve, reject) => {
-    const socket = new WebSocket(config.PI_DECK_DEFAULT_RELAY_URL);
+    const socket = new WebSocket(config.PI_AIR_DEFAULT_RELAY_URL);
     const timer = setTimeout(() => finish(false), 12000);
     function finish(success) {
       clearTimeout(timer);
@@ -31,7 +31,7 @@ async function checkRelay(config) {
 const assets = html => Array.from(html.toString().matchAll(/(?:src|href)="(\/assets\/[\w.-]+\.(?:js|css))"/g), m => m[1]).sort();
 const hash = data => createHash('sha256').update(data).digest('hex');
 
-async function readAssets({ pwaId, scratch }) {
+export async function readAssets({ pwaId, scratch }) {
   const dir = join(scratch, 'static');
   const id = await run('docker', ['create', '--pull=never', pwaId]);
   try {
@@ -73,8 +73,8 @@ export async function acceptStaging(context) {
   console.log('预发已就绪，开始隔离浏览器和 iPhone 验收。');
   const timing = join(scratch, 'manual-ms');
   const child = spawn(process.execPath, ['scripts/lib/release-staging.mjs', staging.PWA_URL,
-    staging.PI_DECK_DEFAULT_RELAY_URL, join(prefix, 'node_modules/.bin/pi-deck')], {
-    cwd, stdio: 'inherit', env: { ...process.env, PI_DECK_RELEASE_TIMING: timing },
+    staging.PI_AIR_DEFAULT_RELAY_URL, join(prefix, 'node_modules/.bin/pi-air')], {
+    cwd, stdio: 'inherit', env: { ...process.env, PI_AIR_RELEASE_TIMING: timing },
   });
   const [code] = await once(child, 'close');
   if (code !== 0) throw new Error('预发未通过，未切换生产。');

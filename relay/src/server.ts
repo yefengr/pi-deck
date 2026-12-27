@@ -6,7 +6,7 @@ import WebSocket, { WebSocketServer, type RawData } from "ws";
 
 import { createChallenge, verifyAuth } from "./auth.js";
 import { DEFAULT_RELAY_PORT, resolveRelayLimits, type RelayLimits } from "./config.js";
-import { encodeOuter, type Hello } from '@pi-deck/protocol/outer';
+import { encodeOuter, type Hello } from '@pi-air/protocol/outer';
 import { PeerRegistry, type Peer } from './registry.js';
 import { TransportPool } from './transport.js';
 import { helloDirection, parseInbound } from './wire.js';

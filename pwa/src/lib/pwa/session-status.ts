@@ -1,4 +1,4 @@
-import { SESSION_STATUS_KEEPALIVE_MS, SESSION_STATUS_LEASE_MS, SESSION_STATUS_REQUEST_TIMEOUT_MS, type ClientFrame, type ServerFrame, type SessionStatus } from "@pi-deck/protocol/session";
+import { SESSION_STATUS_KEEPALIVE_MS, SESSION_STATUS_LEASE_MS, SESSION_STATUS_REQUEST_TIMEOUT_MS, type ClientFrame, type ServerFrame, type SessionStatus } from "@pi-air/protocol/session";
 import { displayStatus, statusSignature } from "./session-display-record";
 
 export type SessionStatusView = { kind: "offline" | "loading" | "unsupported" | "unavailable" } | { kind: "ready"; status: SessionStatus; updatedAt?: number };

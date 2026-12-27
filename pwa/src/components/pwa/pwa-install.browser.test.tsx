@@ -133,7 +133,7 @@ test("offers the manual Home Screen guide only in an iPhone browser tab with Ser
   await screen.unmount();
 });
 
-test("keeps the single pairing state when Pi Deck cannot be installed from this tab", async () => {
+test("keeps the single pairing state when Pi Air cannot be installed from this tab", async () => {
   const screen = await renderPwa(withInstall(null, <UnpairedWorkspace onPair={() => {}} />));
   await expect.element(screen.getByRole("heading", { name: "No computers paired yet" })).toBeVisible();
   await expect.element(screen.getByText(/^Step \d of 2$/)).not.toBeInTheDocument();
@@ -152,10 +152,10 @@ test.each([1280, 390])("hands off the iPhone install and pairing steps at %ipx",
   await expect.element(installHeading).toBeVisible();
   await expect.element(screen.getByText("Step 1 of 2")).toBeVisible();
   await expect.element(screen.getByText("Open your browser's Share menu")).toBeVisible();
-  await expect.element(screen.getByText("Open Pi Deck from your Home Screen, then pair your computer")).toBeVisible();
+  await expect.element(screen.getByText("Open Pi Air from your Home Screen, then pair your computer")).toBeVisible();
   // 一屏只做一件事：安装这一步没有配对命令与配对按钮，手动添加也没有安装按钮。
   await expect.element(screen.getByRole("button", { name: "Start pairing" })).not.toBeInTheDocument();
-  await expect.element(screen.getByText("pi-deck pair")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("pi-air pair")).not.toBeInTheDocument();
   await expect.element(screen.getByRole("button", { name: "Install app" })).not.toBeInTheDocument();
 
   await screen.getByRole("button", { name: "Use in browser for now" }).click();
@@ -165,7 +165,7 @@ test.each([1280, 390])("hands off the iPhone install and pairing steps at %ipx",
   expect(state.querySelector(".pwa-onboarding-progress")).toBe(progress);
   expect(progress.getBoundingClientRect().top).toBe(progressTop);
   expect(state.scrollWidth).toBeLessThanOrEqual(state.clientWidth);
-  await expect.element(screen.getByText("pi-deck pair")).toBeVisible();
+  await expect.element(screen.getByText("pi-air pair")).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Start pairing" })).toHaveAttribute("data-variant", "filled");
   await expect.element(screen.getByRole("heading", { name: "Add to Home Screen" })).not.toBeInTheDocument();
 
@@ -249,7 +249,7 @@ test("fits the install step and its actions inside a 390px phone width", async (
   }
 });
 
-test("shows the App section in Settings only while Pi Deck can be installed", async () => {
+test("shows the App section in Settings only while Pi Air can be installed", async () => {
   let screen = await renderPwa(withInstall(null, <Settings />));
   await expect.element(screen.getByRole("heading", { name: "Appearance" })).toBeVisible();
   await expect.element(screen.getByRole("heading", { name: "App", exact: true })).not.toBeInTheDocument();
@@ -260,7 +260,7 @@ test("shows the App section in Settings only while Pi Deck can be installed", as
   await expect.element(section).toBeVisible();
   await expect.element(section.getByText("Add to Dock", { exact: true })).toBeVisible();
   await expect.element(section.getByText("In the menu bar, choose File > Add to Dock")).toBeVisible();
-  await expect.element(section.getByText("Open Pi Deck from the Dock", { exact: true })).toBeVisible();
+  await expect.element(section.getByText("Open Pi Air from the Dock", { exact: true })).toBeVisible();
   await expect.element(section.getByRole("button", { name: "Install app" })).not.toBeInTheDocument();
   // 应用分区位于外观之前。
   const headings = [...document.querySelectorAll(".pwa-settings-section-title")].map((heading) => heading.textContent);

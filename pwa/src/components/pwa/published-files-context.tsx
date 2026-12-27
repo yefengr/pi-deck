@@ -1,5 +1,5 @@
 import { createContext, useContext, type ReactNode } from "react";
-import type { AttachmentPreview, FilePreview } from "@pi-deck/protocol/session";
+import type { AttachmentPreview, FilePreview } from "@pi-air/protocol/session";
 import type { FileReferenceSource, FileSourceDescriptor } from "@/lib/pwa/file-source";
 import type { FileTransferConsumer, FileTransferIntent } from "@/lib/pwa/file-transfer";
 

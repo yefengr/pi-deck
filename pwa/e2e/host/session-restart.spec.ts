@@ -1,4 +1,4 @@
-import type { SlotSummary } from "@pi-deck/protocol/control";
+import type { SlotSummary } from "@pi-air/protocol/control";
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "playwright/test";
 import {

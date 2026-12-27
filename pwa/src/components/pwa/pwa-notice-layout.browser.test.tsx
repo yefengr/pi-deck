@@ -25,7 +25,7 @@ function NoticeLayoutHarness({ onSend, initialDraft }: { onSend: () => void; ini
         <PwaRuntimeNoticeSlot className="pwa-navigation-notice-slot" />
         <div className="pwa-sidebar-foot"><button type="button">office</button></div>
       </aside></div><main className="pwa-main">
-        <WorkspaceTitleBar title="Pi Deck" prefix="pi-deck" showTitle navigationExpanded={false} onOpenNavigation={() => {}} />
+        <WorkspaceTitleBar title="Pi Air" prefix="pi-air" showTitle navigationExpanded={false} onOpenNavigation={() => {}} />
         <div ref={noticesRef} className="pwa-main-notices">
           <PwaStatusError message={error} onDismiss={() => setError(null)} />
         </div>

@@ -6,7 +6,7 @@ import { enableTouch, pointer, resetTouch, touchOrigin, touchTap } from "@/test/
 import { ReaderDocument, useReaderDocument } from "./reader-document";
 import "./tool-reader.css";
 
-const preferenceKey = "pi-deck-reader-toc";
+const preferenceKey = "pi-air-reader-toc";
 beforeEach(() => localStorage.removeItem(preferenceKey));
 afterEach(async () => {
   localStorage.removeItem(preferenceKey);

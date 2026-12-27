@@ -26,7 +26,7 @@ RUN apk add --no-cache curl && \
 USER nginx
 
 ENV PORT=3000
-LABEL pi-deck.runtime-config="1"
+LABEL pi-air.runtime-config="1"
 
 COPY --from=builder --chown=nginx:nginx /app/pwa/dist/ /usr/share/nginx/html/
 COPY --chown=nginx:nginx pwa/nginx.conf.template /etc/nginx/templates/default.conf.template

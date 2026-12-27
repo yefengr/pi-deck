@@ -1,10 +1,10 @@
-import { RESOURCE_CHUNK_BYTES, type SessionResourceEvent, type SessionResourceFrame, type SessionResourceRequest } from "@pi-deck/protocol/control";
+import { RESOURCE_CHUNK_BYTES, type SessionResourceEvent, type SessionResourceFrame, type SessionResourceRequest } from "@pi-air/protocol/control";
 import {
   ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES,
   LEGACY_SESSION_SYNC_LIMIT, TOOL_DETAILS_CAPABILITY, toolDetailsContentSchema,
   type ClientFrame, type SequencedTimelineEvent, type ServerFrame, type SessionStatus, type ThinkingLevel, type WireModel,
-} from "@pi-deck/protocol/session";
-import { encodeBase64 } from "@/lib/pi-deck/encoding";
+} from "@pi-air/protocol/session";
+import { encodeBase64 } from "@/lib/pi-air/encoding";
 import {
   createDemoImage, demoTimeline, DEMO_GROUP, DEMO_HEAD_SEQ, DEMO_IMAGE_PREVIEW, DEMO_LEAF_ID, DEMO_PUBLICATION_ID,
   DEMO_SENDER, DEMO_SESSION_ID, DEMO_TOOL,

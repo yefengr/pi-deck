@@ -1,6 +1,6 @@
 {
-  "name": "Pi Deck",
-  "short_name": "Pi Deck",
+  "name": "Pi Air",
+  "short_name": "Pi Air",
   "description": "Control your Pi coding agents from a browser.",
   "start_url": "/app",
   "scope": "/app",

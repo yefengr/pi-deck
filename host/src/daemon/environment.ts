@@ -1,11 +1,14 @@
 import { execFileSync } from 'node:child_process';
 import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
-import { homedir, userInfo } from 'node:os';
+import { userInfo } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { parseHttpProxyUrl } from '../proxy-url.js';
-import { DeckError } from './store.js';
+import { defaultAirPaths } from './air-paths.js';
+import { AirError } from './store-types.js';
+
+export { prepareAirPaths, resolveAirPaths } from './air-paths.js';
 
 const SDK_PACKAGE = '@earendil-works/pi-coding-agent';
 export const SDK_VERSION = '1.10.0';
@@ -24,8 +27,17 @@ const hostSettings = z.strictObject({
 
 export type WorkerEnvironmentConfig = Record<string, string>;
 
-export function agentDirectory(): string {
-  return resolve(process.env.PI_DECK_AGENT_DIR ?? process.env.PI_CODING_AGENT_DIR ?? join(homedir(), '.pi', 'agent'));
+const SDK_ENV_OVERRIDES = [
+  'PI_CODING_AGENT_SESSION_DIR', 'PI_PACKAGE_DIR', 'PI_MANAGED_INSTALL_ROOT', 'PI_SELF_UPDATE_COMMAND',
+  'NODE_OPTIONS', 'NODE_PATH',
+] as const;
+
+/** 给 SDK 与子进程绑定 Air profile，不让继承变量改写 SDK 装配或会话目录。 */
+export function sdkEnvironment(input: NodeJS.ProcessEnv, agentDir: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...input, PI_CODING_AGENT_DIR: agentDir };
+  for (const key of SDK_ENV_OVERRIDES) delete env[key];
+  for (const key of Object.keys(env)) if (key.startsWith('PI_DECK_')) delete env[key];
+  return env;
 }
 
 function readJson(path: string, maxBytes: number, requirePrivate: boolean, code: string, missingOk = false): unknown {
@@ -34,15 +46,15 @@ function readJson(path: string, maxBytes: number, requirePrivate: boolean, code:
     file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
     if (missingOk && (error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw new DeckError(code);
+    throw new AirError(code);
   }
   try {
     const stats = fstatSync(file);
-    if (!stats.isFile() || stats.size > maxBytes) throw new DeckError(code);
+    if (!stats.isFile() || stats.size > maxBytes) throw new AirError(code);
     if (requirePrivate && ((stats.mode & 0o7777) !== 0o600 || stats.uid !== process.getuid?.() || stats.nlink !== 1)) {
-      throw new DeckError(code);
+      throw new AirError(code);
     }
-    try { return JSON.parse(readFileSync(file, 'utf8')); } catch { throw new DeckError(code); }
+    try { return JSON.parse(readFileSync(file, 'utf8')); } catch { throw new AirError(code); }
   } finally { closeSync(file); }
 }
 
@@ -51,19 +63,19 @@ export function readRelayProxy(root: string): URL | undefined {
   const value = readJson(join(root, 'settings.json'), CONFIG_LIMIT, true, code, true);
   if (value === undefined) return undefined;
   const parsed = hostSettings.safeParse(value);
-  if (!parsed.success) throw new DeckError(code);
+  if (!parsed.success) throw new AirError(code);
   const rawProxy = parsed.data.relay?.httpProxy;
   if (rawProxy === undefined) return undefined;
   const proxy = parseHttpProxyUrl(rawProxy);
-  if (!proxy) throw new DeckError(code);
+  if (!proxy) throw new AirError(code);
   return proxy;
 }
 
 function parseWorkerEnvironment(value: unknown): WorkerEnvironmentConfig {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new DeckError('invalid_worker_env');
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new AirError('invalid_worker_env');
   const config: WorkerEnvironmentConfig = {};
   for (const [key, entry] of Object.entries(value)) {
-    if (!MANUAL_ENV.has(key) || typeof entry !== 'string' || entry.length === 0 || entry.includes('\0')) throw new DeckError('invalid_worker_env');
+    if (!MANUAL_ENV.has(key) || typeof entry !== 'string' || entry.length === 0 || entry.includes('\0')) throw new AirError('invalid_worker_env');
     config[key] = entry;
   }
   return config;
@@ -86,11 +98,8 @@ function applyWorkerEnvironment(env: NodeJS.ProcessEnv, config: WorkerEnvironmen
 }
 
 export function workerEnvironment(root: string, agentDir: string): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, PATH: process.env.PATH || FALLBACK_PATH, PI_CODING_AGENT_DIR: agentDir,
-    PI_DECK_DATA_ROOT: root, PI_DECK_ATTACHMENT_ROOT: join(root, 'attachments') };
-  // Worker 从明确的 Node 可执行文件启动，不继承会偷偷修改 SDK 装配的运行参数。
-  delete env.NODE_OPTIONS;
-  delete env.NODE_PATH;
+  const env = sdkEnvironment({ ...process.env, PATH: process.env.PATH || FALLBACK_PATH,
+    PI_AIR_DATA_ROOT: root, PI_AIR_ATTACHMENT_ROOT: join(root, 'attachments') }, agentDir);
   // 模型代理只从当前 Pi profile 读取，不继承前台终端的代理或绕行规则。
   for (const key of Object.keys(env)) {
     if (INHERITED_PROXY_ENV.test(key)) delete env[key];
@@ -98,17 +107,14 @@ export function workerEnvironment(root: string, agentDir: string): NodeJS.Proces
   return applyWorkerEnvironment(env, readInstalledWorkerEnvironment(root));
 }
 
-export function isIsolatedRoot(root: string, accountHome: string): boolean {
-  return resolve(root) !== resolve(join(accountHome, '.pi-deck'));
-}
-
 /**
  * launchd 等价环境：不读取终端环境，只使用账户 HOME、标准 PATH 和已校验的 worker-env。
  * 隔离 root 的 HOME 指向数据根，避免把真实账户主目录当成运行时 HOME。
  */
 export function launchEnvironmentFor(accountHome: string, root: string): NodeJS.ProcessEnv {
+  const home = realpathSync.native(accountHome);
   const env: NodeJS.ProcessEnv = {
-    HOME: isIsolatedRoot(root, accountHome) ? resolve(root) : resolve(accountHome),
+    HOME: resolve(root) === defaultAirPaths(home).root ? home : resolve(root),
     PATH: SERVICE_PATH,
   };
   return applyWorkerEnvironment(env, readInstalledWorkerEnvironment(root));

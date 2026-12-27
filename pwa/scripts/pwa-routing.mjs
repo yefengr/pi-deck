@@ -154,7 +154,7 @@ export function pwaRoutingPlugin() {
   };
 
   return {
-    name: "pi-deck-pwa-routing",
+    name: "pi-air-pwa-routing",
     enforce: "pre",
     configureServer: installMiddleware,
     configurePreviewServer: installMiddleware,

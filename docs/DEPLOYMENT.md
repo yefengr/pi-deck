@@ -1,8 +1,8 @@
-# Pi Deck 独立部署
+# Pi Air 独立部署
 
-Pi Deck 由两张独立镜像和一台用户电脑上的 Host 组成。PWA 和 Relay 可以分别部署、升级和回滚；Host 与 Pi 原生会话、设备身份及配对始终留在电脑上。本文的域名和镜像引用是示例。仓库提供本机 SSH 自托管脚手架，以及不执行真实部署的托管平台审批演练。
+Pi Air 由两张独立镜像和一台用户电脑上的 Host 组成。首次须同时部署 PWA 和 Relay，后续可按配套兼容性分别部署、升级和回滚；Host 与 Pi 原生会话、设备身份及配对始终留在电脑上。本文的域名和镜像引用仅为示例，不代表服务已上线。仓库提供本机 SSH 自托管脚手架，以及不执行真实部署的托管平台审批演练。
 
-个人发布从[统一入口](#个人上线的执行边界)开始。默认 Fast 直发，只有 Standard 需要 staging。下面的手工命令用于首次配置、独立排查或常规流程分步操作，不是 Fast 的前置步骤。
+常规正式发布从[统一入口](#个人上线的执行边界)开始。默认 Fast 直发，Standard 才需要 staging。下面的常规手工命令用于首次配置、独立排查或分步操作，不是 Fast 的前置步骤；本轮 [RC.1](#内部-rc-试用) 不走正式入口、不设预发。
 
 ## 先在本机验收
 
@@ -12,14 +12,16 @@ Pi Deck 由两张独立镜像和一台用户电脑上的 Host 组成。PWA 和 R
 pnpm install --frozen-lockfile
 pnpm --filter pwa exec playwright install chromium
 pnpm build
-docker build -f relay/Dockerfile -t pi-deck-relay:local .
-docker build -f pwa/Dockerfile -t pi-deck-pwa:local .
-node pwa/scripts/smoke-containers.mjs pi-deck-relay:local pi-deck-pwa:local
+docker build -f relay/Dockerfile -t pi-air-relay:local .
+docker build -f pwa/Dockerfile -t pi-air-pwa:local .
+node pwa/scripts/smoke-containers.mjs pi-air-relay:local pi-air-pwa:local
 ```
 
 冒烟脚本把镜像固定到本地 image ID，在 `127.0.0.1` 随机发布端口，检查两个容器的 Docker 健康状态和实际运行 UID。浏览器加载容器提供的 PWA，直接使用它注入的 Relay 地址；本机临时 Host 从零 Worker 开始配对，启动真正的 SDK Worker，用 loopback 模型替身完成一轮对话。脚本拦截非本次 PWA/Relay 的浏览器请求，结束后回收自己的进程和容器，不拉镜像、不发布端口到局域网。Linux runner 上首次装 Chromium 时可加 `--with-deps`。
 
 ### 工作区生命周期配套切换
+
+以下为 Pi Deck 历史切换，版本与步骤保留供查阅，不用于 Air 首次安装。
 
 工作树独立会话版（Host `0.8.0` / PWA `0.0.69`）要求先发布 `@yefengr/pi-worktree@0.5.0`，再由 Host 核对正式 registry 版本和包完整性、确认根锁文件与发布产物一致并打包。私有协议包 `0.5.0` 随 Host 和 PWA 构建，Relay 无需升级。Host 内置受管入口，不要求用户安装原生扩展。
 
@@ -27,49 +29,82 @@ node pwa/scripts/smoke-containers.mjs pi-deck-relay:local pi-deck-pwa:local
 
 切换窗口内先停止新操作，等待在途迁移或清理结算并正常停止受管 Worker，再备份 Host 状态与原生会话。同步切换带内置工作树能力的 Host 和 PWA，刷新所有客户端后再开放使用。Relay 仍透明转发。旧组件不识别新增的严格字段，不能混跑。回退需使用成套组件和匹配的切换前状态；先核对切换后的会话与目录变化，保留全部原生文件，不用删除配对、授权或 `unknown` 登记来恢复服务。
 
+## 内部 RC 试用
+
+本轮只准备一套独立的 Pi Air 服务及 `deploy.air.production.env`，不申请预发域名、不部署 staging、不执行预发晋升。Pi Deck 服务与数据原样保留，既不充当预发，也不与 Air 共用站点 origin、部署目录、Compose 项目、回环端口、Host 身份或 Pi 用户配置。新服务试用是对外启用入口，须另获授权并实查 DNS、TLS、SSH 目标、路径、端口和资源；冲突即停。
+
+- **锁定候选。** Host、PWA、Relay 和协议包使用同一 `1.0.0-rc.N`（从 `1.0.0-rc.1` 起）。只认改名前的原仓同仓 PR：开放、非草稿、非 Fast、目标是最新 `main`，以完整 head SHA 为准。要求该 PR 同一次 `verify.yml` 运行的同一轮执行中 `Verify plan`、`Verify required`、Core 与五组 Browser（`e2e-preview`、`e2e-host`、`app`、`layout`、`remaining`）均成功，缺失、跳过或其他来源的同名结果不算。另跑完整本机 macOS 验证、隔离安装与容器冒烟。除 [#125 单次例外](#rc1-开发基线例外)外，RC 不合入原仓 `main`。RC 不走 `pnpm release`、npm publish/stage 或公开 GitHub Release，不放宽正式主干或版本门禁。
+- **固定产物后才可激活。** 绑定批准的完整 SHA、干净检出、Host tarball 摘要和两张镜像 ID，记录版本与 SHA；构建时和每次激活前复核远端 PR head、基线、批准项及产物，变化即停。生产试用获准后，只预装载并激活本轮已验收的配套镜像，首次必须同时部署 Relay 和 PWA。确认实际镜像、TLS、`/health`、WSS 长连接、两条 PWA 路由与静态资源摘要，以及浏览器实际连接的 Relay。修复后递增 RC 号并重新验收。改仓库名后不再使用原仓的 RC 校验入口。
+- **RC.1 由用户在独立 Mac 终端新装。** 交付已验收的 tarball、摘要和对应安装命令；用户用默认 nvm/npm 全局路径从本地 tarball 以 `--ignore-scripts` 安装，核对 `pi-air` bin 链接、依赖及原生模块。已有目录、安装或 label 来历不明时停止；不走正式升级器，不覆盖或停用 Pi Deck，也不复制旧配置和数据。按[本机使用说明](../host/README.md#首次配置)新建 Air 身份、授权项目并配置模型，再验证 Mac/iPhone 安装、配对与跨端会话。真机结果单独记录，不以浏览器窄屏替代。
+- **切换边界。** 后续 RC 或 RC 到正式版不直接走仅支持正式版的常规 Host 升级器。受控维护须在独立终端核对当前安装与目标 tarball，排空会话、队列、后台任务及传输，确认无未知写入者后停机备份。保留 Air 的 Store、用户配置、授权和原生会话，不回退到旧产品数据；并发写入保护阻塞时另约获准窗口，不为升级自动停用备用服务。RC 试用通过也不自动授权仓库改名、正式切换或公开发包。
+
+RC.1 初装固定 `REMOTE_DIR=/home/<DEPLOY_USER>/pi-air`（替换为部署账户），而非下方通用自托管示例的 `/srv/pi-air`。PWA、Relay WebSocket 地址严格使用[本轮约定](plans/active/20261226-pi-air-migration.md#基础设施与短期并行)的完整字符串，Relay HTTPS 为 `https://air-relay.yefengr.cn`，均不加尾斜杠。
+
+首次试用专用命令：在原仓已审 SHA 的干净检出根目录完成冻结安装、全量验证，并准备独立的 `deploy.air.production.env` 后，执行 `node scripts/air-rc.mjs <PR编号> <40位head-SHA> --first-install`。该命令会实际部署，仅限已授权的新站初装。候选记录和安装包保存在 `.pi/tmp/rc/`。若预装载或激活中断，先核实远端状态，不要重复执行初装。初装要求目标目录不存在，即使预装载取消后只留下空目录也会拒绝重试。仅在核实本次任务已结束、没有部署状态、作业锁、容器或端口占用后，由管理员确认并用 `rmdir` 移除本次新建的空目录，再重新验收；非空或来源不明时停止。
+
+### RC.1 开发基线例外
+
+2026-12-27，用户授权仅将原仓 `yefengr/pi-deck` 的 [#125](https://github.com/yefengr/pi-deck/pull/125)（四包 `1.0.0-rc.1`）合入 `main` 作为后续开发基线，无需本次 Host 的 npm 公开发布授权。使用原普通 PR，不走 Fast；合并前核对自动发包保护仍生效、最新基线、最终 head 的本机 macOS 完整验证和同轮八项 Verify，按已核对的 head 合并并比对代码树。
+
+此次只合并代码，继续真机试用。保持仓库名、发布开关、现有部署和本机 Host 不变，不发布 npm、不建标签或 Release、不停用 Pi Deck。合并不改变下方初装产物，也不授权后续 RC 或正式版升版合入。
+
+### 首次试用部署记录
+
+2026-12-27，`1.0.0-rc.1` 已在 [Pi Air](https://air.yefengr.cn/app) 独立上线。**新站初装已完成，不要再次执行 `--first-install`。** 初装时 [开发 PR #125](https://github.com/yefengr/pi-deck/pull/125) 尚未合入 `main`，未公开发包。部署绑定下列产物，不随分支后续提交变化：
+
+| 核对项 | RC.1 验收值 |
+| --- | --- |
+| 原仓 head | `394dac73404e47278034b5cb5b0db46a8f0932e4`（基线 `e66f861`） |
+| Host 安装包 SHA-256 | `d3a88d3bc84e9127d54fe930c32df8ef761a4689b2dc9993be72b31f0789c2c4` |
+| Relay 镜像 ID | `sha256:022acbbde6b4fd365666a9801a491031727ccd6a8feca9d6cc5d6df7d749a093` |
+| PWA 镜像 ID | `sha256:16b4492b54a70c58e58dadc72e8694abad8b536d7761486622774ec2097e4827` |
+
+- 上线前：[完整 Verify](https://github.com/yefengr/pi-deck/actions/runs/52054240974) 第 1 轮 8 项成功，`pnpm verify`、`pnpm verify:macos`、仓库外安装与隔离 LaunchAgent、双容器配对及 Worker 回复均通过。构建 Relay 时，私有父目录内的公开源码和编译产物须能被镜像内的非 root 用户读取；不要放宽部署配置的 `0600` 权限。
+- 上线后：两个容器均健康，运行镜像及 revision 与候选一致；原 Deck、Reach 八个容器的身份、启动时间、健康和端口未变。公网 `/health`、WSS、`/app` 和 `/app/settings` 以及 JS、CSS、Service Worker、清单与图标均已核对。独立 Chromium 验证了 Relay 认证、离线打开两个路由及联网自动恢复；真机结果按 [W30 试用交接](plans/active/20261226-pi-air-migration.md#试用交接) 另行核对。
+
 ## 拓扑与环境变量
 
 | 组件 | 对公网入口 | 容器设置 |
 | --- | --- | --- |
-| Relay | `wss://relay.example.com/`；HTTPS `GET /health` 用于探活 | 镜像默认 `PI_DECK_RELAY_HOST=0.0.0.0`、`PI_DECK_RELAY_PORT=3000`；源码 CLI 默认只监听 loopback。`/health` 反映进程存活，不能替代一次 WSS 握手与设备注册。 |
-| PWA | `https://deck.example.com/`，默认跳转 `/app` | `PORT=3000` 为 Nginx 监听端口；通过 `PI_DECK_DEFAULT_RELAY_URL=wss://relay.example.com` 在容器启动时注入公开地址。未设置时回退到本机 Relay，部署时必须显式提供。 |
-| macOS Host | 无公网入站；主动连 Relay | `pi-deck --relay wss://relay.example.com run`，或用相同 `--relay` 值安装 LaunchAgent。`PI_DECK_RELAY_URL` 也可作为本机 CLI 默认值。 |
+| Relay | `wss://air-relay.example.com/`；HTTPS `GET /health` 用于探活 | 镜像默认 `PI_AIR_RELAY_HOST=0.0.0.0`、`PI_AIR_RELAY_PORT=3000`；源码 CLI 默认只监听 loopback。`/health` 反映进程存活，不能替代一次 WSS 握手与设备注册。 |
+| PWA | `https://air.example.com/app`，根路径跳转 `/app` | `PORT=3000` 为 Nginx 监听端口；通过 `PI_AIR_DEFAULT_RELAY_URL=wss://air-relay.example.com` 在容器启动时注入 `pi-air-default-relay-url` meta。未设置时回退本机 Relay，部署时必须显式提供。 |
+| macOS Host | 无公网入站；主动连 Relay | `pi-air run --relay wss://air-relay.example.com`，或用相同 `--relay` 值安装 `com.pi-air.host` LaunchAgent。`PI_AIR_RELAY_URL` 也可作为本机 CLI 默认地址。 |
 
 - 在反向代理或托管入口终止 TLS，给 PWA 与 Relay 的域名配置受客户端信任的证书。Relay 代理须支持 WebSocket Upgrade，长连接空闲超时要大于 25 秒心跳周期（建议至少 60 秒）。Host 的 Relay URL 使用根路径，不带账号、查询参数或片段。Host 和 Safari 都要能解析并访问 Relay 域名；PWA 的公开配置不能填 Docker 内部服务名或明文 `ws://` 地址。
 - 两张镜像的构建阶段都使用 `node:24.22.3-alpine`；Relay 运行时也使用该版本，PWA 运行时为 `nginxinc/nginx-unprivileged:1.28-alpine`。基础标签可能更新，晋升以已验收的最终镜像摘要为准。
 - 两个容器均非 root。容器端口只对入口层开放。PWA 启动时会写入 `index.html` 的公开 metadata，不能挂成只读文件系统；保持 `/app`、`/app/settings` 的入口不缓存，并允许已有的静态资源缓存策略。发布后确认客户端实际生效的 Relay 地址：已有浏览器资料里手动保存的地址可覆盖新默认值。
-- Relay 无持久卷；当前会话内容和文件不靠 Relay 落盘。保留 Host 私有数据目录、Pi profile 和原生会话目录；不要为部署把 `auth.json`、设备私钥、本机代理凭据或配对码放进容器、构建上下文或 CI 日志。
+- Relay 无持久卷；当前会话内容和文件不靠 Relay 落盘。保留本机 `~/.pi-air/host/`（Store）、`~/.pi-air/agent/`（Pi 用户配置与原生会话）和同级 `~/.pi-air/worktrees/`。`PI_AIR_HOME` 指产品根，不是 Store；隔离测试可用独立产品根派生两侧，或同时显式提供 Store 和 agent 目录，不能只改其一。正式 LaunchAgent 使用系统账户的默认目录。不要为部署把 `auth.json`、设备私钥、本机代理凭据或配对码放进容器、构建上下文或 CI 日志。
 
 在已授权的托管环境中，平台应等价地以镜像摘要和环境变量部署两个服务。以下 `docker run` 示例与后文的生产 Compose 使用相同名称和端口，在同一台机器上只能二选一（域名/TLS 还须由入口层配置）：
 
 ```sh
-docker run -d --name pi-deck-relay --restart unless-stopped \
-  -p 127.0.0.1:13000:3000 "$RELAY_IMAGE_DIGEST_REF"
-docker run -d --name pi-deck-pwa --restart unless-stopped \
-  -e PI_DECK_DEFAULT_RELAY_URL=wss://relay.example.com \
-  -p 127.0.0.1:13001:3000 "$PWA_IMAGE_DIGEST_REF"
+docker run -d --name pi-air-relay --restart unless-stopped \
+  -p 127.0.0.1:13200:3000 "$RELAY_IMAGE_DIGEST_REF"
+docker run -d --name pi-air-pwa --restart unless-stopped \
+  -e PI_AIR_DEFAULT_RELAY_URL=wss://air-relay.example.com \
+  -p 127.0.0.1:13201:3000 "$PWA_IMAGE_DIGEST_REF"
 ```
 
 ## 本机 SSH 自托管部署
 
 ### 一次性准备
 
-- Linux 服务器安装 Docker Engine、Compose v2（建议 v2.39 或更新，须支持 `up --wait --wait-timeout`）、Bash 和 gzip；脚本优先使用 `docker compose` 插件，也接受独立的 `docker-compose` v2。部署用户须能执行 `docker`、通过 SFTP 上传文件并写入各自的部署目录。Docker 权限等同主机管理权限，只授予可信账号。用不同目录（例如 `/srv/pi-deck-staging`、`/srv/pi-deck`），不要复用其他服务的目录；Fast 只需生产的两个回环端口，Standard 另需预发端口；预留镜像上传所需磁盘空间。
+- Linux 服务器安装 Docker Engine、Compose v2（建议 v2.39 或更新，须支持 `up --wait --wait-timeout`）、Bash 和 gzip；脚本优先使用 `docker compose` 插件，也接受独立的 `docker-compose` v2。部署用户须能执行 `docker`、通过 SFTP 上传文件并写入各自的部署目录。Docker 权限等同主机管理权限，只授予可信账号。生产使用独立目录（示例 `/srv/pi-air`）和 Compose 项目 `pi-air`，Relay/PWA 分别占回环 `13200/13201`；常规 Standard 另用 `/srv/pi-air-staging` 和 `pi-air-staging` 项目，占回环 `13300/13301`。不要复用其他服务的目录、端口或镜像保留范围，预留镜像上传所需磁盘空间。
 - 本机安装 `.node-version` 锁定的 Node、Docker Buildx、OpenSSH 和 curl。把目标写入 `~/.ssh/config`（例如 `your-ssh-alias`），通过可信渠道核对 SSH 主机指纹并加入 `known_hosts`；脚本只做非交互连接，拒绝未知或变更的主机密钥。
-- 将生产的两个 DNS 名称（Standard 再加两个预发名称）指向入口服务器，确认防火墙和受信任证书；仅向公网开放 Caddy 入口，不开放容器的回环端口。先备份 Caddyfile，确认不存在同名站块，**只追加**以下示例。`reverse_proxy` 原生转发 WebSocket Upgrade，不需要手工重写请求头。生产路由可先准备，但生产服务启动前不会健康。
+- 将生产的两个 DNS 名称（常规 Standard 再加两个预发名称）指向入口服务器，确认防火墙和受信任证书；仅向公网开放 Caddy 入口，不开放容器的回环端口。先备份 Caddyfile，确认不存在同名站块，**只追加**所需的示例站块；本轮不配置下面的两个预发站块。`reverse_proxy` 原生转发 WebSocket Upgrade，不需要手工重写请求头。生产路由可先准备，但生产服务启动前不会健康。
 
 ```caddyfile
-deck.example.com {
-    reverse_proxy 127.0.0.1:13001
+air.example.com {
+    reverse_proxy 127.0.0.1:13201
 }
-deck-relay.example.com {
-    reverse_proxy 127.0.0.1:13000
+air-relay.example.com {
+    reverse_proxy 127.0.0.1:13200
 }
-deck-stg.example.com {
-    reverse_proxy 127.0.0.1:13101
+air-stg.example.com {
+    reverse_proxy 127.0.0.1:13301
 }
-deck-relay-stg.example.com {
-    reverse_proxy 127.0.0.1:13100
+air-relay-stg.example.com {
+    reverse_proxy 127.0.0.1:13300
 }
 ```
 
@@ -77,26 +112,29 @@ deck-relay-stg.example.com {
 
 ### 部署 staging，打包 Host 并验收真机
 
+仅在常规发布需要 staging 时使用，不是 RC.1 步骤。
+
 ```sh
 pnpm verify
 umask 077
-cp -n deploy.env.example deploy.staging.env
-chmod 600 deploy.staging.env
-# 编辑 deploy.staging.env：填预发 SSH 别名、用户、独立目录、版本及预发 URL。
-DEPLOY_CONFIG=deploy.staging.env ./scripts/deploy-self-hosted.sh staging both
+cp -n deploy.env.example deploy.air.staging.env
+chmod 600 deploy.air.staging.env
+# 编辑 deploy.air.staging.env：填预发 SSH 别名、用户、独立目录、版本及预发 URL。
+./scripts/deploy-self-hosted.sh staging both
 
 mkdir -p .pi/tmp
-pnpm --filter @yefengr/pi-deck pack --out "$PWD/.pi/tmp/pi-deck-host.tgz"
-shasum -a 256 .pi/tmp/pi-deck-host.tgz
-node host/test/manual/packed-host-smoke.mjs --prefetch "$PWD/.pi/tmp/pi-deck-host.tgz"
+pnpm --filter @yefengr/pi-air pack --out "$PWD/.pi/tmp/pi-air-host.tgz"
+shasum -a 256 .pi/tmp/pi-air-host.tgz
+node host/test/manual/packed-host-smoke.mjs --prefetch "$PWD/.pi/tmp/pi-air-host.tgz"
 ```
 
 以下示例在 macOS 上使用仓库外临时测试项目、独立 Host 身份和 Pi profile；换成真机测试专用目录及凭据，不要复制生产身份。先把 `archive` 设为刚生成的 tarball 绝对路径，再执行：
 
 ```sh
-archive="$PWD/.pi/tmp/pi-deck-host.tgz"
-smoke_dir=$(mktemp -d /tmp/pi-deck-staging-host.XXXXXXXX)
-mkdir "$smoke_dir/pi" "$smoke_dir/project" "$smoke_dir/consumer"
+archive="$PWD/.pi/tmp/pi-air-host.tgz"
+smoke_dir=$(mktemp -d "${TMPDIR:-/tmp}/pi-air-staging-host.XXXXXXXX")
+smoke_dir=$(cd "$smoke_dir" && pwd -P)
+mkdir "$smoke_dir/project" "$smoke_dir/consumer"
 cd "$smoke_dir/consumer"
 pnpm init
 # pnpm 11 默认限制依赖构建脚本；复用打包冒烟的显式许可。
@@ -108,40 +146,39 @@ allowBuilds:
   sharp: true
 YAML
 pnpm add "$archive"
-export PI_DECK_HOME="$smoke_dir/data" PI_DECK_AGENT_DIR="$smoke_dir/pi"
-export PI_DECK_RELAY_URL=wss://deck-relay-stg.example.com
-# 按项目 README 配置隔离 Pi profile 的测试模型与凭据。
-pnpm exec pi-deck init
-pnpm exec pi-deck doctor
-pnpm exec pi-deck project add "$smoke_dir/project"
-printf '消费者目录：%s\n' "$PWD"
-pnpm exec pi-deck run
+export PI_AIR_HOME="$smoke_dir/air"
+export PI_AIR_RELAY_URL=wss://air-relay-stg.example.com
+pnpm exec pi-air init
+# 按项目 README 为 "$PI_AIR_HOME/agent" 配置隔离测试模型与凭据。
+pnpm exec pi-air doctor
+pnpm exec pi-air project add "$smoke_dir/project"
+printf '消费者目录：%s\nPI_AIR_HOME：%s\n' "$PWD" "$PI_AIR_HOME"
+pnpm exec pi-air run
 ```
 
-在另一终端进入上一步打印的消费者目录，再设置相同的 `PI_DECK_HOME`、`PI_DECK_AGENT_DIR` 和 `PI_DECK_RELAY_URL`，执行 `pnpm exec pi-deck pair --ttl 120`。在真机浏览器用干净的 PWA profile 打开 `https://deck-stg.example.com/app`，确认设置页 Relay 地址、配对后零 Worker 控制、启动实例并完成一轮会话。保留候选版本、Git SHA、两张 staging 镜像 ID 和 Host tarball 哈希；记录 macOS / iOS 真机结果。
+在另一终端进入上一步打印的消费者目录，再设置相同的 `PI_AIR_HOME` 和 `PI_AIR_RELAY_URL`，执行 `pnpm exec pi-air pair --ttl 120`。在真机浏览器用干净的 PWA profile 打开 `https://air-stg.example.com/app`，确认设置页 Relay 地址、配对后零 Worker 控制、启动实例并完成一轮会话。保留候选版本、Git SHA、两张 staging 镜像 ID 和 Host tarball 哈希；记录 macOS / iOS 真机结果。
 
 ### 获批准后晋升同一镜像
 
 ```sh
 umask 077
-cp -n deploy.env.example deploy.production.env
-chmod 600 deploy.production.env
+cp -n deploy.env.example deploy.air.production.env
+chmod 600 deploy.air.production.env
 # 编辑生产 SSH／目录和生产 URL；镜像命名空间及各服务版本与已验收 staging 相同。
-REUSE_STAGING_IMAGES=1 DEPLOY_CONFIG=deploy.production.env ./scripts/deploy-self-hosted.sh production relay
-REUSE_STAGING_IMAGES=1 DEPLOY_CONFIG=deploy.production.env ./scripts/deploy-self-hosted.sh production pwa
+REUSE_STAGING_IMAGES=1 ./scripts/deploy-self-hosted.sh production both
 ```
 
 在原构建机器保留预发镜像。`REUSE_STAGING_IMAGES=1` 只允许生产，在服务器架构相同的前提下重新标记已部署的本机 staging 镜像，不重新构建；Host 使用同一份已验收的 tarball。生产目标如果架构不同，应先另做相同架构的预发验收。
 
-配置是数据文件，只接受 `KEY=value`、整行注释或空行，不支持引号、变量展开和行尾注释。`PWA_URL` / `RELAY_URL` 可留空，仅在明确不做对应公网检查时使用。脚本默认选择 `deploy.<环境>.env`，不存在才读 `deploy.env`；`DEPLOY_CONFIG` 可显式指定，真实配置只保留在本机受忽略的 `0600` 文件。版本标签不可变；同一标签对应不同镜像时换新版本。单服务部署保留另一服务已生效的版本和运行时配置。
+配置是数据文件，只接受 `KEY=value`、整行注释或空行，不支持引号、变量展开和行尾注释。常规手工排查时，`PWA_URL` / `RELAY_URL` 仅在明确不做对应公网检查时才可留空。脚本按目标使用 `deploy.air.production.env` 或 `deploy.air.staging.env`，不回退旧配置；`DEPLOY_CONFIG` 仅用于发布入口生成的受控预装载快照。真实配置只保留在本机受忽略、当前用户所有的 `0600` 文件。环境不符或 URL 与目录不匹配时停止，不覆盖旧 Pi Deck 状态。版本标签不可变；同一标签对应不同镜像时换新版本。首次无状态部署必须选择 `both` 并备齐两张镜像；后续单服务部署才保留另一服务已生效的版本和运行时配置。
 
 只有容器健康且启用的公网检查成功，才清理已部署服务旧版本；默认保留当前与最近验收版本共 3 个，并额外保护容器（含已停止容器）引用的镜像。`KEEP_IMAGE_ARCHIVE=1` 额外把成功上传包留在远端 `archives/`，须单独管理磁盘占用。脚本失败不会自动回滚：`.env` 是期望配置，不是健康证明；先检查选定容器和此文件，再重试原服务或回滚。若确有残留 `.deploy-lock`，确认没有发布仍在运行后，由管理员仅清理该环境的残留锁。回滚时在对应目录保留 `.env` 的 `0600` 权限，将所选版本改成仍存在的已验收版本，再用 `docker compose up -d --no-deps --pull never --wait <服务>`（独立版用 `docker-compose`）恢复并重新探活。
 
 ## 个人上线的执行边界
 
-**默认 Fast；明确常规或完整验证才走 Standard。** 只授权提交并合并时用 `pnpm merge -m '提交标题'`（已提交则省略 `-m`），完整验证后合并用 `pnpm merge:standard`。两者沿用下方同一套基线和 PR 门禁，不接受组件或预发参数，不读部署配置，确认合入代码树后即结束。**仅合并不部署服务，但 Host 升版合入 `main` 会[自动公开发包](#host-npm-发布与-github-release)。未获 npm 发布授权时不要合入该版本变更。**
+**默认 Fast；明确常规或完整验证才走 Standard。** 只授权提交并合并时用 `pnpm merge -m '提交标题'`（已提交则省略 `-m`），完整验证后合并用 `pnpm merge:standard`。两者沿用下方同一套基线和 PR 门禁，不接受组件或预发参数，不读部署配置，确认合入代码树后即结束。**仅合并不部署服务。除 [#125 单次例外](#rc1-开发基线例外)外，Host 升版合入 `main` 前仍须确认 npm 发布授权；当前原仓的[自动公开发包](#host-npm-发布与-github-release)已关闭，只在未来新仓满足发布门禁后恢复。**
 
-以下发布入口用于本仓维护者从开发分支发起一次新发布。命令会推送、开 PR、合并及部署，只有这些步骤都获授权才运行。只授权开发、普通 PR 或单独一个环节时不要运行整条命令。指定 `--host` 意味着升级本机，必须明确授权；PWA 或 Relay 部署不隐含本机操作。遇到范围扩大、数据迁移、活跃任务或必要检查失败时停止。
+以下入口用于正式维护流程，从开发分支发起发布。内部 RC 和首次由 RC 转正式版不走这些入口。命令会推送、开 PR、合并及部署，只有这些步骤都获授权才运行。只授权开发、普通 PR 或单独一个环节时不要运行整条命令。指定 `--host` 意味着升级本机，必须明确授权；PWA 或 Relay 部署不隐含本机操作。遇到范围扩大、数据迁移、活跃任务或必要检查失败时停止。
 
 ```sh
 # 在包含最新 origin/main 的非 main 分支，先逐项检查并暂存本次改动。三选一：
@@ -151,12 +188,12 @@ pnpm release:standard --pwa --host              # 同一份产物先预发，验
 ```
 
 - 用 `-m` 只提交暂存区，工作树不能有未暂存的已跟踪变更，不自动收进未跟踪文件。无组件参数仅发 PWA；`--pwa`、`--relay`、`--host` 可组合。脚本对直接源文件、清单和协议变更做基本范围检查；运行前仍要人工核定依赖、兼容性、版本号和所有受影响电脑。私有协议变化须显式选择 Host 和 PWA，不能混跑。同一窗口暂停操作并保留未发送的本地附件，完成后刷新客户端。
-- 需要 Git、登录 GitHub 的 `gh`、上文工具和已准备的构建缓存。首次从 `deploy.env.example` 创建 `0600` 的 `deploy.production.env`，将示例中的预发目录和 URL 全部替换为生产目标。Standard 另需独立的 `deploy.staging.env`。两者必须填写公网地址并保留至少两个镜像版本；脚本用包版本和合入 SHA 生成所选服务的标签，不修改本机配置。版本以实际容器为准。
+- 需要 Git、登录 GitHub 的 `gh`、上文工具和已准备的构建缓存。首次从 `deploy.env.example` 创建 `0600` 的 `deploy.air.production.env`，将示例中的预发目录和 URL 全部替换为生产目标。Standard 另需独立的 `deploy.air.staging.env`。所需环境均必须填写公网地址并保留至少两个镜像版本；首次部署选择 `--pwa --relay`。脚本用包版本和合入 SHA 生成所选服务的标签，不修改本机配置。版本以实际容器为准。
 - **Fast**：只对同库所有者本人发起、分支为 `release/fast-<完整 head SHA>` 的首次代码 PR 使用[轻量检查](../README.md#本地验证)。不跑全量回归、容器冒烟、预发、真机或静态资源逐文件比对。风险是业务缺陷可能直接上线；相关功能在开发阶段测。只对所选端并行构建，服务端先装载并校验镜像，确认 `main` 未变才切换，检查实际运行镜像、容器健康、所选公网 HTTPS 和 PWA 默认 Relay。
-- **Standard**：`release/standard-<完整 head SHA>` 保留常规检查，Mac 独立终端执行。`--staging-only` 表示仅到预发验收结束，不切生产、不升级本机；若包含 Host 升版，合入时就会触发 npm 公开发布，不等待预发验收。只想在新版本确认前暂缓生产时，保持同一次流程，在 iPhone 提示时确认，勿将终止的任务视为已晋升。
+- **Standard**：`release/standard-<完整 head SHA>` 保留常规检查，Mac 独立终端执行。`--staging-only` 表示仅到预发验收结束，不切生产、不升级本机；若包含 Host 升版，启用自动发包后，合入即触发 npm 公开发布，不等待预发验收。只想在新版本确认前暂缓生产时，保持同一次流程，在 iPhone 提示时确认，勿将终止的任务视为已晋升。
 - **共同门禁**：从 `origin` 核对当前基线，等待本轮 Actions `Verify required` 成功，按 PR head 锁定 squash 合并，核对合入 SHA、父提交和代码树。本机使用同源正式 tarball，不等待独立的 npm 工作流。npm 公开状态和 GitHub Release 单独确认。发布完成记录合入 SHA、组件版本、镜像 ID、包摘要、健康结果与耗时。失败时先核实 PR、远端 `.env`、容器和本机状态，不盲目重复提交或部署。
 - **计时**：从命令开始（含 `-m` 提交、推送、排队、CI、合并、构建及切换）到检查完成，扣除 iPhone 交互时间。若提交另行完成，验收还要计入先前的提交时间。Fast 目标 180 秒、Standard 目标 25 分钟；慢网络、冷缓存和 CI 排队都计时。超时如实报告，不中途杀掉切换进程。
-- **本机限制**：`--host` 使用独立 Mac 终端、默认 nvm/npm 全局安装与自有 LaunchAgent，须备好 npm 离线缓存。CLI 的 `ready` 不等于后台任务已结束。自动升级只接受零在线 Worker、无未知写入者或未结算操作；否则等自然回收，或先人工确认所有任务、队列、后台工作及传输均已结束，再在独立终端正常 `pi-deck service stop`。禁止 `stop --all`。暂停新操作直到完成。升级前离线备份，Host 停机期间切生产，随后启动并检查授权、会话与 Relay。若远端切换结果不明，不自动启动可能不兼容的版本，按[回滚说明](#回滚)核实。
+- **本机限制**：`--host` 使用独立 Mac 终端、默认 nvm/npm 全局安装及自有 `com.pi-air.host` LaunchAgent，须备好 npm 离线缓存；只接受已安装的正式版 Host。CLI 的 `ready` 不等于后台任务已结束。自动升级只接受零在线 Worker、无未知写入者或未结算操作；否则等自然回收，或先人工确认所有任务、队列、后台工作及传输均已结束，再在独立终端正常 `pi-air service stop`。禁止 `stop --all`。暂停新操作直到完成。升级前离线备份 Store、用户配置和凭据、原生会话、plist 及原安装包，Host 停机期间切生产，随后启动并检查授权、会话与 Relay。若远端切换结果不明，不自动启动可能不兼容的版本，按[回滚说明](#回滚)核实。
 
 ## 候选、staging 与生产晋升
 
@@ -168,11 +205,13 @@ pnpm release:standard --pwa --host              # 同一份产物先预发，验
 
 ### GitHub Actions 审批演练
 
-[`deployment-approval.yml`](../.github/workflows/deployment-approval.yml) 仅支持手动触发，校验两张镜像的摘要引用与 Host tarball 的 SHA-256。默认只执行候选校验。平台和审批策略确认后，先建 `pi-deck-staging`、`pi-deck-production` 两个 GitHub Environments，配置 Required reviewers、禁止发起人自审、限制发布分支并禁止绕过门禁（按仓库套餐可用能力设置），再启用 `PI_DECK_APPROVAL_REHEARSAL=true`。生产演练必须在 staging 演练通过后才能请求审批。
+[`deployment-approval.yml`](../.github/workflows/deployment-approval.yml) 仅支持手动触发，校验两张镜像的摘要引用与 Host tarball 的 SHA-256。默认只执行候选校验。平台和审批策略确认后，先建 `pi-air-staging`、`pi-air-production` 两个 GitHub Environments，配置 Required reviewers、禁止发起人自审、限制发布分支并禁止绕过门禁（按仓库套餐可用能力设置），再启用 `PI_AIR_APPROVAL_REHEARSAL=true`。生产演练必须在 staging 演练通过后才能请求审批。
 
 演练不会登录 registry、访问托管平台或部署。接入真实流程时，才替换演练步骤、加入 staging 实际验证并冻结候选摘要；平台凭据应限定到各自 Environment，优先短期 OIDC 身份，不使用该仓库通用的长效管理员密钥。
 
 ## 会话体验配套切换
+
+以下保留 Pi Deck 的历史版本、命令与上线记录，供核对同一产品内的切换风险；不作为 Air 初装、导入或正式发布步骤。
 
 ### 会话 MP4 预览与文件交付
 
@@ -224,8 +263,6 @@ W20 新增 Session v2 的 `file_reference_open` 和 `file_opened.reference`。Ho
 
 ### Host 会话自动恢复
 
-历史 `unknown` 阻塞升级时，按 [Host 历史数据维护](../host/README.md#历史数据维护)在对应电脑独立预览、核验并处理，之后重新执行升级检查。发布流程本身不修数据。后续若不兼容变更涉及既有持久化数据，在同一版本的[维护入口](../scripts/maintain-history.mjs)增加明确的处理项和隔离测试，在对应切换说明中注明来源格式、执行时机、保留项与回退边界；不把旧数据推断或自动清理塞进正常启动路径。纯线上协议变更不需要维护脚本。
-
 自动恢复首次引入时只改变 Host 私有状态和配套 Worker。首次切换前停止新操作，等迁移和工作树清理结算，使用 `pi-deck service stop`（前台用 Ctrl-C）并确认旧写入者退出，离线备份 Host 数据目录和 Pi 原生会话，保留原权限。安装新 Host 后重新执行 `service install → service start`，沿用原数据目录、Pi profile 和配对。旧登记不推断停止意图；想让旧会话参与后续自动恢复，需要先手动成功重开一次。
 
 后续升级用同样的服务停机流程。**不要把 `pi-deck stop --all` 当作升级前置步骤**，它表示让这些实例保持停止。用 `ps` 核对非空会话保留原 ID、运行代变化且没有继续执行；核对主动停止的实例仍离线。回退到不识别新私有字段的 Host 时，先停服务并另存最新数据，核对升级后的授权、撤权与会话变化。即使槽位数据需从匹配的切换前备份还原，也必须保留最新 `owners` 和不倒退的 `aclRevision`；无法确认则停止回退。保留切换后新增的原生文件，不删除 `unknown` 或重新 `init`。
@@ -260,6 +297,8 @@ Host `0.10.0` 与 PWA `0.0.73` 使用私有协议包 `0.7.0`，Session v2 新增
 
 ## 供应商管理配套切换
 
+以下保留 Pi Deck 的历史配置与版本切换信息。Air 使用独立用户配置，首次运行不把这些历史配置迁入 Air。
+
 **历史切换：额度后台刷新（W15）。** 2026-12-19，生产 PWA 已切换到 `0.0.78`，配套 Host `0.13.0` 和私有协议包 `0.10.0`（[PR #80](https://github.com/yefengr/pi-deck/pull/80)）。Control v1 删除旧整组额度查询，改为订阅、续租、取消及刷新指令和独立按项事件。Host 与 PWA 不能新旧混跑；Relay 保持 `0.1.0`，继续透明转发。独立扩展 `@yefengr/pi-provider-manager` 保持 `0.2.0`。本项不迁移配置或认证槽，不改配对与原生会话。切换前确认各 Pi 配置根的全局 `httpProxy` 可用；后台即使没有 PWA 或 Worker，也会在启动后及每 5 分钟查询分组已绑定的额度目标。
 
 该版本的隔离验收项包括零 Worker 启动查询、单项先完成、手动刷新与定时合并、代理按域名连接、已配置内网／本机 HTTP 与 HTTPS、代理失败不回退直连、OAuth 续期、换号/解绑后的旧值清理、撤权和重连。切换后须刷新全部标签页与已安装的 PWA；回退须成套恢复前一 Host/PWA 版本，保留配置、凭据、配对和会话文件。真实三种模板账号联调需另行授权，回环测试不替代真实供应商验收。
@@ -284,11 +323,13 @@ Host `0.10.0` 与 PWA `0.0.73` 使用私有协议包 `0.7.0`，Session v2 新增
 
 ## Host npm 发布与 GitHub Release
 
-只发布 `@yefengr/pi-deck`。协议包、Relay 和 PWA 不发布到 npm。版本号使用 `X.Y.Z`，发布后不可复用。
+Pi Air 只计划公开 `@yefengr/pi-air`；协议包、Relay 和 PWA 不发布到 npm。正式发布只接受 `X.Y.Z`，发布后不可复用。Pi Air 正式包尚未发布，RC 不进入本节流程。
+
+**当前发布保护已生效。** A0（#124，`e66f861`）已合入原仓，自动发包、finalize 和 GitHub Release 补建均关闭。包括 push、手动和定时触发在内，只有未来新仓 `yefengr/pi-air` 的 `main` 且 `vars.PI_AIR_HOST_PUBLISH_ENABLED == 'true'` 才可运行相关作业，原有作业条件继续有效。变量缺省即关，Verify 独立运行；不通过重跑旧任务验证开关。必须先获准人工首发，并核对 registry、标签与 Trusted Publishing，再经授权开启变量。
 
 ### 首次发包（仅维护者）
 
-首次须先建包，再配置 Trusted Publishing。在已验收并提交的 `main` 版本上，使用干净工作树、`.node-version` 锁定的 Node 及仓库指定的 pnpm：
+在 RC 通过并另获授权后，完成改仓库名、正式 PR 和实际合入 SHA 核对；合入 Host 升版前仍须有 npm 公开授权，且自动发包继续关闭。四包统一为正式 `1.0.0`，以新仓同一干净 `main` SHA 完成全量验证和仓库外安装，按受控正式切换窗口验证配套服务与真机；不使用原仓 PR 的 RC 校验或跳过正式主干门禁。确认包名、scope 权限、2FA 和公开发布授权后，才人工首发并配置 Trusted Publishing。使用 `.node-version` 锁定的 Node 及仓库指定的 pnpm：
 
 ```sh
 pnpm install --frozen-lockfile
@@ -297,18 +338,18 @@ npm login --registry https://registry.npmjs.org/
 bash host/scripts/publish-npm.sh --prefetch
 ```
 
-最后一条是实际公开发布命令；只在获准建包时交互执行，并按 npm 提示完成 2FA。脚本会类型检查、测试、打包并在仓库外离线安装，启动真实 Pi SDK Worker。`--prefetch` 只在单独的种子目录预取运行依赖；目标项目仍离线安装。干跑打印包名、版本、tarball 名称、SHA-256 和发布模式，退出时清理临时 tarball。已预热依赖缓存且无法访问 registry 时，可用 `SKIP_REGISTRY_CHECK=1 bash host/scripts/publish-npm.sh --dry-run`；真实上传不能跳过版本查询。
+最后一条是实际公开发布命令；只在获准建包时交互执行，并按 npm 提示完成 2FA。脚本会类型检查、测试、独立打包并在仓库外离线安装，启动真实 Pi SDK Worker，只上传它本次验收并核对摘要的 tarball，不复用先前安装的包。`--prefetch` 只在单独的种子目录预取运行依赖；目标项目仍离线安装。干跑打印包名、版本、tarball 名称、SHA-256 和发布模式，退出时清理临时 tarball。已预热依赖缓存且无法访问 registry 时，可用 `SKIP_REGISTRY_CHECK=1 bash host/scripts/publish-npm.sh --dry-run`；真实上传不能跳过版本查询。
 
-首次手工发布不经过 `finalize` 作业。维护者须在核对实际发包的 `main` 提交后，为它补上并推送注解标签 `host-vX.Y.Z`，再等待 `Host GitHub Release` 或手动运行它补建首版 Release。不要用移动中的 `main` HEAD 代替记录的发包 SHA。
+首次手工发布不经过 `finalize` 作业。维护者须核对 registry HTTP 200、包名、版本及 `dist.integrity`（SHA-512），再按实际发包的 `main` SHA 建立并推送注解标签 `host-vX.Y.Z`。不要用移动中的 `main` HEAD 代替记录的发包 SHA。配置并核对 Trusted Publishing 后，经授权开启发布变量，再用 `Host GitHub Release` 补建首版 Release。旧包仅在新包干净安装成功并另获授权后才废弃，保留全部历史版本。
 
 ### 一次性配置 Trusted Publishing
 
-在 npmjs.com 打开 `@yefengr/pi-deck` 的包设置，在 **Trusted publishing** 添加 GitHub Actions：
+人工首发后，在 npmjs.com 打开 `@yefengr/pi-air` 的包设置，在 **Trusted publishing** 添加 GitHub Actions：
 
 | 设置 | 填写内容 |
 | --- | --- |
 | Organization or user | `yefengr` |
-| Repository | `pi-deck` |
+| Repository | `pi-air` |
 | Workflow filename | `release-host.yml` |
 | Environment | 留空 |
 | Allowed actions | 勾选直接 `npm publish`；无需 `npm dist-tag` |
@@ -317,10 +358,14 @@ bash host/scripts/publish-npm.sh --prefetch
 
 ### 日常发版与补建
 
+以下只在新仓正式首发、开关启用并满足上述门禁后生效。
+
 1. **合入前**确认 npm 公开发布授权。协议变更须提前核定配套组件与切换窗口；不能提前公开时，先不要合入 Host 升版。npm 发布不等待生产切换，也不会替你升级本机或服务器。
 2. 提升 `host/package.json` 的版本并合入 `main`。[Host npm](../.github/workflows/release-host.yml) 在版本变更且 registry 确认该版本不存在时执行类型检查、测试、打包和仓库外安装冒烟，通过后用 OIDC 直接 `npm publish`。在 Actions 手动对 `main` 运行也会**实际公开发布**，仅跳过新旧版本比较，已公开版本不会重发。
 3. 同次运行的 `finalize` 作业核对 registry 的包名、版本及 `dist.integrity` 与已验收 tarball 的 SHA-512，再在发包提交上打注解标签 `host-vX.Y.Z`，立即创建 GitHub Release。只有当前版本标记为 **Latest**。
 4. [Host GitHub Release](../.github/workflows/release-host-github.yml) 保留为补建入口，按 UTC 每小时第 7 和 37 分钟检查当前版本，也可手动在 `main` 填 `version` 补建历史版本。补建要求 npm 版本已公开、远端注解标签存在且版本匹配，不会发包或创建标签。
+
+下列例外记录的是 Pi Deck 历史配套发布，不是 Pi Air 的上线步骤。
 
 **A1 发布例外（PWA `0.0.46` / Host `0.2.0`）：** Relay 不变，PWA 与 Host 必须按配套版本切换，不支持新旧端混跑或降级。Host 升级后，浏览器和已安装的 PWA 须刷新到新版，原有配对与会话保留。切换步骤见 [A1 归档方案](plans/completed/20261203-a1-commands-and-compact.md#4-验收与同版切换)。
 
@@ -334,9 +379,12 @@ bash host/scripts/publish-npm.sh --prefetch
 
 ## 回滚
 
-- **PWA：** 涉及严格会话协议变更时，按[配套切换说明](#会话体验配套切换)与 Host 成套回退。可独立回退时，切回上一已验收的镜像摘要和正确的 Relay URL 配置。检查现有客户端的 service worker 更新以及设置页的地址；不要要求用户清空 IndexedDB 作为常规回滚手段。
+正式 Host 升级被历史 `unknown` 阻塞时，按 [Host 历史数据维护](../host/README.md#历史数据维护)在对应电脑独立预览、核验并处理，之后重新执行升级检查。发布流程本身不修数据。后续若不兼容变更涉及 Air 自身的持久化数据，在同一版本的[维护入口](../scripts/maintain-history.mjs)增加明确的处理项和隔离测试，在对应切换说明中注明来源格式、执行时机、保留项与回退边界；不把旧数据推断或自动清理塞进正常启动路径。纯线上协议变更不需要维护脚本。
+
+- **PWA：** 涉及严格会话协议变更时，与 Host 成套回退；[历史配套切换](#会话体验配套切换)只供核对类似风险。可独立回退时，切回上一已验收的镜像摘要和正确的 Relay URL 配置。检查现有客户端的 service worker 更新以及设置页的地址；不要要求用户清空 IndexedDB 作为常规回滚手段。
 - **Relay：** 切回上一兼容镜像摘要；保持公开域名和 TLS 不变。切换会中断 WebSocket，已发出的配对码可能需要重新生成。确认 Host 重新注册并恢复设备控制，既有配对仍有效且不会重复发消息或重拉 Worker。
-- **Host：** 先 `pi-deck service stop`，再使用上一可信 tarball 和受支持的 Node 重新执行 `service install`、`start`、`doctor`。沿用原数据目录与 Pi profile，不重新 `init`，不删原生会话。若将来涉及持久化格式迁移，先按该版本的备份/兼容说明操作。
+- **Host：** 先停止新操作、等任务结算并用 `pi-air service stop` 正常停机；使用同一套 Air 的上一可信 tarball 和受支持的 Node 重新执行 `service install`、`start`、`doctor`。沿用 Store 和 Air 用户配置，不重新 `init`，不删原生会话。回退前核对新增会话及授权变更，保留最新 `owners` 和不倒退的 `aclRevision`，不以旧备份覆盖最新授权。若涉及持久化格式变化，先核对对应版本的备份与兼容规则；证据不足则停止回退。
+- **首次 Air 试用：** 部署结果未知时先查实际镜像、健康、WSS 和远端 job，不重复同步或激活。验收未通过时，获准停用新入口后回到未改动的 Pi Deck。切回不搬运 Air 会话，不撤销共享项目文件的变更；有未决写入先人工核对。旧组件及数据的正式退出另行授权。
 - **新会话项目目录配套回滚：** 在同一维护窗口恢复上一对已验收的 PWA 镜像摘要与 Host 版本，Relay 保持原样。关闭混用窗口后，让浏览器和已安装 PWA 刷新并核对回滚版本；验证配对、打开既有会话及首条消息发送，不清本地数据、不重新初始化 Host。
 
-实际接入前仍需确认：staging／production 托管平台与部署方式、四个公开域名及 DNS/TLS 管理方、镜像 registry/目标平台、审批人与晋升规则，以及 OIDC 或所需密钥的**名称和权限**（不在文档或对话粘贴密钥值）。
+实际接入前仍需确认：生产托管平台与部署方式、PWA/Relay 的两个公开域名及 DNS/TLS 管理方、镜像 registry/目标平台、审批人及所需权限；常规 Standard 另核对预发域名、配置和晋升规则。只记录 OIDC 或所需密钥的**名称和权限**，不在文档或对话粘贴密钥值。

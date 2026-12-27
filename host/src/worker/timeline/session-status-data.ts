@@ -4,7 +4,7 @@ import {
   SESSION_STATUS_KEY_CHARS, SESSION_STATUS_LABEL_CHARS,
   SESSION_STATUS_TEXT_CHARS, SESSION_STATUS_MAX_EXTENSIONS,
   type SessionStatus, type SessionStatusExtension,
-} from "@pi-deck/protocol/session";
+} from "@pi-air/protocol/session";
 import { wireModel } from "../session.js";
 
 export type StatusContext = Pick<AgentSession, "sessionManager" | "getContextUsage" | "model" | "thinkingLevel">;

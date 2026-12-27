@@ -3,14 +3,14 @@ import { page } from "vitest/browser";
 import {
   ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES,
   thinkingLevelSchema, type ClientFrame, type SequencedTimelineEvent, type ServerFrame, type SessionStatus,
-} from "@pi-deck/protocol/session";
-import { CONTROL_VERSION, decodeControlRequest, encodeControlEvent, encodeControlResponse, type ControlRequest, type ControlResponse, type ProjectSummary, type ProviderBinding, type ProviderQuotaEvent, type ProviderResult, type ProviderSnapshot, type SlotSummary } from "@pi-deck/protocol/control";
-import type { OwnerRoute } from "@pi-deck/protocol/outer";
+} from "@pi-air/protocol/session";
+import { CONTROL_VERSION, decodeControlRequest, encodeControlEvent, encodeControlResponse, type ControlRequest, type ControlResponse, type ProjectSummary, type ProviderBinding, type ProviderQuotaEvent, type ProviderResult, type ProviderSnapshot, type SlotSummary } from "@pi-air/protocol/control";
+import type { OwnerRoute } from "@pi-air/protocol/outer";
 import { PwaApp } from "@/components/pwa/pwa-app";
 import { getMessages } from "@/lib/i18n";
 import { SessionPositionStore, positionKey } from "@/lib/pwa/session-position-store";
-import { generateOwnerKeyPair, publicKeyToRelayId } from "@/lib/pi-deck/crypto";
-import type { ControlFrame, OwnerKeyPair, ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
+import { generateOwnerKeyPair, publicKeyToRelayId } from "@/lib/pi-air/crypto";
+import type { ControlFrame, OwnerKeyPair, ThinkingLevel, WireModel } from "@/lib/pi-air/types";
 import { CONNECTION_HINT_TIMING } from "@/lib/pwa/connection-hint";
 import { makePwaDeviceId, makePwaEndpointId, openPwaDatabase } from "@/lib/pwa/db";
 import { previewTextSize, resetTextSizeStateForTest, type PwaTextSize } from "@/lib/ui/text-size";
@@ -117,7 +117,7 @@ function offlineSlot(state: NonNullable<SessionWorkspaceOptions["offlineSlot"]>)
   return slot;
 }
 
-vi.mock("@/lib/pi-deck/relay-client", () => ({
+vi.mock("@/lib/pi-air/relay-client", () => ({
   RelayClient: class implements DemoRelay {
     state = "idle";
     readonly ownerId: string;
@@ -205,7 +205,7 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
   },
 }));
 
-vi.mock("@/lib/pi-deck/peer-channel", () => ({
+vi.mock("@/lib/pi-air/peer-channel", () => ({
   PeerChannel: class implements DemoChannel {
     readonly channelId: string;
     readonly endpointId: string;
@@ -307,7 +307,7 @@ function demoReply(frame: ClientFrame, settings: DemoSettings, syncHistory?: Seq
 }
 
 const metadata = document.createElement("meta");
-metadata.name = "pi-deck-default-relay-url";
+metadata.name = "pi-air-default-relay-url";
 metadata.content = RELAY_URL;
 beforeEach(() => {
   document.head.append(metadata);

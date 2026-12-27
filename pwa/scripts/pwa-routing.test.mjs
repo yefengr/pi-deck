@@ -4,8 +4,8 @@ import test from "node:test";
 
 import { pwaRoutingPlugin } from "./pwa-routing.mjs";
 
-const INDEX_HTML = '<!doctype html><title>Pi Deck</title><meta name="pi-deck-default-relay-url" content="https://staging.example.test/relay?tenant=one&amp;region=two" />';
-const ASSET_SOURCE = "console.log('pi-deck');";
+const INDEX_HTML = '<!doctype html><title>Pi Air</title><meta name="pi-air-default-relay-url" content="https://staging.example.test/relay?tenant=one&amp;region=two" />';
+const ASSET_SOURCE = "console.log('pi-air');";
 
 function fixtureStaticMiddleware(request, response) {
   const url = new URL(request.url ?? "/", "http://localhost");

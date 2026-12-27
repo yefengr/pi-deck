@@ -3,8 +3,8 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { SessionHistoryPage } from "@pi-deck/protocol/control";
-import { parseTimelineEventV2 } from "@pi-deck/protocol/session";
+import type { SessionHistoryPage } from "@pi-air/protocol/control";
+import { parseTimelineEventV2 } from "@pi-air/protocol/session";
 import { fixture, eventually } from "../../../host/test/fixture.mjs";
 import { delayHostRouteAcks } from "../../../host/test/relay-ack-gate.mjs";
 import { startStaticPreview } from "../../scripts/start-e2e-server.mjs";
@@ -16,7 +16,7 @@ export async function startWorld(options: {
 } = {}) {
   const cleanups: (() => Promise<void>)[] = [];
   const hooks = { after: (fn: () => Promise<void>) => cleanups.push(fn) };
-  const f = await fixture(hooks, { ...options, hostname: "deck-browser-host" });
+  const f = await fixture(hooks, { ...options, hostname: "air-browser-host" });
   const preview = await startStaticPreview({ host: "127.0.0.1", port: 0 });
   const address = preview.httpServer.address();
   if (!address || typeof address === "string") throw new Error("preview address missing");
@@ -54,10 +54,10 @@ export async function prepareContext(context: BrowserContext, world: World) {
   context.setDefaultTimeout(15_000);
   // Chromium 对注入的预览响应执行 LNA 检查；仅向本次 loopback 页面授予权限。
   await context.grantPermissions(["local-network-access"], { origin: world.baseURL });
-  await context.addInitScript(() => { if (location.hostname === "127.0.0.1") localStorage.setItem("pi-deck-language", "zh"); });
+  await context.addInitScript(() => { if (location.hostname === "127.0.0.1") localStorage.setItem("pi-air-language", "zh"); });
   await context.route("**/app", async (route) => {
     const response = await route.fetch();
-    const html = (await response.text()).replace(/(<meta name="pi-deck-default-relay-url" content=")[^"]+/, `$1${world.relayUrl}`);
+    const html = (await response.text()).replace(/(<meta name="pi-air-default-relay-url" content=")[^"]+/, `$1${world.relayUrl}`);
     await route.fulfill({ response, body: html });
   });
 }
@@ -210,7 +210,7 @@ export async function seedReadOnlyHistory(page: Page, deviceId: string, slotId: 
   parseTimelineEventV2(event);
   await page.evaluate(async ({ deviceId, slotId, event }) => {
     if (location.hostname !== "127.0.0.1") throw new Error("cache fixture must stay on loopback");
-    const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("pi-deck"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+    const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("pi-air"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
     const sessionId = event.session_id; const eventId = event.event_id; const timestamp = event.timestamp;
     const id = [deviceId, slotId, sessionId].map(encodeURIComponent).join(":");
     const scope = { deviceId, endpointId: slotId, sessionId, leafId: "cached-leaf" };

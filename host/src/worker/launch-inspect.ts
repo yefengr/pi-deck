@@ -1,7 +1,7 @@
 import { realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ModelRuntime, SettingsManager } from '@earendil-works/pi-coding-agent';
-import { launchWireModelSchema, type LaunchWireModel } from '@pi-deck/protocol/control';
+import { launchWireModelSchema, type LaunchWireModel } from '@pi-air/protocol/control';
 import { mcpCommandFactory, staticCommands } from './commands.js';
 import { launchInspectRequestSchema, type LaunchCatalog, type LaunchInspectRequest } from '../launch-inspect-ipc.js';
 import { launchSdkStorage, launchSettings, type ThinkingApi } from './launch-inspect-storage.js';

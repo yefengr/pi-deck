@@ -1,5 +1,5 @@
-import { QUOTA_SUBSCRIPTION_RENEW_MS } from "@pi-deck/protocol/control";
-import type { ProviderOperation, ProviderQuotaEvent } from "@pi-deck/protocol/control";
+import { QUOTA_SUBSCRIPTION_RENEW_MS } from "@pi-air/protocol/control";
+import type { ProviderOperation, ProviderQuotaEvent } from "@pi-air/protocol/control";
 
 type QuotaOperation = Extract<ProviderOperation, { kind: "quotas" }>;
 type Update = ProviderQuotaEvent["update"];

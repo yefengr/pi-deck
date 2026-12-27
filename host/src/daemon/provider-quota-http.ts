@@ -1,7 +1,7 @@
 import { addAbortListener } from 'node:events';
 import { Agent as HttpAgent, request as httpRequest, type IncomingMessage } from 'node:http';
 import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
-import type { QuotaFailureReason } from '@pi-deck/protocol/control';
+import type { QuotaFailureReason } from '@pi-air/protocol/control';
 import { parseHttpProxyUrl } from '../proxy-url.js';
 import { QuotaRequestError, quotaFailureReason } from './provider-quota-errors.js';
 

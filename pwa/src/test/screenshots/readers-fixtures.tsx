@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ATTACHMENT_METADATA_TYPE, PUBLISHED_FILE_TYPE, type AttachmentPreview, type JsonValue, type PublishedFileDescriptor } from "@pi-deck/protocol/session";
+import { ATTACHMENT_METADATA_TYPE, PUBLISHED_FILE_TYPE, type AttachmentPreview, type JsonValue, type PublishedFileDescriptor } from "@pi-air/protocol/session";
 import { MessageComposer, ReadOnlyComposer } from "@/components/pwa/message-composer";
 import { MessageList } from "@/components/pwa/message-list";
 import { PublishedFilesProvider, type PublishedFilesView, type PublishedFileViewState } from "@/components/pwa/published-files-context";
@@ -11,7 +11,7 @@ import { createReaderAssets, readerFiles, sentAttachmentItems } from "./shared/r
 import { readerDevices, readerEndpoints, readerHistory, readerSessions } from "./shared/reader-navigation";
 import { useReaderToolDetails, type DetailsReply } from "./shared/reader-tools";
 import { useI18n } from "@/lib/i18n";
-import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 import { fileKey } from "@/lib/pwa/file-source";
 import { useSettingsRoute } from "@/lib/pwa/settings-route";
 import { projectAttachmentMetadata } from "@/lib/pwa/timeline-attachments";

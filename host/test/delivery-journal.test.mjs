@@ -10,7 +10,7 @@ const owner = Buffer.alloc(32, 1).toString('base64');
 const other = Buffer.alloc(32, 2).toString('base64');
 const hash = '0'.repeat(64);
 function workspace(t) {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), 'deck-journal-'));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'air-journal-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return root;
 }

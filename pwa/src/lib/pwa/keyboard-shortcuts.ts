@@ -1,6 +1,6 @@
 import { useLocalStorage } from "@mantine/hooks";
 
-export const ENTER_SENDS_STORAGE_KEY = "pi-deck-enter-sends";
+export const ENTER_SENDS_STORAGE_KEY = "pi-air-enter-sends";
 
 export function useEnterSends() {
   return useLocalStorage<boolean>({

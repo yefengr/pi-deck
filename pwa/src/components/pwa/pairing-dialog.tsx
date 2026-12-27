@@ -4,7 +4,7 @@ import { CircleAlert, Keyboard, ScanLine } from "lucide-react";
 import { cameraSupported, QrCamera } from "@/components/pwa/qr-scanner";
 import { CopyCommand, PAIR_COMMAND, withInlineCommand } from "@/components/pwa/copy-command";
 import { isPairingCameraDevice } from "@/lib/pwa/pairing-device";
-import { normalizePairCode } from "@/lib/pi-deck/pairing";
+import { normalizePairCode } from "@/lib/pi-air/pairing";
 import type { PairingErrorCode } from "@/lib/pwa/use-device-pairing";
 import { useI18n } from "@/lib/i18n";
 

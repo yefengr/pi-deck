@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import type { Endpoint } from "@pi-deck/protocol/outer";
+import type { Endpoint } from "@pi-air/protocol/outer";
 import { reduceDeviceDiscovery, type DiscoveredDevice, type DiscoveryFrame } from "./device-discovery";
 
 const deviceId = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";

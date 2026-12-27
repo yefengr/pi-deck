@@ -1,4 +1,4 @@
-import type { ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
+import type { ServerFrame } from "@/lib/pi-air/protocol-v2/frames";
 import type { TimelineViewItem } from "./timeline-runtime";
 import type { MessageWithdrawRequest } from "./message-withdraw";
 

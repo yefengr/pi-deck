@@ -3,9 +3,9 @@ import { connect, createServer, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { HOST_EXIT_TIMEOUT_MS } from '../lifecycle-timeouts.js';
 import { parseLocal, type LocalCommand } from './local.js';
-import { DeckError } from './store.js';
+import { AirError } from './store.js';
 
-const SOCKET_FILE = 'deck.sock';
+const SOCKET_FILE = 'air.sock';
 const MAX_REQUEST_BYTES = 16 * 1024;
 const MAX_REPLY_BYTES = 4 * 1024 * 1024;
 const IO_TIMEOUT_MS = 15_000;
@@ -20,9 +20,9 @@ function inspect(root: string): string | undefined {
   const path = join(root, SOCKET_FILE);
   try {
     const dir = lstatSync(root);
-    if (!dir.isDirectory() || realpathSync(root) !== root || (dir.mode & 0o7777) !== 0o700 || dir.uid !== process.getuid?.()) throw new DeckError('unsafe_data_dir');
+    if (!dir.isDirectory() || realpathSync(root) !== root || (dir.mode & 0o7777) !== 0o700 || dir.uid !== process.getuid?.()) throw new AirError('unsafe_data_dir');
     const entry = lstatSync(path);
-    if (!entry.isSocket() || entry.uid !== process.getuid?.()) throw new DeckError('unsafe_socket');
+    if (!entry.isSocket() || entry.uid !== process.getuid?.()) throw new AirError('unsafe_socket');
     return path;
   } catch (error) {
     if (errno(error) === 'ENOENT') return undefined;
@@ -63,7 +63,7 @@ export async function serveLocal(root: string, execute: (cmd: LocalCommand) => P
       })
         .then(
           (result) => reply(socket, { ok: true, result }),
-          (error: unknown) => reply(socket, { ok: false, error: error instanceof DeckError ? error.code : 'runtime_error' }),
+          (error: unknown) => reply(socket, { ok: false, error: error instanceof AirError ? error.code : 'runtime_error' }),
         );
     });
   });
@@ -75,7 +75,7 @@ export async function serveLocal(root: string, execute: (cmd: LocalCommand) => P
     chmodSync(path, 0o600);
   } catch {
     server.close();
-    throw new DeckError('local_socket_unavailable');
+    throw new AirError('local_socket_unavailable');
   }
   return { close: () => new Promise<void>((resolve) => {
     for (const peer of peers) if (!active.has(peer)) peer.destroy();
@@ -97,7 +97,7 @@ export async function tryLocal(root: string, command: LocalCommand): Promise<{ r
     let completed = false;
     let connected = false;
     const socket = connect(path);
-    socket.setTimeout(commandTimeout(command), () => socket.destroy(new DeckError('local_socket_timeout')));
+    socket.setTimeout(commandTimeout(command), () => socket.destroy(new AirError('local_socket_timeout')));
     socket.once('connect', () => {
       connected = true;
       socket.end(JSON.stringify(command));
@@ -105,13 +105,13 @@ export async function tryLocal(root: string, command: LocalCommand): Promise<{ r
     let bytes = 0;
     const chunks: Buffer[] = [];
     socket.on('data', (chunk: Buffer) => {
-      if ((bytes += chunk.length) > MAX_REPLY_BYTES) return socket.destroy(new DeckError('capacity'));
+      if ((bytes += chunk.length) > MAX_REPLY_BYTES) return socket.destroy(new AirError('capacity'));
       chunks.push(chunk);
     });
     socket.once('error', (error) => {
       completed = true;
       if (!connected && ['ECONNREFUSED', 'ENOENT'].includes(errno(error) ?? '')) resolve(undefined);
-      else reject(error instanceof DeckError ? error : new DeckError('local_socket_unavailable'));
+      else reject(error instanceof AirError ? error : new AirError('local_socket_unavailable'));
     });
     socket.once('end', () => {
       if (completed) return;
@@ -119,9 +119,9 @@ export async function tryLocal(root: string, command: LocalCommand): Promise<{ r
       try {
         const reply = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { ok?: boolean; result?: unknown; error?: string };
         if (reply.ok === true) resolve({ result: reply.result });
-        else reject(new DeckError(typeof reply.error === 'string' && /^[a-z_]{1,64}$/.test(reply.error) ? reply.error : 'local_socket_unavailable'));
-      } catch { reject(new DeckError('local_socket_unavailable')); }
+        else reject(new AirError(typeof reply.error === 'string' && /^[a-z_]{1,64}$/.test(reply.error) ? reply.error : 'local_socket_unavailable'));
+      } catch { reject(new AirError('local_socket_unavailable')); }
     });
-    socket.once('close', () => { if (!completed) reject(new DeckError('local_socket_unavailable')); });
+    socket.once('close', () => { if (!completed) reject(new AirError('local_socket_unavailable')); });
   });
 }

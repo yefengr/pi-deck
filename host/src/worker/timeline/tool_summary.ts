@@ -1,5 +1,5 @@
 import { isAbsolute, relative, sep } from "node:path";
-import { boundedJsonByteLength, MAX_TOOL_SUMMARY_BYTES, type ToolSummary } from "@pi-deck/protocol/session";
+import { boundedJsonByteLength, MAX_TOOL_SUMMARY_BYTES, type ToolSummary } from "@pi-air/protocol/session";
 import { PUBLISHED_FILE_TOOL_NAME } from "../files/publications.js";
 
 /**

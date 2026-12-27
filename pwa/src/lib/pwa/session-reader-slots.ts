@@ -1,6 +1,6 @@
-import { controlErrorCodeSchema, MAX_CONTROL_PAGE_ITEMS, type SlotPage, type SlotSummary } from "@pi-deck/protocol/control";
+import { controlErrorCodeSchema, MAX_CONTROL_PAGE_ITEMS, type SlotPage, type SlotSummary } from "@pi-air/protocol/control";
 import { ControlClientError, ControlResponseError } from "../control/control-client";
-import type { DiscoveredDevice } from "../pi-deck/device-discovery";
+import type { DiscoveredDevice } from "../pi-air/device-discovery";
 import { workspaceSessionKey } from "./active-selection-keys";
 import { compareSessions } from "./unified-sessions";
 import type { UnifiedSessionReadError } from "./use-unified-sessions";

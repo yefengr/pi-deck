@@ -1,8 +1,8 @@
 import { useEffect } from "react";
 import { afterEach, expect, test, vi } from "vitest";
-import { decodePairRequest, encodePairOk } from "@pi-deck/protocol/control";
-import type { OuterFrame, OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
-import type { RelayClient } from "@/lib/pi-deck/relay-client";
+import { decodePairRequest, encodePairOk } from "@pi-air/protocol/control";
+import type { OuterFrame, OwnerRoute, RouteToOwner } from "@pi-air/protocol/outer";
+import type { RelayClient } from "@/lib/pi-air/relay-client";
 import { renderPwa } from "@/test/browser/render";
 import { pairDevice, useDevicePairing, type DevicePairingController } from "./use-device-pairing";
 

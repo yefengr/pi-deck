@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import type { JsonValue, TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import type { JsonValue, TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 import { toolDiffView } from "./tool-diff";
 import type { ToolValue } from "./tool-presentation";
 

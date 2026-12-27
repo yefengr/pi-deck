@@ -1,8 +1,8 @@
 import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, Check, ChevronDown, Cpu, Layers, LoaderCircle, RefreshCw } from "lucide-react";
-import type { ProjectModelChoice } from "@pi-deck/protocol/control";
-import { MODEL_LIST_LIMIT } from "@pi-deck/protocol/session";
-import type { ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
+import type { ProjectModelChoice } from "@pi-air/protocol/control";
+import { MODEL_LIST_LIMIT } from "@pi-air/protocol/session";
+import type { ThinkingLevel, WireModel } from "@/lib/pi-air/types";
 import { useI18n } from "@/lib/i18n";
 import type { ComposerCommandAction, ModelListStatus } from "./composer-command-menu";
 import { ComposerModelDial } from "./composer-model-dial";

@@ -1,11 +1,11 @@
 import { addAbortListener } from 'node:events';
-import type { ControlRequest, SessionResourceEvent, SessionResourceFrame } from '@pi-deck/protocol/control';
+import type { ControlRequest, SessionResourceEvent, SessionResourceFrame } from '@pi-air/protocol/control';
 import type { FileReaderRuntime, FileScope } from '../worker/files/reader.js';
 import type { ControlContext } from './control.js';
 import type { QuotaPush } from './provider-quota-subscriptions.js';
 import { checkResourceScope, resourceScope } from './resource-authorization.js';
 import type { ResourceDetails } from './resource-details.js';
-import { DeckError } from './store-types.js';
+import { AirError } from './store-types.js';
 
 type Direct = Exclude<SessionResourceFrame, SessionResourceEvent['frame']>;
 type Pending = { scope: FileScope; invalid: boolean };
@@ -38,7 +38,7 @@ function generation(ctx: ControlContext, signal: AbortSignal): Generation {
 /** 控制代必须由已认证的 Relay 连接提供；不把客户端的 channel_id 当成控制代。 */
 export async function readSessionResource(ctx: ControlContext, owner: string,
   request: Extract<ControlRequest, { type: 'session_resource' }>, signal?: AbortSignal, push?: QuotaPush) {
-  if (!signal) throw new DeckError('stale');
+  if (!signal) throw new AirError('stale');
   const scope = resourceScope(ctx, owner, request, signal);
   const current = generation(ctx, signal);
   const { slot_id, session_id, frame } = request;
@@ -50,7 +50,7 @@ export async function readSessionResource(ctx: ControlContext, owner: string,
     if (frame.type === 'tool_details_open' || frame.type === 'tool_details_close' || frame.type === 'ping') {
       const { ResourceDetails } = await import('./resource-details.js');
       checkResourceScope(ctx, scope, signal);
-      if (pending.invalid) throw new DeckError('stale');
+      if (pending.invalid) throw new AirError('stale');
       current.details ??= new ResourceDetails(ctx, signal);
       reply = current.details.handle(scope, frame, push);
     } else {
@@ -66,9 +66,9 @@ export async function readSessionResource(ctx: ControlContext, owner: string,
         ...('transfer_id' in frame ? { transfer_id: frame.transfer_id } : {}) };
     }
     checkResourceScope(ctx, scope, signal);
-    if (pending.invalid && reply?.type !== 'file_error') throw new DeckError('stale');
+    if (pending.invalid && reply?.type !== 'file_error') throw new AirError('stale');
     if (reply && (reply.in_reply_to !== frame.id || reply.target_channel_id !== scope.channelId ||
-        ('session_id' in reply && reply.session_id !== session_id))) throw new DeckError('stale');
+        ('session_id' in reply && reply.session_id !== session_id))) throw new AirError('stale');
     return { slot_id, session_id, ...(reply && { frame: reply }) };
   } finally { current.pending.delete(pending); }
 }

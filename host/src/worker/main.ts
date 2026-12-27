@@ -1,18 +1,19 @@
-import { projectModelChoiceSchema, providerSelectionSchema } from '@pi-deck/protocol/control';
+import { projectModelChoiceSchema, providerSelectionSchema } from '@pi-air/protocol/control';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { parentPort, workerData } from 'node:worker_threads';
 import { z } from 'zod';
 import type { AgentSession, AgentSessionRuntime } from '@earendil-works/pi-coding-agent';
-import { displayNameSchema, identitySchema } from '@pi-deck/protocol/outer';
-import { encodeServerFrameV2, type ServerFrame } from '@pi-deck/protocol/session';
+import { displayNameSchema, identitySchema } from '@pi-air/protocol/outer';
+import { encodeServerFrameV2, type ServerFrame } from '@pi-air/protocol/session';
 import { delegationSchema, idleLockSchema, idleReleaseSchema, resourceSnapshotRequestSchema, SESSION_BYTES, worktreeTaskSchema,
   type ParentMessage, type WorkerMessage } from '../daemon/supervisor-ipc.js';
 import { idleSnapshot, pristineLeaf, SessionIdle, sessionWork } from './session-idle.js';
 import { parseSessionCreatedAt } from '../daemon/session-header.js';
-import { managers, bindRuntime, createRuntime, matchesDelegation, MissingCredentials, planSession, type WorkerInit } from './runtime.js';
+import { managers, bindRuntime, createRuntime, matchesDelegation, MissingCredentials, planSession, type Sdk, type WorkerInit } from './runtime.js';
 import { decodeSession, executeSession, sessionError } from './session.js';
 import { WorkerConversation } from './conversation.js';
+import { assertPublicSource } from './files/reference.js';
 import { WorkspaceLifecycle } from './workspace-lifecycle.js';
 import { readSessionName } from './session-name.js';
 import { PushQueue } from './push-queue.js';
@@ -71,7 +72,7 @@ class Worker {
   private readonly stoppingSignal = new AbortController();
   // 固定由 Host 配置的值，不在工具执行时重新读取可能被扩展改写的环境。
   private readonly publicationPath = process.env.PATH;
-  private readonly publicationDataRoot = process.env.PI_DECK_DATA_ROOT;
+  private readonly publicationDataRoot = process.env.PI_AIR_DATA_ROOT;
   private turn?: { id: string; owner: string; finishPermit?: (allowed: boolean) => void; outputClosed: boolean };
   private delegationId?: string;
   private acceptingDelegation = false;
@@ -165,13 +166,14 @@ class Worker {
         inspect: async (file, signal) => {
           const manager = this.runtime?.session.sessionManager;
           if (!this.conversation || !manager) throw new Error('publication unavailable');
-          return this.conversation.resources.inspectForPublication(file, {
+          const roots = this.publicationDataRoot && { agentDir: init.agentDir, dataRoot: this.publicationDataRoot };
+          if (roots) assertPublicSource(file, roots);
+          const inspected = await this.conversation.resources.inspectForPublication(file, {
             signal: signal ? AbortSignal.any([signal, this.stoppingSignal.signal]) : this.stoppingSignal.signal,
-            ...(this.publicationDataRoot && { poster: {
-              roots: { agentDir: init.agentDir, dataRoot: this.publicationDataRoot },
-              workerPath: this.publicationPath, projectDirs: [init.cwd, manager.getCwd()],
-            } }),
+            ...(roots && { poster: { roots, workerPath: this.publicationPath, projectDirs: [init.cwd, manager.getCwd()] } }),
           });
+          if (roots) assertPublicSource(inspected.sourcePath, roots);
+          return inspected;
         },
       },
     });
@@ -186,7 +188,7 @@ class Worker {
     }, locked => this.conversation!.lockRetirement(locked), message => void this.send(message), sdk.parseSessionEntries);
     this.unbind = await bindRuntime(sdk, this.runtime, () => this.leasedPath, {
       workspace: this.workspace,
-      rebind: (session) => this.rebindConversation(session),
+      rebind: (session) => this.rebindConversation(session, sdk.parseSessionEntries),
       event: (event) => {
         // Pi 在通知 message_end 之后才同步写入首条消息；working 太早，turn_done 则可能一直等不到。
         if (awaitingFile && event.type === 'message_end' && (event.message.role === 'user' || event.message.role === 'assistant')) {
@@ -308,10 +310,10 @@ class Worker {
     if(binding)await this.send({type:'provider_state',groupId:binding.groupId,modelId:session.model?.provider==='pm'?session.model.id:''});
     return binding;
   }
-  private async rebindConversation(session: AgentSession): Promise<void> {
+  private async rebindConversation(session: AgentSession, parseSessionEntries: Sdk['parseSessionEntries']): Promise<void> {
     const previous = this.conversation;
-    const next = new WorkerConversation(session, process.env.PI_DECK_ATTACHMENT_ROOT,
-      (owner, frame) => this.pushes.output(owner, frame), process.env.PI_DECK_DATA_ROOT,
+    const next = new WorkerConversation(session, parseSessionEntries, process.env.PI_AIR_ATTACHMENT_ROOT,
+      (owner, frame) => this.pushes.output(owner, frame), process.env.PI_AIR_DATA_ROOT,
       (owner, execute) => this.runTurn(owner, execute), (sessionId, name) => this.projectSessionName(sessionId, name),
       () => this.idle?.changed(),
       (sessionId) => { void this.send({ type: 'resource_branch_changed', sessionId }); });

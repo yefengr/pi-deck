@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
-import type { ClientFrame, ServerFrame } from "../pi-deck/protocol-v2/frames";
-import type { SequencedTimelineEvent, TimelineEvent } from "../pi-deck/protocol-v2/schema";
+import type { ClientFrame, ServerFrame } from "../pi-air/protocol-v2/frames";
+import type { SequencedTimelineEvent, TimelineEvent } from "../pi-air/protocol-v2/schema";
 import { TimelineHistoryLoader, type TimelineHistoryLoaderOptions } from "./timeline-history-loader";
 import { HistoryReadBudget } from "./history-read-budget";
 import type { TimelineScope } from "./timeline-runtime";

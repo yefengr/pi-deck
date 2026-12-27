@@ -3,12 +3,12 @@
 // 由监督器按保守路径断开对应子进程。会话正文（ct）不写入任何日志或 stdout。
 
 import type { ChildProcess } from 'node:child_process';
-import { displayNameSchema, identitySchema } from '@pi-deck/protocol/outer';
-import { gitBranchSchema, gitObjectIdSchema, worktreeIdSchema, worktreeSummarySchema } from '@pi-deck/protocol/control';
+import { displayNameSchema, identitySchema } from '@pi-air/protocol/outer';
+import { gitBranchSchema, gitObjectIdSchema, worktreeIdSchema, worktreeSummarySchema } from '@pi-air/protocol/control';
 import {
   boundedJsonByteLength, idSchema, leafIdSchema, MAX_TOOL_PREVIEW_BYTES, nonEmptyTextSchema,
   toolDetailsContentSchema, toolRefSchema,
-} from '@pi-deck/protocol/session';
+} from '@pi-air/protocol/session';
 import type { ManagedWorktreeRequest } from '@yefengr/pi-worktree/managed';
 import { z } from 'zod';
 
@@ -197,7 +197,7 @@ export type ParentMessage =
   | z.infer<typeof idleLockSchema>
   | z.infer<typeof idleReleaseSchema>
   | z.infer<typeof resourceSnapshotRequestSchema>
-  | { type: 'init'; modelChoice?: import('@pi-deck/protocol/control').ProjectModelChoice; providerSelection?: import('@pi-deck/protocol/control').ProviderSelection; cwd: string; agentDir: string; sessionId: string; sessionPath?: string; delegation?: Delegation }
+  | { type: 'init'; modelChoice?: import('@pi-air/protocol/control').ProjectModelChoice; providerSelection?: import('@pi-air/protocol/control').ProviderSelection; cwd: string; agentDir: string; sessionId: string; sessionPath?: string; delegation?: Delegation }
   | { type: 'worktree_reply'; id: string; text: string; details?: Record<string, unknown> }
   | { type: 'worktree_prompt'; id: string; ownerId: string; sessionId: string; task: string; sessionName?: string }
   | { type: 'grant'; sessionPath: string }

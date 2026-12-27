@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { link, opendir, rename, statfs, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { ATTACHMENT_MAX_FILE_BYTES } from "@pi-deck/protocol/session";
+import { ATTACHMENT_MAX_FILE_BYTES } from "@pi-air/protocol/session";
 import { assertDirectories, assertRegularFile, createPrivateFile, ensurePrivateDirectory, readPrivateFile } from "./safe-files.js";
 import { AttachmentStoreError, nodeErrorHasCode, type AttachmentStoreTestHooks } from "./types.js";
 

@@ -1,4 +1,4 @@
-import type { QuotaFailureReason } from '@pi-deck/protocol/control';
+import type { QuotaFailureReason } from '@pi-air/protocol/control';
 
 type Metadata = {
   phase?: 'proxy' | 'dns' | 'connect' | 'tls' | 'response' | 'auth';

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { decodeServerFrameV2 } from '@pi-deck/protocol/session';
+import { decodeServerFrameV2 } from '@pi-air/protocol/session';
 import { Client, eventually, pair, session, sessionFrame, subscribe } from './fixture.mjs';
 import { assertQueueResult, smallQueueSnapshot } from './queue-fixture.mjs';
 import { workspaceFixture } from './workspace-fixture.mjs';

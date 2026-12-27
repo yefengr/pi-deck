@@ -1,6 +1,6 @@
-# Pi Deck
+# Pi Air
 
-Pi Deck 是基于 Pi 的**简洁、可控、跨电脑 Agent 主力图形端**。桌面支持独立应用方式使用（当前可安装为独立 PWA，后续补齐 macOS `.app` / `.dmg` 打包与消息推送），平等连接本机与远程电脑上的 Pi 会话，并兼容手机端；会话跨电脑统一排列，手动置顶的会话排在最前（最近置顶优先），其余按原始创建时间倒序。一个本机 Host 以单条认证 WebSocket 连接 Relay，每个受管会话运行在独立的 Pi SDK Worker；设备无需启动 Worker 即可配对。线上字段、版本和预算见 [Protocol v3](docs/reference/protocol-v3.md)。
+Pi Air 是基于 Pi 的**简洁、可控、跨电脑 Agent 主力图形端**。桌面支持独立应用方式使用（当前可安装为独立 PWA，后续补齐 macOS `.app` / `.dmg` 打包与消息推送），平等连接本机与远程电脑上的 Pi 会话，并兼容手机端；会话跨电脑统一排列，手动置顶的会话排在最前（最近置顶优先），其余按原始创建时间倒序。一个本机 Host 以单条认证 WebSocket 连接 Relay，每个受管会话运行在独立的 Pi SDK Worker；设备无需启动 Worker 即可配对。线上字段、版本和预算见 [Protocol v3](docs/reference/protocol-v3.md)。
 
 **定位与边界**：像 Pi 一样保持克制与专注，**只做人与 Agent 交互本身**（跨电脑会话、流式推理与工具过程、队列/打断/撤回、模型与供应商、可靠恢复及对话内文件路径直达只读预览）。**不做** Git 管理（diff、提交、分支/PR 面板）、文本编辑、文件树浏览、内置终端或大而全 IDE；编辑代码与版本管理交还给系统原生工具。当前功能主体已完成替代终端的目标，进入收敛与维护期，收口清单与取消项见 [ROADMAP](docs/ROADMAP.md)。
 
@@ -25,7 +25,7 @@ Pi Deck 是基于 Pi 的**简洁、可控、跨电脑 Agent 主力图形端**。
 
 **合并前**在 PR 中记录本机验证对应的提交 SHA、命令、结果和用时；需要本机验证时，确认结果覆盖最新 PR head。普通代码 PR 和常规发布的 [Verify](.github/workflows/verify.yml) 必须实际完成 `Verify plan`、`Core`、`Browser` 的 `e2e-preview`、`e2e-host`、`app`、`layout`、`remaining` 五组及 `Verify required` 汇总检查。两个 E2E 作业各自构建、并行执行，组件、生产模式、容器及仓库外安装冒烟继续保留。必需结果缺失、失败、取消或意外跳过都不能合并。确认分支与当前 `main` 基线一致；更新提交或基线后重新验证，不用旧绿灯放行。GitHub 不自动识别本机结果。
 
-**快速合并与发布**：授权“提交并合并”默认用 `pnpm merge -m '提交标题'`，已有提交则省略 `-m`。明确完整验证用 `pnpm merge:standard`。两者在核对合入代码树后结束，不部署服务。**Host 升版合入 `main` 会独立触发 [npm 自动公开发布](docs/DEPLOYMENT.md#host-npm-发布与-github-release)，无需逐版审批。** 仅合并与[发布入口](docs/DEPLOYMENT.md#个人上线的执行边界)共用 Fast 分支约定。仓库所有者本人从同库 `release/fast-<完整 head SHA>` 发起的首次代码 PR，经 `Verify plan` 核对合并预览、差异、包清单和文档链接后，允许 `Core` 和 `Browser` 跳过，仍须 `Verify required` 成功。普通 PR 不因默认发布模式改变；手动运行与重跑仍全量。Fast 不检验业务正确性。
+**快速合并与发布**：授权“提交并合并”默认用 `pnpm merge -m '提交标题'`，已有提交则省略 `-m`。明确完整验证用 `pnpm merge:standard`。两者在核对合入代码树后结束，不部署服务。**Host 升版合入 `main` 前仍须确认 npm 公开发布授权**，仅原仓 [#125 的 RC.1 开发基线合并](docs/DEPLOYMENT.md#rc1-开发基线例外)例外。 当前原仓的[自动发包与补建](docs/DEPLOYMENT.md#host-npm-发布与-github-release)已关闭；未来新仓获准人工首发并开启发布变量后，合入升版才会独立触发 OIDC 发布（工作流不逐版停下来审批）。 仅合并与[发布入口](docs/DEPLOYMENT.md#个人上线的执行边界)共用 Fast 分支约定。仓库所有者本人从同库 `release/fast-<完整 head SHA>` 发起的首次代码 PR，经 `Verify plan` 核对合并预览、差异、包清单和文档链接后，允许 `Core` 和 `Browser` 跳过，仍须 `Verify required` 成功。普通 PR 不因默认发布模式改变；手动运行与重跑仍全量。Fast 不检验业务正确性。
 
 **纯 Markdown 文档例外**：仅增删改普通、不可执行的 `.md` 文件（不区分大小写，含各包 README、架构、设计和部署说明）时，PR 首次验证只检查变更范围和仓库内链接。合并前核对最新 PR 的 `Verify plan` 成功且摘要为 `docs`、链接检查通过、`Verify required` 成功，此时允许业务作业跳过并免本机业务测试。改名检查新旧路径；`fixture/`、`fixtures/`、`.github/workflows/`、`.github/scripts/` 下的文件不豁免。混入代码、配置、脚本、截图、符号链接，或无法确认范围时走正常验证。不要用 `[skip ci]` 绕过检查。
 
@@ -43,7 +43,7 @@ pnpm verify
 pnpm --filter pwa test:e2e
 ```
 
-根验证包含所有包的类型检查、lint、Node 单／集成测试、PWA 工作区浏览器组件测试、路由脚本检查及生产构建。`test:e2e` 依次运行桌面／窄屏生产预览回归和真实本机 Relay／Host／SDK Worker 集成，覆盖零 Worker 配对、跨端会话共享和私有结果隔离。测试使用临时 HOME、Pi profile、项目及 loopback 模型替身，完成后清理自有进程，不需要现有 Pi 凭据。`pnpm --filter @pi-deck/relay start` 默认只监听 `127.0.0.1:3000`。
+根验证包含所有包的类型检查、lint、Node 单／集成测试、PWA 工作区浏览器组件测试、路由脚本检查及生产构建。`test:e2e` 依次运行桌面／窄屏生产预览回归和真实本机 Relay／Host／SDK Worker 集成，覆盖零 Worker 配对、跨端会话共享和私有结果隔离。测试使用临时 HOME、Pi profile、项目及 loopback 模型替身，完成后清理自有进程，不需要现有 Pi 凭据。`pnpm --filter @pi-air/relay start` 默认只监听 `127.0.0.1:3000`。
 
 ## PWA 生产预览
 
@@ -57,48 +57,46 @@ HOSTNAME=127.0.0.1 PORT=4173 pnpm --filter pwa start
 
 ## 安装 Host
 
-使用 Node.js `>=24.20.0 <25`，从 npm 安装：
+使用 Node.js `>=24.20.0 <25`。Pi Air 正式 npm 包尚未发布。RC.1 使用已验收的本地 tarball；由用户在独立 Mac 终端按[内部 RC 安装说明](docs/DEPLOYMENT.md#内部-rc-试用)使用默认 nvm/npm 全局路径和 `--ignore-scripts` 新装，不走正式升级器，也不覆盖 Pi Deck。
 
-```sh
-npm install -g @yefengr/pi-deck
-pi-deck --help
-```
-
-也可从已安装构建依赖的仓库生成本地 tarball，不需要先发布到 npm：
+开发时可从已安装构建依赖的仓库生成本地 tarball，不需要先发布到 npm：
 
 ```sh
 mkdir -p .pi/tmp
-pnpm --filter @yefengr/pi-deck pack --out "$PWD/.pi/tmp/pi-deck-host.tgz"
+pnpm --filter @yefengr/pi-air pack --out "$PWD/.pi/tmp/pi-air-host.tgz"
 ```
 
-在仓库外的独立 pnpm 项目中，用 `pnpm add /absolute/path/to/pi-deck-host.tgz` 安装后运行 `pnpm exec pi-deck`。tarball 含 CLI、Worker 与内联协议，安装时仍需 Pi SDK 1.10.0 和其他运行依赖，不依赖全局 Pi 可执行文件；离线安装需先准备当前平台的 pnpm store。用 `node host/test/manual/packed-host-smoke.mjs --prefetch` 可复现：单独种子目录预取，干净目录只做离线安装。已预热的 store 可省略 `--prefetch`；登录了 macOS GUI 时可显式加 `--launch-agent`，用一次性 label 实测安装包的常驻流程。
+在仓库外的独立 pnpm 项目中，用 `pnpm add /absolute/path/to/pi-air-host.tgz` 安装后运行 `pnpm exec pi-air`。tarball 含 CLI、Worker 与内联协议，安装时仍需 Pi SDK 1.10.0 和其他运行依赖，不依赖全局 Pi 可执行文件；离线安装需先准备当前平台的 pnpm store。用 `node host/test/manual/packed-host-smoke.mjs --prefetch "$PWD/.pi/tmp/pi-air-host.tgz"` 可复现：单独种子目录预取，干净目录只做离线安装。已预热的 store 可省略 `--prefetch`；登录了 macOS GUI 时可显式加 `--launch-agent`，用一次性 label 实测安装包的常驻流程。
 
 ## 运行 Host
 
-下文用 `pi-deck` 表示已安装的入口；也可在仓库根执行构建后的 `node host/dist/cli/main.js`。默认从 `~/.pi-deck` 读取设备身份与登记，从 `~/.pi/agent` 读取终端 Pi 的共享配置和原生会话。前台测试可用 `--data-dir`／`--agent-dir`（或 `PI_DECK_HOME`／`PI_DECK_AGENT_DIR`）隔离；数据目录须使用真实绝对路径，其父目录必须已存在。Relay 地址由 `--relay` 或 `PI_DECK_RELAY_URL` 指定，默认 `ws://127.0.0.1:3000`；非本机地址要求 `wss://`。
+下文用 `pi-air` 表示已安装的入口；也可在仓库根执行构建后的 `node host/dist/cli/main.js`。默认使用私有产品根 `~/.pi-air/`，下设同级的 `host/`（设备身份、项目、配对与运行登记）、`agent/`（独立 Pi 用户配置、凭据与原生会话）和 `worktrees/`。首次从空配置开始，不读取或迁移终端 Pi、Pi Deck 的用户数据。
+
+前台隔离可单独设 `PI_AIR_HOME` 为产品根的绝对路径，由它派生 `host/`、`agent/`；如需显式覆盖，须成对提供 `--data-dir`（Store 根）与 `--agent-dir`（也可用 `PI_AIR_AGENT_DIR` 提供后者），不能只覆盖一侧。使用规范目录和已存在的合法父目录。Relay 地址由 `run --relay` 或 `PI_AIR_RELAY_URL` 指定，默认 `ws://127.0.0.1:3000`；非本机地址要求 `wss://`。
 
 ```sh
-pi-deck init
-pi-deck doctor
-pi-deck project add /absolute/path/to/project
-pi-deck run
+pi-air init
+pi-air doctor
+pi-air project add /absolute/path/to/project
+pi-air run
 # 另一个终端
-pi-deck status
-pi-deck pair --ttl 120
-pi-deck owners
-pi-deck revoke <shortid>
-pi-deck ps
-pi-deck stop --all
-pi-deck project list
-pi-deck project remove <project-id> --force
+pi-air status
+pi-air pair --ttl 120
+pi-air owners
+pi-air revoke <shortid>
+pi-air ps
+pi-air stop --all
+pi-air project list
+pi-air project remove <project-id> --force
 ```
 
-- `doctor` 在等价的最小环境下检查设备身份与文件权限、Node、SDK、`git`、`sh` 和本地 `0600` 的 Pi `auth.json`，不联网验证凭据。
+- `doctor` 在等价的最小环境下检查设备身份与文件权限、Node、SDK、`git`、`sh` 和 Air 用户配置中 `0600` 的 `auth.json`，不联网验证凭据。
+- 扩展和个人资源用 `pi-air install <source>`、`list`、`remove <source>`、`update --extensions`／`update <source>`、`config` 管理；不改项目 `.pi`，不更新 Air 或 Pi 本体。用法见 [Host 扩展与个人资源](host/README.md#扩展与个人资源)。
 - 配对的 Owner 默认可管理所有已添加项目。allowlist 限制远程选择的项目，不是 Pi 工具的文件系统沙箱。Relay 在认证信任边界内；本机同一系统用户运行的程序也不受 `0700`／`0600` 保护边界隔离。
 - `project remove` 遇到活跃 Worker 会拒绝；`--force` 先受控停止。若无法证明旧写入者已退出，槽位保持 `unknown`，即使 PID 消失也不恢复、不认领、不自动杀进程。启动结果记录保留在本机，达到 4096 条或 4 MiB 状态上限时拒绝新操作而不自动淘汰去重记录。
-- 正常停止等待 SDK `dispose()`、直接子进程退出并检查其进程组。第三方扩展和程序不应创建脱离 Worker 生命周期的后台写入者；主进程无法可靠控制主动脱组的任意同用户进程。异常窗口不靠 PID 判断可恢复，须由操作者核查外部进程与原生文件；当前不提供自动解除 `unknown` 的命令。Pi 终端本身不遵守 Deck 的锁，不要同时用终端 Pi 写入同一会话。
+- 正常停止等待 SDK `dispose()`、直接子进程退出并检查其进程组。第三方扩展和程序不应创建脱离 Worker 生命周期的后台写入者；主进程无法可靠控制主动脱组的任意同用户进程。异常窗口不靠 PID 判断可恢复，须由操作者核查外部进程与原生文件；当前不提供自动解除 `unknown` 的命令。Pi 终端本身不遵守 Air 的锁，不要同时用终端 Pi 写入同一会话。
 
-正式会话使用 Pi 的原生历史，支持分页同步、流式正文和思考、队列、模型／思考切换、附件、发布文件、工具详情和会话状态。换话题请点「新会话」：发送首条消息才启动独立实例，原会话和其他端不受影响。同一工作树上的会话可以交替使用：原实例安全空闲时由 Host 交接，仍有任务或状态不明时不会抢占。实例启动成功后，首条消息遇到连接、配置核验或附件准备失败时保留内容，在原会话重试，不再创建实例。Deck 不再提供 `/new`，原生 Pi TUI 不变。普通消息只有确认原生记录后才报告提交；无法确认时显示投递未知，不自动重发。远程扩展弹窗暂不支持，会安全取消并提示。
+正式会话使用 Pi 的原生历史，支持分页同步、流式正文和思考、队列、模型／思考切换、附件、发布文件、工具详情和会话状态。换话题请点「新会话」：发送首条消息才启动独立实例，原会话和其他端不受影响。同一工作树上的会话可以交替使用：原实例安全空闲时由 Host 交接，仍有任务或状态不明时不会抢占。实例启动成功后，首条消息遇到连接、配置核验或附件准备失败时保留内容，在原会话重试，不再创建实例。Air 不再提供 `/new`，原生 Pi TUI 不变。普通消息只有确认原生记录后才报告提交；无法确认时显示投递未知，不自动重发。远程扩展弹窗暂不支持，会安全取消并提示。
 
 同一会话的授权终端共享电脑的等待队列。关页、断线或撤销配对不会取消电脑已接收的工作；输入框的停止只结束当前任务，等待项按序继续。需要同时阻止远程访问和执行时，参见 [Host 撤权与停止说明](host/README.md#常用命令)。
 
@@ -106,32 +104,32 @@ pi-deck project remove <project-id> --force
 
 Host 在连续安全空闲 30 分钟后回收 Worker。编辑草稿、选附件不会启动实例；发送或执行操作时按需恢复原会话。浏览器保留当前页面中的草稿和本地附件，操作结果未知时不会自动补发。
 
-旧版 `/new` 不会删除已经落盘的原件。若旧会话只剩原浏览器中的离线片段，可在原项目用相同 Pi 配置运行 `pi -r` 查找原件，避免和受管实例同时写入。Deck 不会自动把这些片段关联到其他会话。
+历史说明：旧版 `/new` 不会删除已经落盘的原件。若旧 Pi Deck 会话只剩原浏览器中的离线片段，可在原项目用原来的 Pi 配置运行 `pi -r` 查找原件，避免和受管实例同时写入。Air 不导入或关联这些片段。
 
 ## macOS 常驻
 
 升级前如需处理历史 `unknown`，参见 [Host 历史数据维护](host/README.md#历史数据维护)。`pnpm host:history:build` 可生成供其他 Mac 单独使用的离线工具。
 
-重启 Host 会[自动重开符合条件的非空会话](host/README.md#host-重启后会恢复什么)，只恢复已保存的上下文，不续跑任务。日常重启用 `pi-deck service stop` 再 `pi-deck service start`。**不要先执行 `pi-deck stop --all`**，那会让实例在重启后保持停止。
+重启 Host 会[自动重开符合条件的非空会话](host/README.md#host-重启后会恢复什么)，只恢复已保存的上下文，不续跑任务。日常重启用 `pi-air service stop` 再 `pi-air service start`。**不要先执行 `pi-air stop --all`**，那会让实例在重启后保持停止。
 
-当前用户登录 GUI 后可使用 LaunchAgent，无需 root 或 macOS 钥匙串。先 `pi-deck init`、配置本机 Pi profile，并停止占用同一个数据目录的前台 Host。示例（换成自己的 WSS Relay；本地默认地址可省略 `--relay`）：
+当前用户登录 GUI 后可使用 LaunchAgent，无需 root 或 macOS 钥匙串。正式 label 为 `com.pi-air.host`，使用系统账户 HOME 下的默认 Air 目录，不随 shell 中的 HOME 或目录覆盖切换。先 `pi-air init`，按需配置 Air 个人资源，并停止占用同一个 Store 的 Air 前台进程。示例（换成自己的 WSS Relay；本地默认地址可省略 `--relay`）：
 
 ```sh
-pi-deck service install --relay wss://relay.example.com
-pi-deck service start
-pi-deck service status
-pi-deck doctor
+pi-air service install --relay wss://air-relay.example.com
+pi-air service start
+pi-air service status
+pi-air doctor
 # 停止本次登录中的常驻服务；下次登录会重新加载。
-pi-deck service stop
+pi-air service stop
 # 不再自动启动；保留身份、配对和会话。
-pi-deck service uninstall
+pi-air service uninstall
 ```
 
-- `install` 只写 plist，不立即启动。常驻进程固定当前 Node 和 CLI 的绝对路径；移动或重装后，用新入口重新 `stop → install → start`。测试须同时显式指定 `--data-dir`、`--agent-dir` 和 `--label com.pi-deck.host.test-<name>`；这些目录不得与正式目录重合。
+- `install` 只写 plist，不立即启动。常驻进程固定当前 Node 和 CLI 的绝对路径；移动或重装后，用新入口重新 `stop → install → start`。隔离测试须同时显式指定 `--data-dir`、`--agent-dir` 和 `--label com.pi-air.host.test-<name>`；这两个目录及派生工作树不得与正式 Air、旧 Pi Deck 或终端 Pi 目录重叠。
 - 启动 Node 前清空继承环境，不读取 `.zshrc`。Relay 代理与 Pi 模型代理独立读取本机配置，详见 [Host 代理配置](host/README.md#代理配置)。`service install --worker-env` 只用于 Worker 的 `PATH` 和 `NODE_EXTRA_CA_CERTS`。
-- `logs/` 是私有 `0700` 目录，常驻日志为 `0600`，仅记录受控事件。`service status` 看作业状态，`pi-deck status` 看 Relay 在线与 Worker 数量。若操作受并发锁保护，等另一条 service 命令完成再重试。只有确认没有运行中的安装／启停命令、且先前命令被强制中断时，才应手动移除 `~/Library/LaunchAgents/.<label>.lock` 这个空目录，不要清理其他 label。
+- `logs/` 是私有 `0700` 目录，常驻日志为 `0600`，仅记录受控事件。`service status` 看作业状态，`pi-air status` 看 Relay 在线与 Worker 数量。若操作受并发锁保护，等另一条 service 命令完成再重试。只有确认没有运行中的安装／启停命令、且先前命令被强制中断时，才应手动移除 `~/Library/LaunchAgents/.<label>.lock` 这个空目录，不要清理其他 label。
 
-已授权发布时，`pnpm release` 和 `pnpm release:fast` 默认快速直发，`pnpm release:standard` 保留完整检查、预发和真机验收。两者都会推送、创建并合并 PR，再切换所选服务；先读[发布前提及参数](docs/DEPLOYMENT.md#个人上线的执行边界)。Relay／PWA 容器、TLS、审批与回滚见 [独立部署](docs/DEPLOYMENT.md)；维护者发版见 [Host npm 发布与 GitHub Release](docs/DEPLOYMENT.md#host-npm-发布与-github-release)。
+常规正式发布获授权后，`pnpm release` 和 `pnpm release:fast` 默认快速直发，`pnpm release:standard` 保留完整检查、预发和真机验收。两种模式都会推送、创建并合并 PR，再切换所选服务；先读[发布前提及参数](docs/DEPLOYMENT.md#个人上线的执行边界)。当前 RC 不走正式入口，只用原仓同仓普通 PR 的完整 CI，本轮不设预发。Relay／PWA 容器、TLS、审批与回滚见 [独立部署](docs/DEPLOYMENT.md)；维护者发版见 [Host npm 发布与 GitHub Release](docs/DEPLOYMENT.md#host-npm-发布与-github-release)。
 
 ## 文档导航
 

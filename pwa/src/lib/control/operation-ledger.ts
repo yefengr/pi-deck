@@ -1,5 +1,5 @@
-import { worktreeIdSchema } from "@pi-deck/protocol/control";
-import { identitySchema, tokenSchema, uuidSchema } from "@pi-deck/protocol/outer";
+import { worktreeIdSchema } from "@pi-air/protocol/control";
+import { identitySchema, tokenSchema, uuidSchema } from "@pi-air/protocol/outer";
 
 /**
  * 启动/恢复意图的本地记录：请求 ID 由第一次 begin 生成并持久化，
@@ -17,7 +17,7 @@ export type PendingOperation = {
 
 export type OperationLedgerInput = Omit<PendingOperation, "requestId">;
 
-const STORAGE_KEY = "pi-deck-control-operations";
+const STORAGE_KEY = "pi-air-control-operations";
 const STORAGE_VERSION = 1;
 const MAX_OPERATIONS = 128;
 

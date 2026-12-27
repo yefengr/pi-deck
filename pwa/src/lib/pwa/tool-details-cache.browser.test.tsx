@@ -1,6 +1,6 @@
 import Dexie from "dexie";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { MAX_TOOL_DETAILS_BYTES, MAX_TOOL_DETAILS_CACHE_BYTES, MAX_TOOL_DETAILS_CACHE_ENTRIES, type ToolDetailsContent } from "@pi-deck/protocol/session";
+import { MAX_TOOL_DETAILS_BYTES, MAX_TOOL_DETAILS_CACHE_BYTES, MAX_TOOL_DETAILS_CACHE_ENTRIES, type ToolDetailsContent } from "@pi-air/protocol/session";
 import { clearPwaData, makePwaDeviceId, openPwaDatabase, PwaDatabase, removePwaDeviceData, type PwaTimelineEventRecord } from "./db";
 import { clearScope, makeTimelineScopeId, saveTimelineSessionDetails } from "./timeline-store";
 import { PersistentToolDetailsCache, toolDetailsCacheKey, type ToolDetailsCacheScope } from "./tool-details-cache";

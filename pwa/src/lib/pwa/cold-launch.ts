@@ -1,5 +1,5 @@
-import type { LaunchWireModel, ProviderSelection, SlotSummary } from "@pi-deck/protocol/control";
-import type { ThinkingLevel } from "@/lib/pi-deck/types";
+import type { LaunchWireModel, ProviderSelection, SlotSummary } from "@pi-air/protocol/control";
+import type { ThinkingLevel } from "@/lib/pi-air/types";
 import type { LaunchConfiguration } from "./launch-configuration";
 import type { TimelinePending } from "./timeline-runtime";
 import type { ComposerAttachmentItem } from "@/components/pwa/attachment-cards";
@@ -31,7 +31,7 @@ export type ColdLaunch = {
   projectName: string;
   worktree?: { id: string; name: string };
   deviceName: string;
-  selection?: import('@pi-deck/protocol/control').StartModelOptions;
+  selection?: import('@pi-air/protocol/control').StartModelOptions;
   configuration: LaunchConfiguration;
   thinking: ThinkingLevel | null;
   phase: "launching" | "failed" | "unconfirmed";

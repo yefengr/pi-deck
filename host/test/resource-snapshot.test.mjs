@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { decodeServerFrameV2, encodeClientFrameV2, MAX_TOOL_PREVIEW_BYTES } from '@pi-deck/protocol/session';
+import { decodeServerFrameV2, encodeClientFrameV2, MAX_TOOL_PREVIEW_BYTES } from '@pi-air/protocol/session';
 import { executeControl } from '../dist/daemon/control.js';
 import { Store } from '../dist/daemon/store.js';
 import { Supervisor } from '../dist/daemon/supervisor.js';
@@ -115,7 +115,7 @@ async function openRuntime(t) {
   const frames = [];
   let now = 0;
   store.update(state => { state.aclRevision++; state.owners.push({ publicKey: ownerId, permissions: {} }); });
-  const supervisor = new Supervisor(store, { agentDir: f.agentDir, env: { ...f.world, PI_DECK_DATA_ROOT: f.root }, onEndpoint() {},
+  const supervisor = new Supervisor(store, { agentDir: f.agentDir, env: { ...f.world, PI_AIR_DATA_ROOT: f.root }, onEndpoint() {},
     idleClock: { now: () => now, after(ms, fire) { deadlines.set(fire, now + ms); return () => deadlines.delete(fire); } },
     onSessionPush: async (_slot, _runtime, _owner, ct) => { frames.push(decodeServerFrameV2(Buffer.from(ct, 'base64'))); return true; },
   });

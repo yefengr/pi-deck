@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState, type RefObject } from 'react';
-import type { ProviderBinding } from '@pi-deck/protocol/control';
+import type { ProviderBinding } from '@pi-air/protocol/control';
 import type { QuotaChange, QuotaScope } from '@/lib/pwa/display-snapshot';
 import { useProjectQuota } from '@/lib/pwa/project-quota';
 import { safeBinding, safeText } from '@/lib/pwa/safe-display';

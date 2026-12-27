@@ -1,15 +1,10 @@
-import {
-  authorizeProvider,
-  readProviders,
-  updateProviders,
-  type Protection,
-} from '@yefengr/pi-provider-manager/managed';
+import type { authorizeProvider, Protection } from '@yefengr/pi-provider-manager/managed';
 import {
   providerResultSchema,
   type ProviderOperation,
   type ProviderResult,
   type ProviderSnapshot,
-} from '@pi-deck/protocol/control';
+} from '@pi-air/protocol/control';
 
 import { ProviderQuotas } from './provider-quota.js';
 import { ProviderQuotaSubscriptions, type QuotaPush } from './provider-quota-subscriptions.js';
@@ -25,6 +20,11 @@ function page(snapshot: ProviderSnapshot, start = 0): ProviderResult {
 }
 type Flow = { owner: string; channel: string; project: string; stop: () => void; confirm?: () => void; result?: ProviderResult };
 const failed = { error: '授权未完成，请重试' };
+const authorize: typeof authorizeProvider = async (dir, revision, account, onCode, signal, ...guards) => {
+  const { authorizeProvider } = await import('@yefengr/pi-provider-manager/managed');
+  signal.throwIfAborted();
+  return authorizeProvider(dir, revision, account, onCode, signal, ...guards);
+};
 export class ProviderManager {
   private flows = new Map<string, Flow>();
   private readonly quotas: ProviderQuotas;
@@ -33,7 +33,7 @@ export class ProviderManager {
     private dir: string,
     private changed: () => void,
     private protection: () => Protection[],
-    private login = authorizeProvider,
+    private login = authorize,
     private ttlMs = 300_000,
   ) {
     this.quotas = new ProviderQuotas(dir, (change) => this.subscriptions.changed(change));
@@ -65,9 +65,15 @@ export class ProviderManager {
     push?: QuotaPush,
   ): Promise<ProviderResult> {
     signal?.throwIfAborted();
-    if (op.kind === 'read') return page(await readProviders(this.dir), op.offset);
+    if (op.kind === 'read') {
+      const { readProviders } = await import('@yefengr/pi-provider-manager/managed');
+      signal?.throwIfAborted();
+      return page(await readProviders(this.dir), op.offset);
+    }
     if (op.kind === 'quotas') return this.subscriptions.run(owner, channel, project, op, signal, check, push);
     if (op.kind === 'update') {
+      const { updateProviders } = await import('@yefengr/pi-provider-manager/managed');
+      signal?.throwIfAborted();
       const snapshot = await updateProviders(this.dir, op.revision, op.mutation, () => {
         signal?.throwIfAborted();
         check?.();

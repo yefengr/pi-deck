@@ -2,10 +2,10 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 
-import { CONTROL_VERSION, type OperationResult, type SlotSummary } from '@pi-deck/protocol/control';
+import { CONTROL_VERSION, type OperationResult, type SlotSummary } from '@pi-air/protocol/control';
 
 import { NORMAL_STOP_TIMEOUT_MS, WORKER_START_PHASE_TIMEOUT_MS } from '../lifecycle-timeouts.js';
-import { samePersistentIdentity, type PersistentIdentities } from './filesystem-identity.js';
+import { PersistentIdentities, samePersistentIdentity } from './filesystem-identity.js';
 import { readSlotCreationTime, type SlotCreationTime } from './slot-creation.js';
 import { readSlotSessionName } from './slot-session-name.js';
 import { workspaceDisplayName } from './workspace.js';
@@ -15,7 +15,7 @@ import { restartSessions, settlePreviousWorkers } from './supervisor-restart.js'
 import { WorktreeService, type ManagedWorktreeActor } from './worktree-service.js';
 import { resolveLaunch, type LaunchSelection } from './project-model.js';
 import { runWorktreeTool, type WorktreeCall } from './worktree-delegation.js';
-import { DeckError, type Operation, type Slot, type Store } from './store.js';
+import { AirError, type Operation, type Slot, type Store } from './store.js';
 import {
   canonicalizeDirectory,
   canonicalizeSessionFile,
@@ -43,7 +43,7 @@ type StopCause = 'requested' | 'shutdown' | 'fault';
 type StopFailure = NonNullable<ReturnType<typeof terminationFailure>> | 'session_identity_failed';
 
 /** 仅在 Host 内部区分失败原因，对外仍是 runtime_error。 */
-class WorkerStopError extends DeckError {
+class WorkerStopError extends AirError {
   constructor(readonly reason: StopFailure, code = 'runtime_error') { super(code); }
 }
 
@@ -161,7 +161,8 @@ export class Supervisor {
     this.store = store;
     this.agentDir = canonicalizeDirectory(options.agentDir, 'runtime_error');
     this.sessionsRoot = canonicalizeDirectory(join(this.agentDir, 'sessions'), 'runtime_error');
-    this.journal = new SlotJournal(store, this.sessionsRoot, options.persistentIdentities);
+    const identities = options.persistentIdentities ?? new PersistentIdentities();
+    this.journal = new SlotJournal(store, this.sessionsRoot, identities);
     this.onEndpoint = options.onEndpoint;
     this.onSessionPush = options.onSessionPush;
     this.onError = options.onError;
@@ -172,7 +173,7 @@ export class Supervisor {
       const runtime = this.runtimes.get(slot.slot_id);
       return runtime && this.currentRuntimeSlot(runtime)?.runtime_instance_id === slot.runtime_instance_id ? runtime.idle : undefined;
     });
-    this.worktrees = new WorktreeService(store, this.journal, this.sessionsRoot, this.agentDir, this.childEnv, options.persistentIdentities, handoff);
+    this.worktrees = new WorktreeService(store, this.journal, this.sessionsRoot, this.agentDir, this.childEnv, identities, handoff);
     this.workerEntry = resolveWorkerEntry(options.workerEntry);
     this.normalStopTimeoutMs = options.stopTimeoutMs ?? NORMAL_STOP_TIMEOUT_MS;
     this.faultStopTimeoutMs = options.stopTimeoutMs ?? FAULT_STOP_TIMEOUT_MS;
@@ -188,19 +189,19 @@ export class Supervisor {
   checkProject(projectId: string) { return this.journal.checkProject(projectId); }
 
   async start(ownerId: string, request: StartRequest, signal?: AbortSignal): Promise<OperationResult> {
-    if (this.shuttingDown) throw new DeckError('shutting_down');
+    if (this.shuttingDown) throw new AirError('shutting_down');
     this.journal.assertOwner(ownerId);
     const key = `${ownerId}\u0000${request.request_id}`;
     const params = operationParams(request);
     const pending = this.inflight.get(key);
     if (pending) {
-      if (params !== pending.params) throw new DeckError('request_conflict');
+      if (params !== pending.params) throw new AirError('request_conflict');
       return pending.promise;
     }
     const existing = this.journal.findOperation(ownerId, request.request_id);
     if (existing) {
       if (existing.operation !== request.type || existing.params !== params) {
-        throw new DeckError('request_conflict');
+        throw new AirError('request_conflict');
       }
       return this.journal.operationResult(existing);
     }
@@ -219,7 +220,7 @@ export class Supervisor {
   getOperation(ownerId: string, requestId: string): OperationResult {
     this.journal.assertOwner(ownerId);
     const operation = this.journal.findOperation(ownerId, requestId);
-    if (!operation) throw new DeckError('not_found');
+    if (!operation) throw new AirError('not_found');
     return this.journal.operationResult(operation);
   }
 
@@ -294,12 +295,12 @@ export class Supervisor {
 
   async stop(slotId: string, runtimeId?: string, cause: StopCause = 'requested'): Promise<SlotSummary> {
     const slot = this.journal.requireSlot(slotId);
-    if (slot.state === 'unknown') throw new DeckError('slot_unknown');
+    if (slot.state === 'unknown') throw new AirError('slot_unknown');
     if (runtimeId !== undefined && slot.runtime_instance_id !== runtimeId) {
-      throw new DeckError('stale');
+      throw new AirError('stale');
     }
     const runtime = this.runtimes.get(slotId);
-    if (!runtime || runtime.phase === 'dead') throw new DeckError('slot_unknown');
+    if (!runtime || runtime.phase === 'dead') throw new AirError('slot_unknown');
     if (runtime.stopPromise) {
       if (cause === 'requested' && !slot.stopRequested) {
         this.store.update(draft => { draft.slots.find(item => item.slot_id === slotId)!.stopRequested = true; });
@@ -317,7 +318,7 @@ export class Supervisor {
     runtime.phase = 'stopping';
     this.resources.clear(runtime.child);
     // 启动期间被停止：挂起的 start 以 slot_unknown 结束，而不是伪装成运行失败。
-    runtime.abortReason = runtime.abortReason ?? new DeckError('slot_unknown');
+    runtime.abortReason = runtime.abortReason ?? new AirError('slot_unknown');
     runtime.plan.reject(runtime.abortReason);
     runtime.ready.reject(runtime.abortReason);
     this.store.update((draft) => {
@@ -352,7 +353,7 @@ export class Supervisor {
       return { ...target };
     });
     this.emitEndpoint(slotId);
-    if (updated === undefined) throw new DeckError('not_found');
+    if (updated === undefined) throw new AirError('not_found');
     if (updated.state === 'unknown') {
       const reason = failure ?? 'session_identity_failed';
       this.safeOnError(reason);
@@ -363,7 +364,7 @@ export class Supervisor {
 
   async resourceSnapshot(slotId: string, runtimeId: string, sessionId: string, tool?: ResourceTool) {
     const runtime = this.runtimes.get(slotId);
-    if (!runtime || runtime.runtimeId !== runtimeId) throw new DeckError('stale');
+    if (!runtime || runtime.runtimeId !== runtimeId) throw new AirError('stale');
     const current = () => {
       const slot = this.currentRuntimeSlot(runtime);
       return slot?.session_id === sessionId && !slot.workspaceLease;
@@ -386,20 +387,20 @@ export class Supervisor {
       onOutput?: (ct: string) => Promise<boolean>;
     },
   ): Promise<string | undefined> {
-    if (this.shuttingDown) throw new DeckError('shutting_down');
+    if (this.shuttingDown) throw new AirError('shutting_down');
     const slot = this.journal.requireSlot(slotId);
-    if (slot.runtime_instance_id !== runtimeId) throw new DeckError('stale');
+    if (slot.runtime_instance_id !== runtimeId) throw new AirError('stale');
     const runtime = this.runtimes.get(slotId);
     if (!runtime || runtime.phase !== 'ready' || !TASK_STATES.has(slot.state)) {
-      throw new DeckError('slot_unknown');
+      throw new AirError('slot_unknown');
     }
     this.journal.assertOwner(task.ownerId);
     const bytes = Buffer.byteLength(task.ct, 'utf8');
-    if (bytes > SESSION_BYTES) throw new DeckError('capacity');
-    if (!runtime.child.connected) throw new DeckError('stale');
+    if (bytes > SESSION_BYTES) throw new AirError('capacity');
+    if (!runtime.child.connected) throw new AirError('stale');
     const id = randomUUID();
     const usage = this.ipcUsage[task.trafficClass];
-    if (usage.bytes + bytes > HOST_IPC_BYTES_PER_CLASS || usage.tasks >= HOST_IPC_TASKS_PER_CLASS) throw new DeckError('capacity');
+    if (usage.bytes + bytes > HOST_IPC_BYTES_PER_CLASS || usage.tasks >= HOST_IPC_TASKS_PER_CLASS) throw new AirError('capacity');
     const result = deferred<string | undefined>();
     runtime.queue.enqueue({
       id, ownerId: task.ownerId, ct: task.ct, trafficClass: task.trafficClass, heartbeat: task.heartbeat, bytes, settled: false,
@@ -478,13 +479,13 @@ export class Supervisor {
     const actor = source.kind === 'remote' ? source.ownerId : source;
     const target = request.type === 'start_slot' && request.worktree_id
       ? await this.worktrees.target(actor, request.project_id, request.worktree_id, signal) : undefined;
-    if (this.shuttingDown || signal.aborted) throw new DeckError('stale');
+    if (this.shuttingDown || signal.aborted) throw new AirError('stale');
     let selection: LaunchSelection = {};
     if (request.type === 'start_slot' && source.kind === 'remote') {
       const saved = this.journal.checkProject(request.project_id).modelDefault;
       if (saved || request.expected_default || request.model_choice || request.provider_selection) {
         selection = await resolveLaunch(this.agentDir, request, saved);
-        if (this.shuttingDown || signal.aborted) throw new DeckError('stale');
+        if (this.shuttingDown || signal.aborted) throw new AirError('stale');
       }
     }
     const prepare = (except?: Slot) => request.type === 'start_slot' ? this.journal.prepareStart(request.project_id, target?.workspace, except)
@@ -492,7 +493,7 @@ export class Supervisor {
     let plan = prepare(occupant?.slot);
     if (occupant) {
       const check = () => {
-        if (signal.aborted) throw new DeckError('stale');
+        if (signal.aborted) throw new AirError('stale');
         this.checkStartSource(source, plan);
         if (target) this.worktrees.checkTarget(plan.project.project_id, target.workspace);
       };
@@ -510,16 +511,22 @@ export class Supervisor {
     return this.launch(source, plan, selection, request.request_id, params);
   }
 
-  private checkStartSource(source: StartSource, plan: StartPlan): void {
-    if (this.shuttingDown) throw new DeckError('shutting_down');
+  private checkStartSource(source: StartSource, plan: StartPlan, batch?: PersistentIdentities): void {
+    if (this.shuttingDown) throw new AirError('shutting_down');
     if (source.kind === 'recovery') return;
-    if (source.signal.aborted) throw new DeckError('stale');
+    if (source.signal.aborted) throw new AirError('stale');
     if (source.kind === 'remote') this.journal.assertOwner(source.ownerId);
-    else source.check(plan.project.project_id);
+    else source.check(plan.project.project_id, batch);
+  }
+
+  private checkStartStage(source: StartSource, plan: StartPlan, runtimeId: string): void {
+    const batch = this.journal.createIdentityBatch();
+    this.checkStartSource(source, plan, batch);
+    this.journal.checkStarting(plan, runtimeId, batch);
   }
 
   private async launch(source: StartSource, plan: StartPlan, selection: LaunchSelection, requestId?: string, params = ''): Promise<OperationResult> {
-    if (this.shuttingDown) throw new DeckError('shutting_down');
+    if (this.shuttingDown) throw new AirError('shutting_down');
     const runtimeId = randomUUID();
     this.validateStart?.([
       ...this.store.state.slots.filter((slot) => slot.slot_id !== plan.slotId).map(cloneSlot),
@@ -531,8 +538,8 @@ export class Supervisor {
     // 远程启动撤权走 stop，父轮停止则只打断尚未上线的派生启动。
     const signal = source.kind === 'delegated' ? source.signal : undefined;
     const cancel = () => {
-      runtime?.plan.reject(new DeckError('stale'));
-      runtime?.ready.reject(new DeckError('stale'));
+      runtime?.plan.reject(new AirError('stale'));
+      runtime?.ready.reject(new AirError('stale'));
     };
     try {
       runtime = this.spawnRuntime(plan, runtimeId, source);
@@ -543,7 +550,7 @@ export class Supervisor {
       if (runtime?.stopPromise) await runtime.stopPromise.catch(() => undefined);
       else if (runtime) await this.abortStart(runtime, plan, requestId, error);
       else this.markUnknown(plan.slotId, runtimeId);
-      throw error instanceof DeckError ? error : new DeckError('runtime_error');
+      throw error instanceof AirError ? error : new AirError('runtime_error');
     } finally { signal?.removeEventListener('abort', cancel); }
   }
 
@@ -553,9 +560,9 @@ export class Supervisor {
     try {
       child = spawnWorker(this.workerEntry, plan.workspace?.cwd ?? plan.project.cwd, env);
     } catch {
-      throw new DeckError('runtime_error');
+      throw new AirError('runtime_error');
     }
-    if (child.pid === undefined) throw new DeckError('runtime_error');
+    if (child.pid === undefined) throw new AirError('runtime_error');
     const runtime: Runtime = {
       slotId: plan.slotId,
       runtimeId,
@@ -582,8 +589,8 @@ export class Supervisor {
     child.on('error', () => {
       this.safeOnError();
       if (!runtime.started) {
-        runtime.plan.reject(new DeckError('runtime_error'));
-        runtime.ready.reject(new DeckError('runtime_error'));
+        runtime.plan.reject(new AirError('runtime_error'));
+        runtime.ready.reject(new AirError('runtime_error'));
       }
     });
     this.runtimes.set(plan.slotId, runtime);
@@ -600,15 +607,15 @@ export class Supervisor {
       error: error => this.reportUnsettledStop(error),
       commit: async (version, guard) => {
         const slot = this.currentRuntimeSlot(runtime);
-        if (!slot || available() !== true) throw new DeckError('slot_active');
+        if (!slot || available() !== true) throw new AirError('slot_active');
         try { this.journal.checkIdleLease(slot, version); }
-        catch { throw new DeckError('slot_active'); }
+        catch { throw new AirError('slot_active'); }
         guard();
         // 复核与进入 stopping 同步完成，之后不再接受本运行代的新工作。
         try { await this.stop(runtime.slotId, runtime.runtimeId, 'requested'); }
         catch (error) {
           if (error instanceof WorkerStopError) throw new WorkerStopError(error.reason, 'slot_unknown');
-          throw new DeckError('slot_unknown');
+          throw new AirError('slot_unknown');
         }
       },
     }, this.idleClock);
@@ -623,10 +630,9 @@ export class Supervisor {
       ...(plan.delegation ? { delegation: plan.delegation } : {}),
       ...(plan.sessionPath !== undefined ? { sessionPath: plan.sessionPath } : {}),
     };
-    if (!sendToWorker(runtime.child, init)) throw new DeckError('runtime_error');
+    if (!sendToWorker(runtime.child, init)) throw new AirError('runtime_error');
     const planned = await withTimeout(runtime.plan.promise, this.startupTimeoutMs);
-    this.checkStartSource(source, plan);
-    this.journal.checkStarting(plan, runtime.runtimeId);
+    this.checkStartStage(source, plan, runtime.runtimeId);
     const claim = this.claimSessionFile(plan, planned.sessionPath, runtime);
     this.journal.persistClaim(plan.slotId, runtime.runtimeId, claim);
     runtime.session.path = claim.path;
@@ -634,7 +640,7 @@ export class Supervisor {
       runtime.session.pendingCreatedAt = planned.created.milliseconds;
     }
     if (!sendToWorker(runtime.child, { type: 'grant', sessionPath: claim.path })) {
-      throw new DeckError('runtime_error');
+      throw new AirError('runtime_error');
     }
     const ready = await withTimeout(runtime.ready.promise, this.startupTimeoutMs);
     this.verifyReady(plan, claim, ready);
@@ -650,10 +656,10 @@ export class Supervisor {
     runtime: Runtime,
   ): SessionFile {
     const file = canonicalizeSessionFile(proposed, this.sessionsRoot, 'runtime_error');
-    if (runtime.phase !== 'starting') throw new DeckError('runtime_error');
+    if (runtime.phase !== 'starting') throw new AirError('runtime_error');
     if (plan.sessionPath !== undefined) {
-      if (file.path !== plan.sessionPath || !file.identity || file.identity !== plan.fileIdentity) throw new DeckError('stale');
-    } else if (file.identity !== undefined) throw new DeckError('stale');
+      if (file.path !== plan.sessionPath || !file.identity || file.identity !== plan.fileIdentity) throw new AirError('stale');
+    } else if (file.identity !== undefined) throw new AirError('stale');
     this.journal.assertPathAvailable(file.path, file.identity, plan.slotId);
     return file;
   }
@@ -664,26 +670,25 @@ export class Supervisor {
     ready: ReadyMessage,
   ): void {
     if (ready.sessionId !== undefined && ready.sessionId !== plan.sessionId) {
-      throw new DeckError('runtime_error');
+      throw new AirError('runtime_error');
     }
     if (ready.sessionPath !== undefined) {
       const verified = canonicalizeSessionFile(ready.sessionPath, this.sessionsRoot, 'runtime_error');
-      if (verified.path !== claim.path) throw new DeckError('runtime_error');
+      if (verified.path !== claim.path) throw new AirError('runtime_error');
     }
   }
 
   private completeStart(runtime: Runtime, plan: StartPlan, claim: SessionFile, source: StartSource, requestId?: string): OperationResult {
-    this.checkStartSource(source, plan);
-    this.journal.checkStarting(plan, runtime.runtimeId);
+    this.checkStartStage(source, plan, runtime.runtimeId);
     if (runtime.phase !== 'starting' || runtime.child.exitCode !== null || runtime.child.signalCode !== null) {
-      throw new DeckError('runtime_error');
+      throw new AirError('runtime_error');
     }
-    if (claim.identity !== undefined && fileIdentityOf(claim.path, 'runtime_error') !== claim.identity) throw new DeckError('stale');
+    if (claim.identity !== undefined && fileIdentityOf(claim.path, 'runtime_error') !== claim.identity) throw new AirError('stale');
     // ready 与当前请求的结果一起落盘；新旧 resume 不共用记录。
     const updated = this.store.update((draft) => {
       const slot = draft.slots.find((candidate) => candidate.slot_id === plan.slotId);
       if (!slot || slot.runtime_instance_id !== runtime.runtimeId) {
-        throw new DeckError('slot_unknown');
+        throw new AirError('slot_unknown');
       }
       slot.state = 'ready';
       slot.lastOwnerId = runtime.ownerId;
@@ -714,9 +719,9 @@ export class Supervisor {
     requestId: string | undefined,
     error: unknown,
   ): Promise<void> {
-    const code = error instanceof DeckError ? error.code : 'runtime_error';
+    const code = error instanceof AirError ? error.code : 'runtime_error';
     if (!runtime.started) {
-      runtime.abortReason = error instanceof Error ? error : new DeckError(code);
+      runtime.abortReason = error instanceof Error ? error : new AirError(code);
       runtime.phase = 'dead';
     }
     const outcome = await terminateWorker({
@@ -794,8 +799,8 @@ export class Supervisor {
         break;
       case 'failed':
         runtime.failedCode = message.code;
-        runtime.plan.reject(new DeckError(message.code));
-        runtime.ready.reject(new DeckError(message.code));
+        runtime.plan.reject(new AirError(message.code));
+        runtime.ready.reject(new AirError(message.code));
         break;
       case 'output':
         this.handleOutput(runtime, message);
@@ -867,12 +872,13 @@ export class Supervisor {
     const slot = this.currentRuntimeSlot(runtime);
     if (!slot || runtime.turn) return false;
     try {
-      this.journal.checkExecutionLease(slot);
+      const batch = this.journal.createIdentityBatch();
+      this.journal.checkExecutionLease(slot, batch);
       // 派生任务交给 Pi 前最后一次核对父轮；许可后子会话独立执行。
       if (runtime.delivery) {
         const { actor } = runtime.delivery;
         if (!actor || actor.ownerId !== message.ownerId) return false;
-        actor.check(slot.project_id);
+        actor.check(slot.project_id, batch);
         runtime.delivery.actor = undefined;
       }
       return true;
@@ -896,11 +902,11 @@ export class Supervisor {
     runtime.worktree = { id, cancel };
     const actor: ManagedWorktreeActor = {
       ownerId: turn.ownerId, signal: cancel.signal,
-      check: (projectId) => {
+      check: (projectId, batch) => {
         const current = this.currentRuntimeSlot(runtime);
         if (cancel.signal.aborted || runtime.worktree?.cancel !== cancel || runtime.turn !== turn ||
-            current?.session_id !== sessionId || current.project_id !== projectId) throw new DeckError('stale');
-        return this.journal.checkExecutionLease(current);
+            current?.session_id !== sessionId || current.project_id !== projectId) throw new AirError('stale');
+        return this.journal.checkExecutionLease(current, batch);
       },
     };
     try {
@@ -916,7 +922,7 @@ export class Supervisor {
           const request = { type: 'start_slot' as const, control_version: CONTROL_VERSION, channel_id: turnId,
             request_id: `start:${id}`, project_id: slot.project_id, worktree_id: tree.worktree_id };
           const existing = this.journal.findOperation(turn.ownerId, request.request_id);
-          if (existing) throw new DeckError('request_conflict');
+          if (existing) throw new AirError('request_conflict');
           const started = await this.performStart({ kind: 'delegated', ...actor, sessionId, model }, request, operationParams(request));
           return started.slot;
         },
@@ -937,7 +943,7 @@ export class Supervisor {
     runtime.idle?.interrupt();
     runtime.delivery = { id, actor, receipt };
     if (!sendToWorker(runtime.child, { type: 'worktree_prompt', id, ownerId: actor.ownerId, sessionId: child.session_id, task, sessionName },
-      () => receipt.reject(new DeckError('runtime_error')))) {
+      () => receipt.reject(new AirError('runtime_error')))) {
       runtime.delivery = undefined;
       return false;
     }
@@ -953,8 +959,8 @@ export class Supervisor {
     try {
       const slot = this.currentRuntimeSlot(runtime);
       const { turn } = runtime;
-      if (!slot || slot.session_id !== message.previousSessionId || !turn || turn.id !== message.turnId) throw new DeckError('stale');
-      if (runtime.worktree) throw new DeckError('request_conflict');
+      if (!slot || slot.session_id !== message.previousSessionId || !turn || turn.id !== message.turnId) throw new AirError('stale');
+      if (runtime.worktree) throw new AirError('request_conflict');
       const updated = this.journal.workspace(slot, message.operationId, message.request);
       if (updated.workspaceLease && (message.request.action === 'reserve' || message.request.action === 'open')) {
         reply.workspaceName = workspaceDisplayName(updated.workspaceLease.workspace);
@@ -971,7 +977,7 @@ export class Supervisor {
       }
       reply.allowed = true;
     } catch (error) {
-      const code = error instanceof DeckError ? error.code : undefined;
+      const code = error instanceof AirError ? error.code : undefined;
       reply.code = code === 'request_conflict' ? 'occupied' : code === 'project_unavailable' || code === 'stale' ? 'unavailable' : 'denied';
     }
     sendToWorker(runtime.child, reply, () => this.safeOnError());
@@ -1095,7 +1101,7 @@ export class Supervisor {
   private onChildExit(runtime: Runtime): void {
     runtime.queue.clear();
     if (!runtime.started) {
-      const reason = runtime.abortReason ?? new DeckError('runtime_error');
+      const reason = runtime.abortReason ?? new AirError('runtime_error');
       runtime.plan.reject(reason);
       runtime.ready.reject(reason);
     }
@@ -1144,7 +1150,7 @@ export class Supervisor {
     this.resources.clear(runtime.child);
     runtime.idle?.dispose();
     runtime.worktree?.cancel.abort();
-    runtime.delivery?.receipt.reject(new DeckError('stale'));
+    runtime.delivery?.receipt.reject(new AirError('stale'));
     runtime.turn = undefined;
     runtime.push = undefined;
     if (this.runtimes.get(runtime.slotId) === runtime) this.runtimes.delete(runtime.slotId);

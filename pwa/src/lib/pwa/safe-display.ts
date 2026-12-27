@@ -1,5 +1,5 @@
-import type { ProviderBinding } from '@pi-deck/protocol/control';
-import { SESSION_STATUS_MAX_EXTENSIONS, sessionStatusExtensionSchema } from '@pi-deck/protocol/session';
+import type { ProviderBinding } from '@pi-air/protocol/control';
+import { SESSION_STATUS_MAX_EXTENSIONS, sessionStatusExtensionSchema } from '@pi-air/protocol/session';
 import type { SavedExtension } from './display-snapshot';
 
 // 扩展是自由文本，不能用启动参数的单斜杠检测：/compact、3 / 5 和 Git 分支都是合法内容。

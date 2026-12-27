@@ -1,8 +1,8 @@
 import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
-import { identitySchema, uuidSchema } from '@pi-deck/protocol/outer';
-import { idSchema, MAX_ID_CHARS } from '@pi-deck/protocol/session';
+import { identitySchema, uuidSchema } from '@pi-air/protocol/outer';
+import { idSchema, MAX_ID_CHARS } from '@pi-air/protocol/session';
 import { assertDirectories } from './attachments/safe-files.js';
 
 const MAX_RECORDS = 2048;

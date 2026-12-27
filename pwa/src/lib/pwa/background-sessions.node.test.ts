@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { canonicalBase64Bytes, type OwnerRoute, type RouteToOwner } from "@pi-deck/protocol/outer";
-import type { ClientFrame, SequencedTimelineEvent, ServerFrame } from "@pi-deck/protocol/session";
-import { encodeBase64 } from "../pi-deck/encoding";
-import { decodeClientFrameV2, encodeServerFrameV2 } from "../pi-deck/protocol-v2";
-import type { RelayClient } from "../pi-deck/relay-client";
+import { canonicalBase64Bytes, type OwnerRoute, type RouteToOwner } from "@pi-air/protocol/outer";
+import type { ClientFrame, SequencedTimelineEvent, ServerFrame } from "@pi-air/protocol/session";
+import { encodeBase64 } from "../pi-air/encoding";
+import { decodeClientFrameV2, encodeServerFrameV2 } from "../pi-air/protocol-v2";
+import type { RelayClient } from "../pi-air/relay-client";
 import { workspaceSessionKey } from "./active-selection-keys";
 import { attachmentTargetKey } from "./attachment-composer";
 import { BackgroundSessions } from "./background-sessions";

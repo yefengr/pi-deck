@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { decodeServerFrameV2 } from '@pi-deck/protocol/session';
+import { decodeServerFrameV2 } from '@pi-air/protocol/session';
 import { SDK_VERSION } from '../dist/daemon/environment.js';
 import { executeSession } from '../dist/worker/session.js';
 import { fixture, sessionFrame } from './fixture.mjs';

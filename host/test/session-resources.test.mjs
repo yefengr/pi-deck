@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { decodeServerFrameV2 } from '@pi-deck/protocol/session';
+import { decodeServerFrameV2 } from '@pi-air/protocol/session';
 import { Client, control, eventually, fixture, pair, session, sessionFrame, subscribe } from './fixture.mjs';
 
 const PNG = readFileSync(fileURLToPath(new URL('../../pwa/public/app-icon-192.png', import.meta.url)));

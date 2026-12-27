@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentSession, AgentSessionEvent } from '@earendil-works/pi-coding-agent';
-import { MAX_RETRY_WAIT_MS, type ClientFrame, type ServerFrame } from '@pi-deck/protocol/session';
+import { MAX_RETRY_WAIT_MS, type ClientFrame, type ServerFrame } from '@pi-air/protocol/session';
 
 type Subscribe = Extract<ClientFrame, { type: 'retry_subscribe' }>;
 type Cancel = Extract<ClientFrame, { type: 'retry_cancel' }>;

@@ -6,7 +6,7 @@ import { doctor } from './environment.js';
 import { PersistentIdentities, samePersistentIdentity } from './filesystem-identity.js';
 import type { RelayLink } from './relay.js';
 import type { ProjectLaunchBindings } from './project-launch-bindings.js';
-import { DeckError, type Project, type Slot, type Store } from './store.js';
+import { AirError, type Project, type Slot, type Store } from './store.js';
 import { LIVE_STATES, slotSummary } from './supervisor-journal.js';
 import { canRestart } from './supervisor-restart.js';
 import { readDirectoryIdentity } from './supervisor-paths.js';
@@ -47,13 +47,13 @@ function mayHaveWriter(slot: Slot): boolean {
 
 export function parseLocal(value: unknown): LocalCommand {
   const parsed = localCommand.safeParse(value);
-  if (!parsed.success) throw new DeckError('invalid_command');
+  if (!parsed.success) throw new AirError('invalid_command');
   return parsed.data;
 }
 
 export async function executeLocal(ctx: LocalContext, cmd: LocalCommand, link?: RelayLink): Promise<unknown> {
   const { store, supervisor } = ctx;
-  if (!ctx.accepting() && cmd.command !== 'status' && cmd.command !== 'ps' && cmd.command !== 'stop') throw new DeckError('shutting_down');
+  if (!ctx.accepting() && cmd.command !== 'status' && cmd.command !== 'ps' && cmd.command !== 'stop') throw new AirError('shutting_down');
   switch (cmd.command) {
     case 'doctor': return doctor(store.root, ctx.agentDir);
     case 'status': return {
@@ -67,11 +67,11 @@ export async function executeLocal(ctx: LocalContext, cmd: LocalCommand, link?: 
       slotSummary(!supervisor && mayHaveWriter(slot) ? { ...slot, state: 'unknown' } : slot));
     case 'owners': return store.state.owners.map((owner) => ({ short_id: ownerShortId(owner.publicKey) }));
     case 'pair':
-      if (!link) throw new DeckError('relay_offline');
+      if (!link) throw new AirError('relay_offline');
       return link.createOffer(cmd.ttlMs);
     case 'revoke': {
       const matches = store.state.owners.filter((owner) => ownerShortId(owner.publicKey) === cmd.shortId);
-      if (matches.length !== 1) throw new DeckError(matches.length ? 'ambiguous_owner' : 'not_found');
+      if (matches.length !== 1) throw new AirError(matches.length ? 'ambiguous_owner' : 'not_found');
       const owner = matches[0]!.publicKey;
       const acl_revision = store.update((draft) => {
         draft.owners = draft.owners.filter((record) => record.publicKey !== owner);
@@ -88,20 +88,20 @@ export async function executeLocal(ctx: LocalContext, cmd: LocalCommand, link?: 
       return result;
     }
     case 'project-remove': {
-      if (!store.state.projects.some((project) => project.project_id === cmd.id)) throw new DeckError('not_found');
+      if (!store.state.projects.some((project) => project.project_id === cmd.id)) throw new AirError('not_found');
       if (!supervisor) {
-        if (store.state.slots.some((slot) => slot.project_id === cmd.id && mayHaveWriter(slot))) throw new DeckError('slot_unknown');
+        if (store.state.slots.some((slot) => slot.project_id === cmd.id && mayHaveWriter(slot))) throw new AirError('slot_unknown');
         return removeProject(store, cmd.id);
       }
-      if (ctx.unavailableProjects.has(cmd.id)) throw new DeckError('project_unavailable');
+      if (ctx.unavailableProjects.has(cmd.id)) throw new AirError('project_unavailable');
       ctx.unavailableProjects.add(cmd.id);
       try {
         const slots = supervisor.active(cmd.id);
-        if (slots.some((slot) => slot.state === 'unknown')) throw new DeckError('slot_unknown');
-        if (slots.length && !cmd.force) throw new DeckError('stop_workers_first');
+        if (slots.some((slot) => slot.state === 'unknown')) throw new AirError('slot_unknown');
+        if (slots.length && !cmd.force) throw new AirError('stop_workers_first');
         await Promise.all(slots.map((slot) => supervisor.stop(slot.slot_id)));
-        if (supervisor.active(cmd.id).length) throw new DeckError('slot_unknown');
-        if (!ctx.accepting()) throw new DeckError('shutting_down');
+        if (supervisor.active(cmd.id).length) throw new AirError('slot_unknown');
+        if (!ctx.accepting()) throw new AirError('shutting_down');
         return removeProject(store, cmd.id);
       } finally { ctx.unavailableProjects.delete(cmd.id); }
     }
@@ -118,11 +118,11 @@ export async function executeLocal(ctx: LocalContext, cmd: LocalCommand, link?: 
       }
       if (!supervisor) {
         if (cmd.id === '--all') return store.state.slots.filter(mayHaveWriter).map(() => ({ error: 'slot_unknown' }));
-        throw new DeckError(store.state.slots.some((slot) => slot.slot_id === cmd.id) ? 'slot_unknown' : 'not_found');
+        throw new AirError(store.state.slots.some((slot) => slot.slot_id === cmd.id) ? 'slot_unknown' : 'not_found');
       }
       if (cmd.id !== '--all') return supervisor.stop(cmd.id);
       return Promise.allSettled(supervisor.active().map((slot) => supervisor.stop(slot.slot_id))).then((results) =>
-        results.map((result) => result.status === 'fulfilled' ? result.value : { error: result.reason instanceof DeckError ? result.reason.code : 'runtime_error' }));
+        results.map((result) => result.status === 'fulfilled' ? result.value : { error: result.reason instanceof AirError ? result.reason.code : 'runtime_error' }));
     }
   }
 }
@@ -133,17 +133,17 @@ function addProject(store: Store, path: string, identities = new PersistentIdent
   const prior = store.state.projects.find((project) => project.cwd === cwd);
   const matchesRaw = (project: Project) => project.dev === dev && project.ino === ino;
   if (prior && (prior.ino !== ino || (prior.persistentIdentity === undefined && !matchesRaw(prior)))) {
-    throw new DeckError(code);
+    throw new AirError(code);
   }
   const persistentIdentity = identities.read(cwd, `${dev}:${ino}`, 'directory', code);
   const matchesObject = (project: Project) => project.persistentIdentity !== undefined
     ? samePersistentIdentity(project.persistentIdentity, persistentIdentity)
     : matchesRaw(project);
   if (store.state.projects.some((project) => project.cwd !== cwd && matchesObject(project))) {
-    throw new DeckError(code);
+    throw new AirError(code);
   }
   if (prior) {
-    if (!matchesObject(prior)) throw new DeckError(code);
+    if (!matchesObject(prior)) throw new AirError(code);
     if (prior.persistentIdentity === undefined && persistentIdentity !== undefined) {
       store.update((draft) => {
         draft.projects.find((project) => project.project_id === prior.project_id)!.persistentIdentity = persistentIdentity;

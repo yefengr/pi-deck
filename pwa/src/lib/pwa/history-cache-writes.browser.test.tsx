@@ -1,5 +1,5 @@
 import { beforeEach, expect, test } from "vitest";
-import type { TimelineEvent } from "@pi-deck/protocol/session";
+import type { TimelineEvent } from "@pi-air/protocol/session";
 import { getPwaDatabase } from "./db";
 import { bindLiveHistory, clearScope, clearTimelineBranchCheckpoint, discardTimelineEventsAfter, ensureTimelineBranchCheckpoint, invalidateTimelineSessionContext,
   listTimelineSessions, makeTimelineScopeId, mergeTimelineEvents, replaceTimelineEvents, saveTimelineSessionDetails,

@@ -1,9 +1,9 @@
 import * as path from "node:path";
 import { z } from "zod";
-import { LIMITS } from '@pi-deck/protocol/outer';
-import { projectModelChoiceSchema, workspaceKindSchema, worktreeRemovalSchema, worktreeSummarySchema, controlErrorCodeSchema } from '@pi-deck/protocol/control';
+import { LIMITS } from '@pi-air/protocol/outer';
+import { projectModelChoiceSchema, workspaceKindSchema, worktreeRemovalSchema, worktreeSummarySchema, controlErrorCodeSchema } from '@pi-air/protocol/control';
 import {
-  DeckError,
+  AirError,
   MAX_OPERATIONS,
   STATE_FORMAT,
   STATE_MAX_BYTES,
@@ -145,7 +145,7 @@ const stateSchema = strictObject({
 function assertUnique(values: string[], code: string): void {
   const seen = new Set<string>();
   for (const value of values) {
-    if (seen.has(value)) throw new DeckError(code);
+    if (seen.has(value)) throw new AirError(code);
     seen.add(value);
   }
 }
@@ -171,10 +171,10 @@ function checkStateSemantics(state: State, code: string): void {
 
 export function parseState(value: unknown, code: "state_corrupt" | "invalid_state"): State {
   const parsed = stateSchema.safeParse(value);
-  if (!parsed.success) throw new DeckError(code);
+  if (!parsed.success) throw new AirError(code);
   const state = parsed.data as unknown as State;
   if (state.operations.length > MAX_OPERATIONS) {
-    throw new DeckError(code === "invalid_state" ? "operations_full" : "state_corrupt");
+    throw new AirError(code === "invalid_state" ? "operations_full" : "state_corrupt");
   }
   checkStateSemantics(state, code);
   return state;
@@ -185,11 +185,11 @@ export function serializeState(state: State): Buffer {
   try {
     text = JSON.stringify(state);
   } catch {
-    throw new DeckError("invalid_state");
+    throw new AirError("invalid_state");
   }
-  if (typeof text !== "string") throw new DeckError("invalid_state");
+  if (typeof text !== "string") throw new AirError("invalid_state");
   const bytes = Buffer.from(text, "utf8");
-  if (bytes.length > STATE_MAX_BYTES) throw new DeckError("state_too_large");
+  if (bytes.length > STATE_MAX_BYTES) throw new AirError("state_too_large");
   return bytes;
 }
 
@@ -198,13 +198,13 @@ export function parseStateBytes(bytes: Buffer): State {
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
-    throw new DeckError("state_corrupt");
+    throw new AirError("state_corrupt");
   }
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
-    throw new DeckError("state_corrupt");
+    throw new AirError("state_corrupt");
   }
   const state = parseState(value, "state_corrupt");
   serializeState(state);

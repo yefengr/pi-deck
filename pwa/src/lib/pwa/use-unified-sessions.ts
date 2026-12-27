@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ControlErrorCode, SlotSummary } from "@pi-deck/protocol/control";
+import type { ControlErrorCode, SlotSummary } from "@pi-air/protocol/control";
 import { ControlClientError, type ControlClient, type ControlTransport } from "../control/control-client";
-import type { DiscoveredDevice } from "../pi-deck/device-discovery";
+import type { DiscoveredDevice } from "../pi-air/device-discovery";
 import { saveTimelineSessionOrder, type TimelineSessionSummary } from "./timeline-store";
 import type { PwaSlotRecord } from "./db";
 import { DeviceReader, endpointSetKey, type ReaderPairing } from "./session-reader";

@@ -3,8 +3,8 @@ import {
   CONTROL_HISTORY_FRAGMENT_BYTES,
   sessionHistoryPageSchema,
   type SessionHistoryPage,
-} from "@pi-deck/protocol/control";
-import type { TimelineEvent } from "@pi-deck/protocol/session";
+} from "@pi-air/protocol/control";
+import type { TimelineEvent } from "@pi-air/protocol/session";
 import { ControlClientError, ControlResponseError } from "../control/control-client";
 import { ControlHistoryReader, type HistoryQuery } from "./control-history-reader";
 import { HistoryBudgetExceeded, HistoryReadBudget } from "./history-read-budget";

@@ -2,7 +2,7 @@
 // 一个子进程同时最多持有一个未消费任务；父进程按 normal/bulk 独立记账，
 // 在任务真正结算（结果、撤销或停止）时才归还 credit。
 
-import { DeckError } from './store.js';
+import { AirError } from './store.js';
 import { SESSION_BYTES, SESSION_TASKS, type TrafficClass } from './supervisor-ipc.js';
 
 export type QueuedTask = {
@@ -63,8 +63,8 @@ export class TaskQueue {
   /** 入队并按预算拒绝；调用方负责在失败时立即归还 credit。 */
   enqueue(task: QueuedTask): void {
     const bucket = this.buckets[task.trafficClass];
-    if (bucket.count >= SESSION_TASKS) throw new DeckError('capacity');
-    if (bucket.bytes + task.bytes > SESSION_BYTES) throw new DeckError('capacity');
+    if (bucket.count >= SESSION_TASKS) throw new AirError('capacity');
+    if (bucket.bytes + task.bytes > SESSION_BYTES) throw new AirError('capacity');
     bucket.items.push(task);
     bucket.count += 1;
     bucket.bytes += task.bytes;

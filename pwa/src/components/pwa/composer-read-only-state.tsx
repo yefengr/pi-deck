@@ -1,6 +1,6 @@
 import { ActionIcon, Textarea, UnstyledButton } from "@mantine/core";
 import { ArrowUp, Plus, Slash } from "lucide-react";
-import type { ThinkingLevel } from "@/lib/pi-deck/types";
+import type { ThinkingLevel } from "@/lib/pi-air/types";
 import { useI18n } from "@/lib/i18n";
 import { ComposerHint } from "./composer-hint";
 

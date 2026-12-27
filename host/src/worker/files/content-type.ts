@@ -1,6 +1,6 @@
 import type { FileHandle } from 'node:fs/promises';
 import { extname } from 'node:path';
-import { FILE_MAX_IMAGE_PIXELS, isMp4Video, type FilePreview } from '@pi-deck/protocol/session';
+import { FILE_MAX_IMAGE_PIXELS, isMp4Video, type FilePreview } from '@pi-air/protocol/session';
 import { ImageStructureReader, MAX_INSPECTION_READS, staticGif, staticPng, staticWebp, type Dimensions } from './image-structure.js';
 import { FileAccessError } from './safe-open.js';
 

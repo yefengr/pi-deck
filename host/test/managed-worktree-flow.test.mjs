@@ -4,7 +4,7 @@ import { cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { SESSION_RELOAD_BUSY } from '@pi-deck/protocol/session';
+import { SESSION_RELOAD_BUSY } from '@pi-air/protocol/session';
 import { eventually, session, sessionFrame } from './fixture.mjs';
 import { workspaceFixture } from './workspace-fixture.mjs';
 

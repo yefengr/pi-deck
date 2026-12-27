@@ -1,24 +1,24 @@
 import {
   decodeBase64,
   decodeUtf8,
-} from "../pi-deck/encoding";
+} from "../pi-air/encoding";
 import {
   getUtf8ByteLengthV2,
   parseTimelineEventV2,
   validateFragmentSizeV2,
   validateHistoryChunkSizeV2,
   validateWindowSizeV2,
-} from "../pi-deck/protocol-v2/codec";
+} from "../pi-air/protocol-v2/codec";
 import {
   sessionHistoryChunkFrameSchema,
   timelineEventFragmentFrameSchema,
-} from "../pi-deck/protocol-v2/frames";
+} from "../pi-air/protocol-v2/frames";
 import {
   MAX_ARRAY_ITEMS,
   MAX_WINDOW_BYTES,
-} from "../pi-deck/protocol-v2/schema";
-import type { ServerFrame } from "../pi-deck/protocol-v2/frames";
-import type { TimelineEvent, TimelineEventFragment } from "../pi-deck/protocol-v2/schema";
+} from "../pi-air/protocol-v2/schema";
+import type { ServerFrame } from "../pi-air/protocol-v2/frames";
+import type { TimelineEvent, TimelineEventFragment } from "../pi-air/protocol-v2/schema";
 
 export type TimelineTransferScope = Pick<TimelineEvent, "session_id" | "leaf_id">;
 export type HistoryChunkFrame = Extract<ServerFrame, { type: "session_history_chunk" }>;

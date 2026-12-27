@@ -9,14 +9,14 @@ import { QUEUE_SNAPSHOT_TIMEOUT_MS } from "./timeline-queue-snapshot";
 import { positionKey } from "./session-position-store";
 import { readTimelinePreview } from "./timeline-reading-window";
 import { receiveTimelineFrame } from "./timeline-frame-handler";
-import type { PeerChannel } from "../pi-deck/peer-channel";
+import type { PeerChannel } from "../pi-air/peer-channel";
 import { QUEUED_INSERTION_CONFIRMATION_TIMEOUT_MS, type TimelineScope, type TimelineViewItem } from "./timeline-runtime";
-import type { ClientFrame, ServerFrame } from "../pi-deck/protocol-v2/frames";
-import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
+import type { ClientFrame, ServerFrame } from "../pi-air/protocol-v2/frames";
+import type { TimelineEvent } from "../pi-air/protocol-v2/schema";
 import { MessageList } from "@/components/pwa/message-list";
 import { SCROLL_IDLE_MS } from "./scroll-idle-gate";
 import { PwaUiProvider } from "@/components/pwa/pwa-ui-provider";
-import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE } from "@pi-deck/protocol/session";
+import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE } from "@pi-air/protocol/session";
 import { clearTimelineBranchCheckpoint, discardTimelineEventsAfter, ensureTimelineBranchCheckpoint, invalidateTimelineSessionContext, latestTimelineEvent, loadTimeline, mergeTimelineEvents, replaceTimelineEvents } from "./timeline-store";
 
 vi.mock("./timeline-store", () => ({

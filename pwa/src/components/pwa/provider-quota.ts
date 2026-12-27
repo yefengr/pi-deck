@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ProviderQuotaEvent } from "@pi-deck/protocol/control";
+import type { ProviderQuotaEvent } from "@pi-air/protocol/control";
 import { ControlResponseError, type ControlClient } from "@/lib/control/control-client";
 import { QuotaTransportDisconnected, type ProviderQuotaHandle } from "@/lib/control/provider-quota-subscription";
 import { displayOrder, type QuotaChange, type QuotaRow, type QuotaScope, type QuotaSnapshot } from "@/lib/pwa/display-snapshot";

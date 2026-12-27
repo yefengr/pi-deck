@@ -13,7 +13,7 @@ import "./reader-document.css";
 
 export type ReaderTocProps = { headings: readonly DocumentHeading[]; scroll: HTMLElement | null; partial?: boolean };
 
-const PREFERENCE_KEY = "pi-deck-reader-toc";
+const PREFERENCE_KEY = "pi-air-reader-toc";
 const SIDE_LAYOUT_WIDTH = 760;
 
 function readSidePreference() {

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const cli = fileURLToPath(new URL('../lib/verify-doc-links.mjs', import.meta.url));
 
 function fixture(t) {
-  const cwd = mkdtempSync(join(tmpdir(), 'deck-doc-links.'));
+  const cwd = mkdtempSync(join(tmpdir(), 'air-doc-links.'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const env = { PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_NOSYSTEM: '1' };
   const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { cwd, env });

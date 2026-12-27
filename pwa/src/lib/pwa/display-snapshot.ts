@@ -1,5 +1,5 @@
-import type { ProviderBinding, ProviderQuota, ProviderQuotaEvent } from '@pi-deck/protocol/control';
-import type { SessionStatusExtension } from '@pi-deck/protocol/session';
+import type { ProviderBinding, ProviderQuota, ProviderQuotaEvent } from '@pi-air/protocol/control';
+import type { SessionStatusExtension } from '@pi-air/protocol/session';
 
 /** 先比较接收时刻，同毫秒内以页面和页内序号稳定排序。不比较不同订阅的线上序号。 */
 let page: string | undefined;

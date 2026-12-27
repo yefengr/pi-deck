@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 import { CONTENT_ENTER_OPACITY } from "@/components/pwa/use-timeline-enter-fade";
 import { PWA_MOTION_FALLBACK_MS } from "@/lib/ui/motion-duration";
-import { piDeckTheme } from "@/lib/ui/pi-deck-theme";
+import { piAirTheme } from "@/lib/ui/pi-air-theme";
 import { ICON_STROKE_WIDTH, ICON_STROKE_WIDTH_STRONG } from "@/lib/ui/icon-metrics";
 import { DESKTOP_LAYOUT_QUERY, MOBILE_LAYOUT_QUERY } from "@/lib/ui/viewport-queries";
 
@@ -122,7 +122,7 @@ describe("script token guard", () => {
   test("the single layout breakpoint agrees across CSS, scripts and Mantine", () => {
     expect(MOBILE_LAYOUT_QUERY).toBe(`(max-width: ${DESKTOP_MIN_WIDTH - 0.02}px)`);
     expect(DESKTOP_LAYOUT_QUERY).toBe(`(min-width: ${DESKTOP_MIN_WIDTH}px)`);
-    expect(piDeckTheme.breakpoints?.sm).toBe(`${DESKTOP_MIN_WIDTH / 16}em`);
+    expect(piAirTheme.breakpoints?.sm).toBe(`${DESKTOP_MIN_WIDTH / 16}em`);
     const offenders = sourceFiles(SOURCE_ROOT, [".css", ".ts", ".tsx"]).sort().flatMap((path) => {
       const file = relative(SOURCE_ROOT, path);
       if (file === VIEWPORT_QUERIES_FILE) return [];
@@ -170,11 +170,11 @@ describe("script token guard", () => {
   test("Mantine colors that must be literal match the theme tokens", () => {
     const light = { ...declarations("\n:root {"), ...declarations(':root[data-mantine-color-scheme="light"] {') };
     const dark = declarations(':root[data-mantine-color-scheme="dark"] {');
-    const shades = piDeckTheme.colors?.piDeck ?? [];
-    expect([piDeckTheme.white, piDeckTheme.black]).toEqual([light["--pwa-bg"], light["--pwa-ink"]]);
-    expect(piDeckTheme.primaryShade).toEqual({ light: 6, dark: 3 });
+    const shades = piAirTheme.colors?.piAir ?? [];
+    expect([piAirTheme.white, piAirTheme.black]).toEqual([light["--pwa-bg"], light["--pwa-ink"]]);
+    expect(piAirTheme.primaryShade).toEqual({ light: 6, dark: 3 });
     expect([shades[6], shades[7], shades[8]]).toEqual([light["--pwa-accent"], light["--pwa-accent-hover"], light["--pwa-accent-active"]]);
     expect(shades[3]).toBe(dark["--pwa-accent"]);
-    expect(piDeckTheme.headings?.fontWeight).toBe("var(--pwa-weight-strong)");
+    expect(piAirTheme.headings?.fontWeight).toBe("var(--pwa-weight-strong)");
   });
 });

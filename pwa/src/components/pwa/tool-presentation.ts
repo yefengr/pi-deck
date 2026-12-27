@@ -1,8 +1,8 @@
-import type { TimelineEvent, TimelinePartial } from "@/lib/pi-deck/protocol-v2/schema";
+import type { TimelineEvent, TimelinePartial } from "@/lib/pi-air/protocol-v2/schema";
 import { getMessages } from "@/lib/i18n";
 import { timelineToolKey } from "@/lib/pwa/timeline-presentation";
 import { isToolSummary } from "@/lib/pwa/tool-details-inline";
-import type { ToolDetailsContent } from "@pi-deck/protocol/session";
+import type { ToolDetailsContent } from "@pi-air/protocol/session";
 
 export type ToolValue = Extract<TimelineEvent, { kind: "tool" }> | Extract<TimelinePartial, { kind: "tool" }> | (Omit<ToolDetailsContent, "status"> & { kind: "tool"; tool_call_id: string; session_id: string; group_id: string; leaf_id: string | null; status: "running" | "complete" | "error" | "interrupted"; truncated: boolean });
 export type ToolStatus = "running" | "complete" | "error" | "interrupted" | "unknown";

@@ -1,5 +1,5 @@
-import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
-import { publishedFileFromEvent } from "@pi-deck/protocol/session";
+import type { TimelineEvent } from "../pi-air/protocol-v2/schema";
+import { publishedFileFromEvent } from "@pi-air/protocol/session";
 import { entryGroupId, projectTimeline } from "./timeline-presentation";
 import { TIMELINE_RECENT_LIMIT } from "./timeline-reconnect";
 import { loadTimeline, type TimelineBranchCheckpoint } from "./timeline-store";

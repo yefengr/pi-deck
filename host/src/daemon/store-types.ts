@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { WorkspaceKind, WorktreeRemoval, WorktreeSummary } from '@pi-deck/protocol/control';
+import type { WorkspaceKind, WorktreeRemoval, WorktreeSummary } from '@pi-air/protocol/control';
 
 /** 本机持久层的共享类型与常量；不依赖 SDK 或 Pi profile。 */
 export type SlotState =
@@ -29,7 +29,7 @@ export type PersistentIdentity = {
 
 export type Project = {
   project_id: string;
-  modelDefault?: { choice: import('@pi-deck/protocol/control').ProjectModelChoice; route: string };
+  modelDefault?: { choice: import('@pi-air/protocol/control').ProjectModelChoice; route: string };
   name: string;
   cwd: string;
   dev: string;
@@ -125,17 +125,17 @@ export const IDENTITY_FILE = "identity.json";
 export const STATE_FILE = "state.json";
 export const LOCK_FILE = "lock.db";
 
-export class DeckError extends Error {
+export class AirError extends Error {
   readonly code: string;
 
   constructor(code: string) {
     super(code);
-    this.name = "DeckError";
+    this.name = "AirError";
     this.code = code;
   }
 }
 
 /** 对外错误只保留稳定 code；系统错误信息可能包含路径，不能带出。 */
-export function asDeckError(error: unknown, fallback: string): DeckError {
-  return error instanceof DeckError ? error : new DeckError(fallback);
+export function asAirError(error: unknown, fallback: string): AirError {
+  return error instanceof AirError ? error : new AirError(fallback);
 }

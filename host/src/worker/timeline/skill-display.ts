@@ -1,4 +1,4 @@
-import { commandNameSchema, MAX_TEXT_CHARS, type JsonValue } from "@pi-deck/protocol/session";
+import { commandNameSchema, MAX_TEXT_CHARS, type JsonValue } from "@pi-air/protocol/session";
 import { userContentBlocks } from "./attachment_content.js";
 
 const SKILL_PREFIX = '<skill name="';

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { relative } from "node:path";
 import { expect, test, type Browser, type Page } from "playwright/test";
-import { MAX_CONTROL_PAGE_ITEMS, type SessionHistoryPage } from "@pi-deck/protocol/control";
+import { MAX_CONTROL_PAGE_ITEMS, type SessionHistoryPage } from "@pi-air/protocol/control";
 import { fillLocalHistory, leaveAndExpectReclaim, localHistoryCounts } from "./history-pressure";
 import { composer, desktopNavigation, inner, observeWire, pairPage, prepareContext, selectSession, sessionRows, startLiveSession, startWorld, stopFixtureSlot, type World } from "./fixture";
 
@@ -63,7 +63,7 @@ async function clearOnlyHistory(page: Page) {
   await page.evaluate(async () => {
     if (location.hostname !== "127.0.0.1") throw new Error("test cache must stay on loopback");
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const open = indexedDB.open("pi-deck");
+      const open = indexedDB.open("pi-air");
       open.onsuccess = () => resolve(open.result);
       open.onerror = () => reject(open.error);
     });
@@ -150,7 +150,7 @@ test("普通长会话：从最新向上连续读取，清缓存后远距离回�
     await expect(earlier).toBeInViewport();
     await expect.poll(async () => (await readingPosition(fresh)).screens).toBeGreaterThan(2.9);
     await fresh.evaluate(() => window.dispatchEvent(new Event("pagehide")));
-    const anchor = await fresh.evaluate(() => JSON.parse(localStorage.getItem("pi-deck-session-positions") ?? "[]").at(-1)?.[1]?.anchorEvent);
+    const anchor = await fresh.evaluate(() => JSON.parse(localStorage.getItem("pi-air-session-positions") ?? "[]").at(-1)?.[1]?.anchorEvent);
     expect(anchor.eventSeq).toBeLessThan(latest.start_seq);
     await clearOnlyHistory(fresh);
     const offset = pages().length;
@@ -200,7 +200,7 @@ for (const changedBranch of [false, true]) test(`中断核验后停机回查恢�
     // 模拟核验中断留下的持久状态：待核点仍在，但本地已合入更高的记录。
     const interrupted = await page.evaluate(async () => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
-        const open = indexedDB.open("pi-deck");
+        const open = indexedDB.open("pi-air");
         open.onsuccess = () => resolve(open.result);
         open.onerror = () => reject(open.error);
       });
@@ -240,7 +240,7 @@ for (const changedBranch of [false, true]) test(`中断核验后停机回查恢�
     expect(requests[0]?.checkpoint).toEqual({ event_seq: interrupted.checkpoint.eventSeq, event_id: interrupted.checkpoint.eventId });
     const cached = await page.evaluate(async () => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
-        const open = indexedDB.open("pi-deck");
+        const open = indexedDB.open("pi-air");
         open.onsuccess = () => resolve(open.result);
         open.onerror = () => reject(open.error);
       });
@@ -340,7 +340,7 @@ for (const added of [1, 161]) test(`缓存预览上翻后，迟到的最新页�
     const maxDelta = Math.max(...offsets.map(top => top === null ? Infinity : Math.abs(top - mark.rowOffsetTop)));
     console.info({ added, frames: offsets.length, maxDelta });
     expect(maxDelta, JSON.stringify(offsets)).toBeLessThanOrEqual(1);
-    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("pi-deck-session-positions") ?? "[]").at(-1)?.[1]);
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("pi-air-session-positions") ?? "[]").at(-1)?.[1]);
     expect(saved.following).toBe(false);
     expect(saved.anchorEvent.eventSeq).toBeLessThan(COUNT - MAX_CONTROL_PAGE_ITEMS);
     await expect(previous).toBeInViewport();
@@ -560,7 +560,7 @@ test("关闭后按真实距底测距：近处保留，远处无新增或新增 3
       await expect(page.locator(".pwa-latest-button")).toBeVisible();
       const mark = await page.evaluate(() => {
         window.dispatchEvent(new Event("pagehide"));
-        return JSON.parse(localStorage.getItem("pi-deck-session-positions") ?? "[]").at(-1)?.[1];
+        return JSON.parse(localStorage.getItem("pi-air-session-positions") ?? "[]").at(-1)?.[1];
       });
       expect(mark.anchorEvent.eventSeq).toBeLessThan(head);
       await page.close();
@@ -618,7 +618,7 @@ test("真实淘汰：另一页回看时保留，离开后整段回收，离线�
       await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
     }
     await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
-    const position = () => page.evaluate(() => JSON.parse(localStorage.getItem("pi-deck-session-positions") ?? "[]").at(-1)?.[1]?.anchorEvent);
+    const position = () => page.evaluate(() => JSON.parse(localStorage.getItem("pi-air-session-positions") ?? "[]").at(-1)?.[1]?.anchorEvent);
     const anchor = await position();
     expect(anchor.eventSeq).toBeLessThan(COUNT - MAX_CONTROL_PAGE_ITEMS);
     await fillLocalHistory(page, world.device);
@@ -710,7 +710,7 @@ test("弱网大事件：5 秒停止、迟到片不入库，主动重试从上一
     await pairPage(page, world, wire);
     const stored = () => page.evaluate(async () => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
-        const open = indexedDB.open("pi-deck");
+        const open = indexedDB.open("pi-air");
         open.onsuccess = () => resolve(open.result);
         open.onerror = () => reject(open.error);
       });

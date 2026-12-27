@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { decodeBase64, encodeBase64 } from "@/lib/pi-deck/encoding";
+import { decodeBase64, encodeBase64 } from "@/lib/pi-air/encoding";
 import type { PwaDeviceRecord } from "@/lib/pwa/db";
 import type { FileTransferController } from "@/lib/pwa/file-transfer";
 import { SessionResourceTransport, type SessionResourceTarget } from "@/lib/pwa/session-resource-transport";

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import type { TimelineEvent, TimelinePartial } from "@/lib/pi-deck/protocol-v2/schema";
+import type { TimelineEvent, TimelinePartial } from "@/lib/pi-air/protocol-v2/schema";
 import { projectTimeline, type PresentationEntry } from "@/lib/pwa/timeline-presentation";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { timelineActivity } from "./timeline-activity";

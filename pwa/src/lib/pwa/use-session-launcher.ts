@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { controlErrorCodeSchema, type ControlErrorCode, type OperationResult, type SlotSummary, type StartModelOptions } from "@pi-deck/protocol/control";
+import { controlErrorCodeSchema, type ControlErrorCode, type OperationResult, type SlotSummary, type StartModelOptions } from "@pi-air/protocol/control";
 import { ControlClientError, ControlResponseError, type ControlClient } from "../control/control-client";
 import { OperationLedger, type OperationLedgerInput, type PendingOperation } from "../control/operation-ledger";
 import { workspaceReadOnly } from "./unified-sessions";

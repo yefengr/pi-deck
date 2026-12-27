@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   FILE_AUTO_IMAGE_BYTES, FILE_CHUNK_BYTES, FILE_MAX_BYTES,
   type ClientFrame, type FilePreview, type FileReference, type PublishedFileDescriptor, type ServerFrame,
-} from "@pi-deck/protocol/session";
+} from "@pi-air/protocol/session";
 import { FileTransferController, type FileOpened, type FileTransferOptions } from "./file-transfer";
 import type { TimelineScope } from "./timeline-runtime";
 import { FILE_TEXT_PREVIEW_BYTES, FILE_TEXT_RENDER_CHARACTERS } from "./file-preview";
@@ -1012,6 +1012,17 @@ describe("FileTransferController shared consumers", () => {
       view.cancel();
       await idleAuto;
       expect(view.active).toBe(false);
+    } finally { h.controller.dispose(); }
+  });
+
+  it("preserves every byte value across a full chunk and a short final chunk", async () => {
+    const h = harness();
+    const data = new Uint8Array(FILE_CHUNK_BYTES + 2);
+    for (let i = 0; i < data.length; i += 1) data[i] = i % 256;
+    try {
+      const { result } = await h.acquire("binary", data, "download", { kind: "none" });
+      expect(result?.sha256).toBe(digest(data));
+      expect(Buffer.from(await result!.blob.arrayBuffer()).equals(data)).toBe(true);
     } finally { h.controller.dispose(); }
   });
 

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
-import { canonicalBase64Bytes } from "@pi-deck/protocol/outer";
-import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
+import { canonicalBase64Bytes } from "@pi-air/protocol/outer";
+import type { OwnerRoute, RouteToOwner } from "@pi-air/protocol/outer";
 import { encodeBase64, encodeUtf8 } from "./encoding";
 import { PeerChannel } from "./peer-channel";
 import { decodeClientFrameV2 } from "./protocol-v2";

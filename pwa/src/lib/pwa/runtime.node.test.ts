@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { acceptEndpointRuntime, mergeEndpoints, migrateLegacyDefaultRelay } from "./runtime";
 
 const LEGACY_RELAYS = ["https://relay-pi.example.test"];
-const CURRENT_RELAY = "https://pi-deck-relay.example.test";
+const CURRENT_RELAY = "https://pi-air-relay.example.test";
 const endpoint = { id: "device:endpoint", deviceId: "device", endpointId: "endpoint", runtimeInstanceId: "runtime-old", online: false, model: "old", updatedAt: 1 };
 
 test("keeps the preferred endpoint runtime over a cached endpoint", () => {

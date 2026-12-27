@@ -1,9 +1,9 @@
 import type { Page } from "playwright/test";
 import { test, expect } from "./fixtures/pwa";
 
-const APPEARANCE_STORAGE_KEY = "pi-deck-appearance";
+const APPEARANCE_STORAGE_KEY = "pi-air-appearance";
 const PAIRING_HEADING = "No computers paired yet";
-const APPEARANCE_SEEDED_MARKER = "pi-deck-e2e-appearance-seeded";
+const APPEARANCE_SEEDED_MARKER = "pi-air-e2e-appearance-seeded";
 
 test.use({ serviceWorkers: "block" });
 

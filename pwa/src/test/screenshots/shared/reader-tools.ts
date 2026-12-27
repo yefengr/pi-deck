@@ -1,7 +1,7 @@
 import { useEffect, useMemo } from "react";
-import type { ClientFrame, ToolDetailsContent } from "@pi-deck/protocol/session";
+import type { ClientFrame, ToolDetailsContent } from "@pi-air/protocol/session";
 import type { ToolDetailsView } from "@/components/pwa/tool-details-context";
-import { encodeBase64 } from "@/lib/pi-deck/encoding";
+import { encodeBase64 } from "@/lib/pi-air/encoding";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { ToolDetailsController } from "@/lib/pwa/tool-details";
 

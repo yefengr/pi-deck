@@ -1,12 +1,12 @@
 import { randomUUID, type KeyObject } from "node:crypto";
 import { join } from "node:path";
 import {
-  DeckError,
+  AirError,
   IDENTITY_FILE,
   MAX_OPERATIONS,
   STATE_FILE,
   STATE_MAX_BYTES,
-  asDeckError,
+  asAirError,
   type Project,
   type State,
 } from "./store-types.js";
@@ -30,7 +30,7 @@ import {
   serializeState,
 } from "./store-state.js";
 
-export { DeckError };
+export { AirError };
 export type {
   Operation,
   OperationError,
@@ -67,7 +67,7 @@ export class Store {
 
   /** 只读快照；每次更新都会替换为新的深冻结对象。 */
   get state(): Readonly<State> {
-    if (this.closed || this.poisoned) throw new DeckError('state_unavailable');
+    if (this.closed || this.poisoned) throw new AirError('state_unavailable');
     return this._state;
   }
 
@@ -75,7 +75,7 @@ export class Store {
     try {
       return Store.initInternal(root);
     } catch (error) {
-      throw asDeckError(error, "io_error");
+      throw asAirError(error, "io_error");
     }
   }
 
@@ -83,7 +83,7 @@ export class Store {
     try {
       return Store.openInternal(root);
     } catch (error) {
-      throw asDeckError(error, "io_error");
+      throw asAirError(error, "io_error");
     }
   }
 
@@ -94,42 +94,42 @@ export class Store {
   }
 
   update<T>(change: (draft: State) => T): T {
-    if (this.closed || this.poisoned) throw new DeckError("state_unavailable");
+    if (this.closed || this.poisoned) throw new AirError("state_unavailable");
 
     let draft: State;
     try {
       draft = structuredClone(this._state) as State;
     } catch {
-      throw new DeckError("invalid_state");
+      throw new AirError("invalid_state");
     }
 
-    // 回调错误原样抛给调用方；只有持久层自身的失败统一转成 DeckError。
+    // 回调错误原样抛给调用方；只有持久层自身的失败统一转成 AirError。
     const result = change(draft);
-    if (this.closed) throw new DeckError("closed");
+    if (this.closed) throw new AirError("closed");
 
-    if (draft === null || typeof draft !== "object") throw new DeckError("invalid_state");
+    if (draft === null || typeof draft !== "object") throw new AirError("invalid_state");
     const operations = (draft as { operations?: unknown }).operations;
-    if (!Array.isArray(operations)) throw new DeckError("invalid_state");
-    if (operations.length > MAX_OPERATIONS) throw new DeckError("operations_full");
+    if (!Array.isArray(operations)) throw new AirError("invalid_state");
+    if (operations.length > MAX_OPERATIONS) throw new AirError("operations_full");
 
     let next: State;
     try {
       next = parseState(draft, "invalid_state");
     } catch (error) {
-      throw asDeckError(error, "invalid_state");
+      throw asAirError(error, "invalid_state");
     }
     if (next.format !== this._state.format || next.deviceId !== this._state.deviceId || next.aclRevision < this._state.aclRevision) {
-      throw new DeckError("invalid_state");
+      throw new AirError("invalid_state");
     }
     if (next.aclRevision === this._state.aclRevision && JSON.stringify(next.owners) !== JSON.stringify(this._state.owners)) {
-      throw new DeckError('invalid_state');
+      throw new AirError('invalid_state');
     }
 
     let bytes: Buffer;
     try {
       bytes = serializeState(next);
     } catch (error) {
-      throw asDeckError(error, "state_too_large");
+      throw asAirError(error, "state_too_large");
     }
     // 两种持久身份字段都会让旧 Host 拒绝读取；首次写入前保留磁盘上的精确旧字节。
     if (hasPersistentIdentity(next) && !hasPersistentIdentity(this._state)) {
@@ -138,11 +138,11 @@ export class Store {
           this.root, STATE_FILE, STATE_MAX_BYTES, "state_missing", "state_corrupt", "state_too_large",
         );
         const backup = `state.before-apfs-${randomUUID()}.json`;
-        if (lstatOrNull(join(this.root, backup))) throw new DeckError("io_error");
+        if (lstatOrNull(join(this.root, backup))) throw new AirError("io_error");
         writePrivateFileAtomic(this.root, backup, previous);
       } catch (error) {
         // 尚未改写主状态，保留当前内存快照。
-        throw asDeckError(error, "io_error");
+        throw asAirError(error, "io_error");
       }
     }
     try {
@@ -150,7 +150,7 @@ export class Store {
     } catch (error) {
       // rename 后的 fsync 失败可能已改磁盘，禁止再用旧内存 ACL 准入。
       this.poisoned = true;
-      throw asDeckError(error, "io_error");
+      throw asAirError(error, "io_error");
     }
 
     const previousProjects = this._state.projects;
@@ -207,7 +207,7 @@ export class Store {
           "state_too_large",
         ),
       );
-      if (state.deviceId !== identity.record.deviceId) throw new DeckError("identity_mismatch");
+      if (state.deviceId !== identity.record.deviceId) throw new AirError("identity_mismatch");
       return new Store(root, deepFreeze(state), identity.privateKey, lock);
     } catch (error) {
       releaseLock(lock);

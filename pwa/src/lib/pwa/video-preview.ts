@@ -1,4 +1,4 @@
-import { isMp4Video, type AttachmentPreview } from "@pi-deck/protocol/session";
+import { isMp4Video, type AttachmentPreview } from "@pi-air/protocol/session";
 import { encodeAttachmentPreview } from "./attachment-preview";
 
 const VIDEO_TIMEOUT_MS = 3000;

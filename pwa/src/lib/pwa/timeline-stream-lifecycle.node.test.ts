@@ -3,7 +3,7 @@ import { TimelineRuntime, type TimelineScope, type TimelineViewItem } from "./ti
 import { StreamDisplayBuffer } from "./stream-display-buffer";
 import { STRUCTURE_GAP_MS } from "./stream-structure-gate";
 import { projectTimeline, type PresentationSnapshot } from "./timeline-presentation";
-import type { TimelineEvent, TimelinePartial } from "../pi-deck/protocol-v2/schema";
+import type { TimelineEvent, TimelinePartial } from "../pi-air/protocol-v2/schema";
 
 const scope: TimelineScope = { deviceId: "d", endpointId: "e", runtimeInstanceId: "r", sessionId: "s", leafId: "h", selfSenderRef: "self", channelId: "c" };
 const base = { session_id: "s", leaf_id: "h", group_id: "run" };

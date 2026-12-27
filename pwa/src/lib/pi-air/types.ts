@@ -1,4 +1,4 @@
-import type { OuterFrame } from "@pi-deck/protocol/outer";
+import type { OuterFrame } from "@pi-air/protocol/outer";
 
 export type {
   DeviceState,
@@ -9,7 +9,7 @@ export type {
   PairingTarget,
   RoutePurpose,
   RouteToOwner,
-} from "@pi-deck/protocol/outer";
+} from "@pi-air/protocol/outer";
 
 export type { Base64Variant } from "./encoding";
 
@@ -19,7 +19,7 @@ export interface OwnerKeyPair {
   publicKey: Uint8Array;
 }
 
-export type { WireImage, ThinkingLevel, WireModel } from "@pi-deck/protocol/session";
+export type { WireImage, ThinkingLevel, WireModel } from "@pi-air/protocol/session";
 
 export type RelayClientState = "idle" | "connecting" | "authenticating" | "open" | "closing" | "closed";
 

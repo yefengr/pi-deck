@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { watch } from 'node:fs';
 import { access, copyFile, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -6,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import { AUTH_HOST, BLOCK_LOG, USAGE_HOST, certificate, guardedNode, listenLocal, proxyServer, targetServer, tempHome } from './quota-network-fixture.mjs';
 
 const CODEX_ID = '733996d1-1594-49ec-acf7-2cf8fcd6d155';
@@ -17,6 +19,16 @@ const RAW_ERROR = 'fake upstream detail with a secret';
 const SLOT = `pm-${CODEX_ID}`;
 const TARGET = `${AUTH_HOST}:443`;
 const TIMEOUT = 20_000;
+const guard = fileURLToPath(new URL('./quota-network-fixture.mjs', import.meta.url));
+
+async function runAuditedNode(profile, ca, audit, block, env) {
+  const source = `import assert from 'node:assert/strict';\nawait (${block.toString()})(${JSON.stringify(profile.data)});`;
+  const result = await promisify(execFile)(process.execPath, ['--import', guard, '--import', audit, '-e', source], {
+    cwd: new URL('./', import.meta.url), timeout: 15_000,
+    env: { PATH: process.env.PATH, HOME: profile.home, NODE_EXTRA_CA_CERTS: ca, W15_QUOTA_TEST_GUARD: '1', ...env },
+  });
+  assert.equal(result.stderr, '');
+}
 
 function jwt(marker) {
   return `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: ACCOUNT_ID }, marker })).toString('base64url')}.fake`;
@@ -27,8 +39,8 @@ const newToken = jwt('rotated');
 
 async function profile(t) {
   const home = await tempHome(t);
-  const dir = join(home, 'pi-profile');
-  await mkdir(dir);
+  const dir = join(home, 'profile', 'agent');
+  await mkdir(dir, { recursive: true });
   const config = { version: 4, providers: [{ id: API_ID, name: 'Fixture API', provider: 'deepseek', baseUrl: 'https://api.deepseek.com', quotaTemplate: 'deepseek' }],
     codexAccounts: [{ id: CODEX_ID, name: 'Fixture Codex' }] };
   const configPath = join(dir, 'provider-manager.json');
@@ -82,15 +94,35 @@ test('真实 Pi SDK 经所选全局代理刷新同一 Codex 槽位并写回；�
   const proxy = await proxyServer(t, { allowed: [TARGET], targetPort: target.port });
   const other = await proxyServer(t, { allowed: [], reject: 407 });
   await configure(p.dir, proxy.url);
-  await guardedNode(p.home, ca, async ({ agentDir, id, apiId, newToken, accountId }) => {
+  const audit = join(p.home, 'audit-thread.mjs');
+  const auditLog = join(p.home, 'thread-environment');
+  await writeFile(audit, `import assert from 'node:assert/strict';
+import { appendFileSync } from 'node:fs';
+import { isMainThread, workerData } from 'node:worker_threads';
+if (!isMainThread) {
+  assert.equal(workerData.kind, 'provider-quota-auth');
+  assert.equal(process.env.PI_CODING_AGENT_DIR, workerData.agentDir);
+  for (const key of ['PI_PACKAGE_DIR', 'PI_CODING_AGENT_SESSION_DIR', 'PI_DECK_HOME', 'NODE_OPTIONS', 'NODE_PATH']) {
+    assert.equal(process.env[key], undefined, key);
+  }
+  appendFileSync(${JSON.stringify(auditLog)}, 'profile verified\\n');
+}
+`);
+  // 命令行预加载由 Worker 继承；在 SDK 求值前记录线程收到的环境。
+  await runAuditedNode(p, ca, audit, async ({ agentDir, id, apiId, newToken, accountId }) => {
     const http = await import('node:http');
     const https = await import('node:https');
+    const { join } = await import('node:path');
     const fetch = globalThis.fetch;
-    const env = { ...process.env };
     const agents = [http.default.globalAgent, https.default.globalAgent];
     const { readProviders } = await import('@yefengr/pi-provider-manager/managed');
     const { loadManagedQuotaCredentials } = await import('../dist/daemon/provider-quota-credentials.js');
     const { revision } = await readProviders(agentDir);
+    const oldDir = join(process.env.HOME, '.pi', 'agent');
+    Object.assign(process.env, { PI_CODING_AGENT_DIR: oldDir, PI_PACKAGE_DIR: oldDir,
+      PI_CODING_AGENT_SESSION_DIR: join(oldDir, 'sessions'), PI_DECK_HOME: join(process.env.HOME, '.pi-deck'),
+      NODE_OPTIONS: '--use-env-proxy', NODE_PATH: oldDir });
+    const env = { ...process.env };
     assert.deepEqual(await loadManagedQuotaCredentials(agentDir, apiId, 'deepseek', revision, AbortSignal.timeout(3500)), { token: 'fake-api-key' });
     assert.deepEqual(await loadManagedQuotaCredentials(agentDir, id, 'codex', revision, AbortSignal.timeout(5000)), { token: newToken, accountId });
     assert.deepEqual(await loadManagedQuotaCredentials(agentDir, id, 'codex', revision, AbortSignal.timeout(5000)), { token: newToken, accountId });
@@ -98,7 +130,8 @@ test('真实 Pi SDK 经所选全局代理刷新同一 Codex 槽位并写回；�
     assert.equal(globalThis.fetch, fetch);
     assert.equal(http.default.globalAgent, agents[0]);
     assert.equal(https.default.globalAgent, agents[1]);
-  }, p.data, { HTTPS_PROXY: other.url, https_proxy: other.url, NO_PROXY: '*', no_proxy: '*', NODE_USE_ENV_PROXY: '1' });
+  }, { HTTPS_PROXY: other.url, https_proxy: other.url, NO_PROXY: '*', no_proxy: '*', NODE_USE_ENV_PROXY: '1' });
+  assert.equal(await readFile(auditLog, 'utf8'), 'profile verified\n'.repeat(2));
   assertRefresh(target);
   assert.equal(target.requests.length, 1);
   assert.deepEqual(proxy.requests.map(({ target }) => target), [TARGET]);
@@ -270,7 +303,7 @@ if (process.env.W15_TEST_PACKED === '1') test('packed CLI 从归档布局启动�
     const { join } = await import('node:path');
     const { setTimeout: delay } = await import('node:timers/promises');
     const { promisify } = await import('node:util');
-    const args = ['--import', guard, cli, '--agent-dir', agentDir, '--data-dir', join(process.env.HOME, 'deck')];
+    const args = ['--import', guard, cli, '--agent-dir', agentDir, '--data-dir', join(process.env.HOME, 'air')];
     await promisify(execFile)(process.execPath, [...args, 'init']);
     const host = spawn(process.execPath, [...args, 'run', '--relay', `ws://127.0.0.1:${relayPort}`], { stdio: ['ignore', 'ignore', 'pipe'] });
     const closed = once(host, 'close');
@@ -288,7 +321,7 @@ if (process.env.W15_TEST_PACKED === '1') test('packed CLI 从归档布局启动�
       const [code, signal] = await closed;
       assert.deepEqual([code, signal], [0, null], stderr);
     }
-  }, { ...p.data, cli, completed, relayPort, guard: fileURLToPath(new URL('./quota-network-fixture.mjs', import.meta.url)) });
+  }, { ...p.data, cli, completed, relayPort, guard });
   assertRefresh(auth);
   assert.deepEqual(proxy.requests.map(({ target }) => target), [TARGET, usageEndpoint]);
   assert.deepEqual(usage.requests, [{ sni: USAGE_HOST, url: '/backend-api/wham/usage', host: USAGE_HOST,

@@ -5,7 +5,7 @@ import {
   attachmentMetadataSchema,
   type AttachmentMetadata,
   type TimelineEvent,
-} from "../pi-deck/protocol-v2/schema";
+} from "../pi-air/protocol-v2/schema";
 import { cleanHistoryPreviewText } from "./history-preview";
 import { attachmentMessageKey, attachmentRequestKey, projectAttachmentMetadata } from "./timeline-attachments";
 

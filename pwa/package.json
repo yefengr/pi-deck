@@ -1,6 +1,6 @@
 {
   "name": "pwa",
-  "version": "0.0.94",
+  "version": "1.0.0-rc.1",
   "private": true,
   "type": "module",
   "engines": {
@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 4173",
-    "build": "pnpm --filter @pi-deck/protocol build && vite build",
+    "build": "pnpm --filter @pi-air/protocol build && vite build",
     "start": "node scripts/start-e2e-server.mjs",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
@@ -21,7 +21,7 @@
     "test:component:workspace": "pnpm test:component:workspace:app && pnpm test:component:workspace:remaining && pnpm test:component:workspace:layout",
     "test:component:workspace:app": "vitest run --project browser --browser.fileParallelism=false --passWithNoTests=false src/components/pwa/pwa-app.browser.test.tsx",
     "test:component:workspace:remaining": "vitest run --project browser --browser.fileParallelism=false --passWithNoTests=false src/components/pwa/pairing-dialog.browser.test.tsx src/provider-manager/dialog-motion.browser.test.tsx src/provider-manager/model-groups.browser.test.tsx src/components/pwa/provider-quota-section.browser.test.tsx src/components/pwa/session-sheet.browser.test.tsx src/components/pwa/workspace-device-control.browser.test.tsx src/components/pwa/session-navigation.browser.test.tsx src/lib/pwa/use-device-pairing.browser.test.tsx src/lib/pwa/use-endpoint-registry.browser.test.tsx src/lib/pwa/use-relay-connection.browser.test.tsx src/lib/pwa/use-unified-sessions.browser.test.tsx src/lib/pwa/use-session-window.browser.test.tsx src/lib/pwa/use-project-launch-catalog.browser.test.tsx src/lib/pwa/use-session-launcher.browser.test.tsx src/lib/pwa/use-active-endpoint-selection.browser.test.tsx src/lib/pwa/use-agent-retry.browser.test.tsx src/lib/pwa/use-first-output.browser.test.tsx src/components/pwa/minimal-session-controls.browser.test.tsx src/components/pwa/qr-scanner.browser.test.tsx src/components/pwa/pwa-install.browser.test.tsx src/components/pwa/history-conversation.browser.test.tsx src/components/pwa/use-auto-load-earlier.browser.test.tsx src/components/pwa/composer-attachment-tiles.browser.test.tsx src/lib/pwa/use-timeline.browser.test.tsx src/components/pwa/worktree-ui.browser.test.tsx src/lib/pwa/read-worktree-history.browser.test.tsx src/lib/pwa/managed-history-cache.browser.test.tsx src/lib/pwa/history-cache-guards.browser.test.tsx src/lib/pwa/history-cache-usage.browser.test.tsx src/lib/pwa/history-cache-reclaim.browser.test.tsx src/lib/pwa/history-cache-writes.browser.test.tsx src/lib/pwa/tool-details-cache.browser.test.tsx src/lib/ui/safe-area.browser.test.tsx src/components/pwa/message-list.browser.test.tsx src/components/pwa/queued-drawer-scroll.browser.test.tsx",
-    "test:component:workspace:layout": "vitest run --project browser --browser.fileParallelism=false --passWithNoTests=false src/components/pwa/pwa-workspace-layout.browser.test.tsx",
+    "test:component:workspace:layout": "vitest run --project browser --browser.fileParallelism=false --passWithNoTests=false src/components/pwa/pwa-workspace-layout.browser.test.tsx src/lib/pwa/use-timeline-viewport.browser.test.tsx",
     "test:coverage": "vitest run --coverage",
     "test:e2e": "pnpm test:e2e:preview && pnpm test:e2e:host",
     "test:e2e:preview": "playwright test",
@@ -30,16 +30,16 @@
     "test:e2e:remote:list": "playwright test --config playwright.remote.config.ts --list",
     "test:e2e:ui": "playwright test --ui",
     "start:e2e-server": "node scripts/start-e2e-server.mjs",
-    "screenshots": "pnpm --filter @pi-deck/protocol build && vitest run --config vitest.screenshots.config.ts",
-    "screenshots:scenes": "pnpm --filter @pi-deck/protocol build && node scripts/sync-pwa-scenes.mjs",
-    "record:flows": "pnpm --filter @pi-deck/protocol build && node scripts/record-pwa-flows.mjs"
+    "screenshots": "pnpm --filter @pi-air/protocol build && vitest run --config vitest.screenshots.config.ts",
+    "screenshots:scenes": "pnpm --filter @pi-air/protocol build && node scripts/sync-pwa-scenes.mjs",
+    "record:flows": "pnpm --filter @pi-air/protocol build && node scripts/record-pwa-flows.mjs"
   },
   "dependencies": {
     "@mantine/core": "9.5.2",
     "@mantine/hooks": "9.5.2",
     "@mantine/notifications": "9.5.2",
     "@noble/ed25519": "catalog:",
-    "@pi-deck/protocol": "workspace:*",
+    "@pi-air/protocol": "workspace:*",
     "dexie": "^4.4.5",
     "highlight.js": "11.12.0",
     "jsqr": "1.4.0",

@@ -15,7 +15,7 @@ function AppearanceHarness() {
 let themeColorMetas: HTMLMetaElement[];
 
 beforeEach(() => {
-  window.localStorage.removeItem("pi-deck-appearance");
+  window.localStorage.removeItem("pi-air-appearance");
   document.documentElement.removeAttribute("data-mantine-color-scheme");
   themeColorMetas = ["light", "dark"].map((scheme) => {
     const meta = document.createElement("meta");
@@ -42,19 +42,19 @@ test("supports a persisted light/dark override and returning to System", async (
   await expect.poll(() => document.documentElement.getAttribute("data-mantine-color-scheme")).toBe("dark");
   expect(transition).toHaveBeenCalledTimes(1);
   transition.mockRestore();
-  expect(window.localStorage.getItem("pi-deck-appearance")).toBe("dark");
+  expect(window.localStorage.getItem("pi-air-appearance")).toBe("dark");
   expect(getComputedStyle(document.documentElement).getPropertyValue("--pwa-bg").trim().toUpperCase()).toBe("#1E1E1E");
   expectThemeColor("#1E1E1E");
 
   await screen.getByRole("button", { name: "Light" }).click();
   await expect.poll(() => document.documentElement.getAttribute("data-mantine-color-scheme")).toBe("light");
-  expect(window.localStorage.getItem("pi-deck-appearance")).toBe("light");
+  expect(window.localStorage.getItem("pi-air-appearance")).toBe("light");
   expectThemeColor("#FFFFFF");
 
   await screen.getByRole("button", { name: "System" }).click();
-  await expect.poll(() => window.localStorage.getItem("pi-deck-appearance")).toBe("auto");
+  await expect.poll(() => window.localStorage.getItem("pi-air-appearance")).toBe("auto");
   expect(document.documentElement.getAttribute("data-mantine-color-scheme")).toBe("light");
-  expect(window.localStorage.getItem("pi-deck-appearance")).toBe("auto");
+  expect(window.localStorage.getItem("pi-air-appearance")).toBe("auto");
   expectThemeColor("#FFFFFF");
   await screen.unmount();
 });

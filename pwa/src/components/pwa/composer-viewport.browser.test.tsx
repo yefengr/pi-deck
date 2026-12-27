@@ -71,7 +71,7 @@ async function renderWorkspace(initialDraft = "", withQueue = false, timelineIte
       <div className="pwa-layout">
         <div className="pwa-desktop-navigation"><aside className="pwa-sidebar">Sessions</aside></div>
         <main className="pwa-main">
-          <header className="pwa-title-bar">Pi Deck</header>
+          <header className="pwa-title-bar">Pi Air</header>
           <MessageList items={timelineItems} hasEarlier={false} listRef={timeline.messageListRef} bottomSentinelRef={timeline.bottomSentinelRef} onScroll={timeline.handleScroll} />
           <div className="pwa-chat-footer"><MessageComposer
             attachments={attachment ? [attachment] : []} canAttach sendingAttachments={false} operationHint={hint} isOnline isWorking={false} stopping={false}

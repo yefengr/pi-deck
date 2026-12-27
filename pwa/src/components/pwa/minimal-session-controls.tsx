@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Button, TextInput } from "@mantine/core";
-import type { WireModel } from "@/lib/pi-deck/types";
+import type { WireModel } from "@/lib/pi-air/types";
 import { useI18n } from "@/lib/i18n";
 import "./minimal-session-controls.css";
 

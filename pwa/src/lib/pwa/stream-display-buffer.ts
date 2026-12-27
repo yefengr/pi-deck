@@ -1,4 +1,4 @@
-import type { TimelineEvent, TimelinePartial } from "../pi-deck/protocol-v2/schema";
+import type { TimelineEvent, TimelinePartial } from "../pi-air/protocol-v2/schema";
 import { partialMessageIdentity } from "./timeline-identity";
 import { isToolSummary, matchesToolFormalMessage as matchesFormalMessage } from "./tool-details-inline";
 import { nonStreamTokens, partialText, sameItems, sameNonStreamTokens, type NonStreamToken } from "./stream-display-items";

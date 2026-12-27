@@ -1,6 +1,6 @@
 import {
   fileByteLengthSchema, fileFileNameSchema, fileMimeSchema, filePreviewSchema, fileSha256Schema, type FilePreview,
-} from "@pi-deck/protocol/session";
+} from "@pi-air/protocol/session";
 import { makePwaDeviceId, openPwaDatabase, type PwaDatabase } from "./db";
 import type { TimelineScope } from "./timeline-runtime";
 

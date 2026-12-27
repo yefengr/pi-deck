@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { encodeServerFrameV2, getUtf8ByteLengthV2, MAX_FRAME_BYTES } from '@pi-deck/protocol/session';
+import { encodeServerFrameV2, getUtf8ByteLengthV2, MAX_FRAME_BYTES } from '@pi-air/protocol/session';
 import { SessionOutput } from '../dist/worker/session-output.js';
 
 const QUEUE_FRAMES = 128;

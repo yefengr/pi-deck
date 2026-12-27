@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { lstatSync, type BigIntStats } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 
-import { DeckError, VOLUME_UUID_PATTERN, type PersistentIdentity } from './store-types.js';
+import { AirError, VOLUME_UUID_PATTERN, type PersistentIdentity } from './store-types.js';
 
 export type VolumeLookup = (absolutePath: string) => string | undefined;
 
@@ -63,10 +63,10 @@ function checkedStat(target: string, runtimeIdentity: string, kind: EntryKind, c
   try {
     stat = lstatSync(target, { bigint: true });
   } catch {
-    throw new DeckError(code);
+    throw new AirError(code);
   }
   if (stat.isSymbolicLink() || (kind === 'directory' ? !stat.isDirectory() : !stat.isFile()) ||
-      `${stat.dev}:${stat.ino}` !== runtimeIdentity) throw new DeckError(code);
+      `${stat.dev}:${stat.ino}` !== runtimeIdentity) throw new AirError(code);
   return stat;
 }
 
@@ -89,11 +89,11 @@ export class PersistentIdentities {
 
   read(target: string, runtimeIdentity: string, kind: EntryKind, code: string): PersistentIdentity | undefined {
     // 不允许末尾斜杠或 “/.” 让 lstat 解析掉末端的符号链接。
-    if (!isAbsolute(target) || resolve(target) !== target) throw new DeckError(code);
+    if (!isAbsolute(target) || resolve(target) !== target) throw new AirError(code);
     const before = checkedStat(target, runtimeIdentity, kind, code);
     const volumeUuid = readVolume(this.findVolume, target);
     const after = checkedStat(target, runtimeIdentity, kind, code);
-    if (before.birthtimeNs !== after.birthtimeNs) throw new DeckError(code);
+    if (before.birthtimeNs !== after.birthtimeNs) throw new AirError(code);
     if (volumeUuid === undefined || after.birthtimeNs <= 0n) return undefined;
     return { volumeUuid, ino: String(after.ino), birthtimeNs: String(after.birthtimeNs) };
   }

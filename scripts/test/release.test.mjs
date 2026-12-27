@@ -37,9 +37,9 @@ test('仅合并不默认选中 PWA，拒绝混入发布参数', () => {
 test('只消费本轮工作流、当前 SHA、GitHub Actions 签发的成功门禁', async () => {
   const info = { branch: `release/fast-${sha}`, head: sha, created: '2026-01-02', mode: 'fast' };
   const run = { id: 123, created_at: info.created, head_sha: sha, head_branch: info.branch,
-    head_repository: { full_name: 'yefengr/pi-deck' }, status: 'completed', conclusion: 'success' };
+    head_repository: { full_name: 'yefengr/pi-air' }, status: 'completed', conclusion: 'success' };
   const check = { name: 'Verify required', head_sha: sha, app: { id: 15368 }, conclusion: 'success',
-    details_url: 'https://github.com/yefengr/pi-deck/actions/runs/123/job/456' };
+    details_url: 'https://github.com/yefengr/pi-air/actions/runs/123/job/456' };
   const verify = (override, checks = [check]) => waitForVerify(info, path => path.startsWith('actions/') ?
     { workflow_runs: [{ ...run, ...override }] } : { check_runs: checks }, () => { throw new Error('未找到本轮检查'); });
   await verify({});
@@ -53,7 +53,7 @@ test('只消费本轮工作流、当前 SHA、GitHub Actions 签发的成功门�
 
 // 裸仓库模拟 origin；只有本地 Git 提交和对象是真实的，其他命令一律走临时目录里的替身。
 function fixture(t) {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), 'deck-release-'));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'air-release-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const cwd = join(root, 'work');
   const bin = join(root, 'bin');
@@ -64,7 +64,7 @@ function fixture(t) {
   const env = {
     HOME: root, TMPDIR: root, PATH: `${bin}:/usr/bin:/bin`, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid',
-    GIT_ALLOW_PROTOCOL: 'file', MOCK_ROOT: root, MOCK_META: 'wss://deck-relay.example.com', BARE: bare,
+    GIT_ALLOW_PROTOCOL: 'file', MOCK_ROOT: root, MOCK_META: 'wss://air-relay.example.com', BARE: bare,
     MOCK_NODE: process.execPath, MOCK_FIXTURE: join(repo, 'scripts/test/deploy-command-mock.mjs'),
     GIT: execFileSync('which', ['git'], { encoding: 'utf8' }).trim(),
   };
@@ -75,9 +75,9 @@ function fixture(t) {
   }
   const tool = (name, body) => writeFileSync(join(bin, name), `#!/bin/bash\nset -eu\n${body}\n`, { mode: 0o700 });
   tool('node', 'exec "$MOCK_NODE" "$@"');
-  tool('git', `if [[ " $* " == *' remote get-url '* ]]; then echo 'https://github.com/yefengr/pi-deck.git'; exit; fi
+  tool('git', `if [[ " $* " == *' remote get-url '* ]]; then echo 'https://github.com/yefengr/pi-air.git'; exit; fi
 if [[ " $* " == *' ls-remote '* && -n \${MAIN_CHANGED-} ]]; then echo 'changed'; exit; fi
-exec "$GIT" -c "url.$BARE.insteadOf=https://github.com/yefengr/pi-deck.git" "$@"`);
+exec "$GIT" -c "url.$BARE.insteadOf=https://github.com/yefengr/pi-air.git" "$@"`);
   tool('pnpm', `if [[ $1 == verify:macos ]]; then
   "$GIT" rev-parse HEAD > "$MOCK_ROOT/macos-head"
 else
@@ -90,12 +90,12 @@ import {execFileSync} from 'node:child_process';
 const git=(...args)=>execFileSync(process.env.GIT,['--git-dir',process.env.BARE,...args],{encoding:'utf8'}).trim();
 const branch=git('for-each-ref','--format=%(refname:short)','refs/heads/release');
 const head=git('rev-parse',branch),base=git('rev-parse','main');
-const path=process.argv[3].replace('repos/yefengr/pi-deck/','');
+const path=process.argv[3].replace('repos/yefengr/pi-air/','');
 const answer=x=>console.log(JSON.stringify(x));
 if(path==='pulls')answer({number:1,created_at:'2026'});
 else if(path==='issues/1/comments')answer({});
-else if(path.startsWith('actions/'))answer({workflow_runs:[{id:123,created_at:'2026',head_sha:head,head_branch:branch,head_repository:{full_name:'yefengr/pi-deck'},status:'completed',conclusion:'success'}]});
-else if(path.startsWith('commits/'))answer({check_runs:[{app:{id:15368},name:'Verify required',head_sha:head,conclusion:'success',details_url:'https://github.com/yefengr/pi-deck/actions/runs/123/job/456'}]});
+else if(path.startsWith('actions/'))answer({workflow_runs:[{id:123,created_at:'2026',head_sha:head,head_branch:branch,head_repository:{full_name:'yefengr/pi-air'},status:'completed',conclusion:'success'}]});
+else if(path.startsWith('commits/'))answer({check_runs:[{app:{id:15368},name:'Verify required',head_sha:head,conclusion:'success',details_url:'https://github.com/yefengr/pi-air/actions/runs/123/job/456'}]});
 else if(path==='pulls/1')answer({state:'open',base:{ref:'main',sha:base},head:{sha:head,ref:branch},mergeable_state:'clean'});
 else if(path==='pulls/1/merge' && process.argv.includes('sha='+head)){
   const tree=git('rev-parse',(process.env.BAD_TREE ? base : head)+'^{tree}');
@@ -116,24 +116,46 @@ else if(path==='pulls/1/merge' && process.argv.includes('sha='+head)){
   git('switch', '-qc', 'topic');
   writeFileSync(join(cwd, 'pwa/package.json'), '{"version":"1.0.1"}');
   git('add', 'pwa/package.json');
-  writeFileSync(join(cwd, 'deploy.production.env'), `DEPLOY_SSH=your-ssh-alias
+  const relayUrl = environment => environment === 'staging' ? 'wss://air-relay-stg.example.com' : env.MOCK_META;
+  function writeConfig(environment, dir = remote) {
+    const host = environment === 'staging' ? 'air-stg.example.com' : 'air.example.com';
+    writeFileSync(join(cwd, `deploy.air.${environment}.env`), `DEPLOY_SSH=your-ssh-alias
 DEPLOY_USER=deploy-example
-REMOTE_DIR=${remote}
-IMAGE_NAMESPACE=pi-deck-local
+REMOTE_DIR=${dir}
+IMAGE_NAMESPACE=pi-air-local
 RELAY_VERSION=unchanged
 PWA_VERSION=old
-PI_DECK_DEFAULT_RELAY_URL=${env.MOCK_META}
-PWA_URL=https://deck.example.com/app
-RELAY_URL=https://deck-relay.example.com
+PI_AIR_DEFAULT_RELAY_URL=${relayUrl(environment)}
+PWA_URL=https://${host}/app
+RELAY_URL=${relayUrl(environment).replace('wss:', 'https:')}
 `, { mode: 0o600 });
-  return { root, remote, git, env, cwd, release: (extra = {}) => spawnSync(process.execPath,
+  }
+  function install(environment, dir = remote) {
+    mkdirSync(dir, { recursive: true });
+    const compose = environment === 'staging' ? 'docker/staging/compose.yml' : 'docker-compose.yml';
+    const project = environment === 'staging' ? 'pi-air-staging' : 'pi-air';
+    cpSync(join(cwd, compose), join(dir, 'docker-compose.yml'));
+    const state = `DEPLOY_ENVIRONMENT=${environment}\nIMAGE_NAMESPACE=pi-air-local\nRELAY_VERSION=unchanged\nPWA_VERSION=old\nPI_AIR_DEFAULT_RELAY_URL=${relayUrl(environment)}\n`;
+    writeFileSync(join(dir, '.env'), state, { mode: 0o600 });
+    const dbFile = join(root, 'remote.json');
+    const db = JSON.parse(readFileSync(dbFile, 'utf8'));
+    for (const [service, version, digit] of [['relay', 'unchanged', 'a'], ['pwa', 'old', 'b']]) {
+      const id = `sha256:${digit.repeat(64)}`;
+      db.images[`pi-air-local/pi-air-${service}-${environment}:${version}`] = { id, platform: 'linux/amd64' };
+      db.containers[`${project}-${service}`] = { project, image: id };
+    }
+    writeFileSync(dbFile, JSON.stringify(db));
+    return { state, db };
+  }
+  writeConfig('production');
+  return { root, remote, git, env, cwd, install, writeConfig, release: (extra = {}) => spawnSync(process.execPath,
     [join(repo, 'scripts/release.mjs'), 'fast', '--pwa', '-m', 'change'],
     { cwd, encoding: 'utf8', env: { ...env, ...extra }, timeout: 30000 }) };
 }
 
 test('pnpm merge 只提交合并，跨组件也无需部署配置，不执行发布或本机验收', t => {
   const { root, cwd, env, git, remote } = fixture(t);
-  rmSync(join(cwd, 'deploy.production.env'));
+  rmSync(join(cwd, 'deploy.air.production.env'));
   mkdirSync(join(cwd, 'host/src'));
   writeFileSync(join(cwd, 'host/src/test.ts'), 'export {};\n');
   git('add', 'host/src/test.ts');
@@ -153,6 +175,7 @@ test('pnpm merge 只提交合并，跨组件也无需部署配置，不执行发
 
 test('快速发布贯穿提交、PR、合并、一次构建、预装载、切换与健康检查，无预发配置也能完成', t => {
   const f = fixture(t);
+  const before = f.install('production');
   const result = f.release();
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const head = f.git('rev-parse', 'HEAD');
@@ -165,32 +188,38 @@ test('快速发布贯穿提交、PR、合并、一次构建、预装载、切换
   assert.equal(calls.filter(c => c.args[0] === 'load').length, 1);
   assert.equal(calls.filter(c => c.args.includes('up')).length, 1);
   assert.equal(calls.find(c => c.args.includes('up')).args.at(-1), 'pwa');
+  const after = JSON.parse(readFileSync(join(f.root, 'remote.json'), 'utf8'));
+  assert.deepEqual(after.containers['pi-air-relay'], before.db.containers['pi-air-relay']);
   assert.ok(!JSON.stringify(calls).includes('staging'));
   assert.equal(existsSync(join(f.remote, '.deploy-lock')), false);
 });
 
 test('Standard 隔离检出验证 PR head，再从 main 拉取实际合入 SHA，用同一产物预装载预发和生产', t => {
-  const { root, env, cwd, git } = fixture(t);
+  const { root, env, cwd, git, remote, install, writeConfig } = fixture(t);
   const checkout = join(root, 'standard');
+  for (const environment of ['staging', 'production']) {
+    const dir = join(remote, environment);
+    writeConfig(environment, dir);
+    install(environment, dir);
+  }
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import { mergeRelease } from '${new URL('../lib/release-pr.mjs', import.meta.url).href}';
     import { buildRelease, withPreparedServer } from '${new URL('../lib/release-deploy.mjs', import.meta.url).href}';
     import { readConfig } from '${new URL('../lib/deploy-self-hosted-config.mjs', import.meta.url).href}';
     const cwd = process.env.CHECKOUT, scratch = process.env.MOCK_ROOT;
     const sha = await mergeRelease({mode:'standard', pwa:true, message:'test'}, cwd);
-    const production = readConfig('deploy.production.env');
-    const staging = {...production, REMOTE_DIR:production.REMOTE_DIR+'/stage'};
-    production.REMOTE_DIR += '/prod';
+    const production = readConfig('deploy.air.production.env', 'production');
+    const staging = readConfig('deploy.air.staging.env', 'staging');
     const context = await buildRelease({sha, cwd, scratch, mode:'standard', pwa:true, targets:{staging, production}});
     for (const env of ['staging', 'production']) await withPreparedServer(context, env, activate => activate());
-  `], { cwd, env: { ...env, CHECKOUT: checkout }, encoding: 'utf8', timeout: 30000 });
+  `], { cwd, env: { ...env, CHECKOUT: checkout, MOCK_USE_STAGING_META: '1' }, encoding: 'utf8', timeout: 30000 });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const head = git('rev-parse', 'HEAD'), merged = git('-C', checkout, 'rev-parse', 'HEAD');
   assert.equal(readFileSync(join(root, 'macos-head'), 'utf8').trim(), head);
   assert.notEqual(merged, head);
   assert.equal(merged, git('--git-dir', env.BARE, 'rev-parse', 'main'));
   const db = JSON.parse(readFileSync(join(root, 'remote.json'), 'utf8'));
-  assert.equal(db.containers['pi-deck-staging-pwa'].image, db.containers['pi-deck-pwa'].image);
+  assert.equal(db.containers['pi-air-staging-pwa'].image, db.containers['pi-air-pwa'].image);
 });
 
 test('合入树不同时不构建、不触碰部署目标', t => {
@@ -203,12 +232,13 @@ test('合入树不同时不构建、不触碰部署目标', t => {
 
 test('预装载后 main 推进：取消激活，释放锁，不改远端配置与容器', t => {
   const f = fixture(t);
+  const before = f.install('production');
   const result = f.release({ MAIN_CHANGED: '1' });
   assert.equal(result.status, 1, result.stdout);
   assert.match(result.stderr, /远端 main 已变化/);
   assert.equal(existsSync(join(f.remote, '.deploy-lock')), false);
-  assert.equal(existsSync(join(f.remote, '.env')), false);
+  assert.equal(readFileSync(join(f.remote, '.env'), 'utf8'), before.state);
   const db = JSON.parse(readFileSync(join(f.root, 'remote.json'), 'utf8'));
-  assert.equal(Object.keys(db.images).length, 1);
-  assert.deepEqual(db.containers, {});
+  assert.equal(Object.keys(db.images).length, Object.keys(before.db.images).length + 1);
+  assert.deepEqual(db.containers, before.db.containers);
 });

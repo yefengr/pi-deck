@@ -21,13 +21,13 @@ export const pwaModalTransition = {
  * Mantine 负责基础组件行为；颜色、字号、间距、圆角与阴影取自 pwa-theme.css 的设计 token，
  * 不另外维护与 token 平行的视觉取值。断点是媒体查询阈值，不能引用 CSS 变量，仍以 em 字面量与 768px 对应。
  */
-export function createPiDeckTheme(modalInDuration: number, modalOutDuration: number) {
+export function createPiAirTheme(modalInDuration: number, modalOutDuration: number) {
   return createTheme({
-  primaryColor: "piDeck",
+  primaryColor: "piAir",
   // 0–9 为雾蓝色阶；浅色主题主色 6 = accent #446396，深色主题主色 3 = accent #98B8E6。
   primaryShade: { light: 6, dark: 3 },
   colors: {
-    piDeck: [
+    piAir: [
       "#EFF4FC",
       "#DDE7F7",
       "#BED2F3",
@@ -98,7 +98,7 @@ export function createPiDeckTheme(modalInDuration: number, modalOutDuration: num
 }
 
 // 保留已有主题入口供非浏览器消费者使用；运行时 Provider 按 CSS token 注入时长。
-export const piDeckTheme = createPiDeckTheme(PWA_MOTION_FALLBACK_MS["--pwa-duration-modal-in"], PWA_MOTION_FALLBACK_MS["--pwa-duration-modal-out"]);
+export const piAirTheme = createPiAirTheme(PWA_MOTION_FALLBACK_MS["--pwa-duration-modal-in"], PWA_MOTION_FALLBACK_MS["--pwa-duration-modal-out"]);
 
 const sharedVariables = {
   "--mantine-color-body": "var(--pwa-bg)",
@@ -118,12 +118,12 @@ const sharedVariables = {
   "--mantine-color-primary-light": "var(--pwa-selected)",
   "--mantine-color-primary-light-hover": "var(--pwa-hover)",
   "--mantine-color-primary-light-color": "var(--pwa-ink)",
-  "--mantine-color-piDeck-filled": "var(--pwa-accent)",
-  "--mantine-color-piDeck-filled-hover": "var(--pwa-accent-hover)",
-  "--mantine-color-piDeck-light": "var(--pwa-selected)",
-  "--mantine-color-piDeck-light-hover": "var(--pwa-hover)",
-  "--mantine-color-piDeck-light-color": "var(--pwa-ink)",
-  "--mantine-color-piDeck-text": "var(--pwa-accent)",
+  "--mantine-color-piAir-filled": "var(--pwa-accent)",
+  "--mantine-color-piAir-filled-hover": "var(--pwa-accent-hover)",
+  "--mantine-color-piAir-light": "var(--pwa-selected)",
+  "--mantine-color-piAir-light-hover": "var(--pwa-hover)",
+  "--mantine-color-piAir-light-color": "var(--pwa-ink)",
+  "--mantine-color-piAir-text": "var(--pwa-accent)",
   "--mantine-color-disabled": "var(--pwa-disabled-bg)",
   "--mantine-color-disabled-color": "var(--pwa-secondary)",
   "--mantine-color-disabled-border": "var(--pwa-line)",
@@ -131,7 +131,7 @@ const sharedVariables = {
 };
 
 /** 明暗两套 Mantine 语义变量都指向同一组 token，token 自身按主题切换。 */
-export const piDeckCssVariablesResolver: CSSVariablesResolver = () => ({
+export const piAirCssVariablesResolver: CSSVariablesResolver = () => ({
   variables: {},
   light: sharedVariables,
   dark: sharedVariables,

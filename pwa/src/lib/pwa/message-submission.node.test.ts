@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
-import { PeerChannel } from "../pi-deck/peer-channel";
-import type { RelayClient } from "../pi-deck/relay-client";
-import type { AttachmentDescriptor } from "../pi-deck/protocol-v2/schema";
+import { PeerChannel } from "../pi-air/peer-channel";
+import type { RelayClient } from "../pi-air/relay-client";
+import type { AttachmentDescriptor } from "../pi-air/protocol-v2/schema";
 import { AttachmentComposer } from "./attachment-composer";
 import { TimelineRuntime, type TimelineScope } from "./timeline-runtime";
 import { attachmentRetryDecision, submitMessage, type AttachmentLease } from "./message-submission";

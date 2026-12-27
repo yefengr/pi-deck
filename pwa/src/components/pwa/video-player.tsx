@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { AttachmentPreview } from "@pi-deck/protocol/session";
+import type { AttachmentPreview } from "@pi-air/protocol/session";
 import { useI18n } from "@/lib/i18n";
 import { fileSaveName } from "@/lib/pwa/file-preview";
 import { captureVideoPoster } from "@/lib/pwa/video-preview";

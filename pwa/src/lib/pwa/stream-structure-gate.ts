@@ -1,4 +1,4 @@
-import type { TimelineEvent, TimelinePartial } from "../pi-deck/protocol-v2/schema";
+import type { TimelineEvent, TimelinePartial } from "../pi-air/protocol-v2/schema";
 import { itemId } from "./stream-display-items";
 import type { TimelineViewItem } from "./timeline-runtime";
 import { matchesToolFormalMessage } from "./tool-details-inline";

@@ -80,8 +80,8 @@ test("worktree labels yield device space first, keep both ends and never take ov
     workspace: { kind: "worktree" as const, name, available: true } });
   props.devices = [{ ...device, nickname: "MacBookPro-Studio" }];
   props.chat!.sessions = [
-    { ...online, projectName: "pi-deck", slot: tree("login-fix") },
-    { ...online, key: "long", title: "Long names", projectName: "pi-deck-workspace", working: true, slot: tree(name) },
+    { ...online, projectName: "pi-air", slot: tree("login-fix") },
+    { ...online, key: "long", title: "Long names", projectName: "pi-air-workspace", working: true, slot: tree(name) },
     { ...online, key: "same", title: "Same names", projectName: "项目名", slot: tree("项目名") },
   ];
   const screen = await renderPwa(<div data-stage style={{ width: "280px" }}><DesktopSidebar {...props} /></div>);
@@ -91,7 +91,7 @@ test("worktree labels yield device space first, keep both ends and never take ov
     const computer = location.querySelector<HTMLElement>(".pwa-worktree-device .pwa-worktree-cut")!;
     const treeHead = location.querySelector<HTMLElement>(".pwa-worktree-name .pwa-worktree-cut")!;
     const deviceInRow = () => computer.getBoundingClientRect().top < location.getBoundingClientRect().bottom - 1;
-    expect(button.element().getAttribute("aria-description")).toBe("MacBookPro-Studio · pi-deck · Worktree login-fix");
+    expect(button.element().getAttribute("aria-description")).toBe("MacBookPro-Studio · pi-air · Worktree login-fix");
     expect(deviceInRow()).toBe(true);
     expect(computer.scrollWidth).toBeGreaterThan(computer.clientWidth);
     expect(treeHead.clientWidth).toBe(treeHead.scrollWidth);
@@ -1013,7 +1013,7 @@ test.each([1440, 390])("%ipx chat navigation keeps full focus rings, row spacing
   props.chat!.sessions = rows.map(({ row }) => row);
   const screen = await render(<PwaUiProvider><StatusHarness navigationProps={props} /></PwaUiProvider>);
   try {
-    const panel = mobile ? screen.getByRole("dialog", { name: /Pi Deck.*Workspace/ }) : screen.getByRole("complementary", { name: "Workspace navigation" });
+    const panel = mobile ? screen.getByRole("dialog", { name: /Pi Air.*Workspace/ }) : screen.getByRole("complementary", { name: "Workspace navigation" });
     if (mobile) {
       expect(window.matchMedia("(pointer: coarse)").matches).toBe(true);
       await touchTap(touchOrigin(screen.getByRole("button", { name: "Open navigation" }).element()));
@@ -1089,7 +1089,7 @@ function UnpairedChatHarness({ onEvent }: { onEvent: (name: string) => void }) {
   const { route, openSettings, closeSettings } = useSettingsRoute();
   const base = navigation(onEvent);
   const unpaired: WorkspaceNavigationProps = { ...base, devices: [], pairingPresence: {}, chat: { ...base.chat!, sessions: [], selectedKey: null } };
-  return <PwaWorkspaceLayout navigation={unpaired} titleBar={{ title: "Pi Deck", showTitle: false }} toast={null} settingsRoute={route} onOpenSettings={openSettings} onSettingsBack={closeSettings} renderSettings={() => null} overlays={null} closeBackgroundOverlay={(close) => close()}>{null}</PwaWorkspaceLayout>;
+  return <PwaWorkspaceLayout navigation={unpaired} titleBar={{ title: "Pi Air", showTitle: false }} toast={null} settingsRoute={route} onOpenSettings={openSettings} onSettingsBack={closeSettings} renderSettings={() => null} overlays={null} closeBackgroundOverlay={(close) => close()}>{null}</PwaWorkspaceLayout>;
 }
 
 test("unpaired chat navigation hides empty session groups, keeps direct pairing in desktop and mobile footers, and omits collapsed new-session", async () => {

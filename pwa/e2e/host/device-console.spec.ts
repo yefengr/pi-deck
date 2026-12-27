@@ -201,7 +201,7 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包重连只查询、�
       await expect(tab.getByTestId("chat-first-input")).not.toBeEditable();
     }
     const counts = await page.evaluate(async () => {
-      const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("pi-deck"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("pi-air"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
       const count = (store: string) => new Promise<number>((resolve) => { const request = db.transaction(store).objectStore(store).count(); request.onsuccess = () => resolve(request.result); });
       const result = { devices: await count("devices"), sessions: await count("sessions"), events: await count("events") }; db.close(); return result;
     });
@@ -513,11 +513,11 @@ function recordRouteOrder(wire: { sent: Wire[]; received: Wire[] }) {
   return routes;
 }
 
-test("同一 Relay 双 Host：第二台读取冷目录，确认模型与思考后投递含附件的首条消息", async ({ browser }) => {
+for (const firstDelivery of ["模板", "附件"]) test(`同一 Relay 双 Host：第二台读取冷目录，确认模型与思考后投递${firstDelivery}首条消息`, async ({ browser }) => {
   const world = await startWorld();
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block" });
   try {
-    const peerHostname = "deck-browser-peer";
+    const peerHostname = "air-browser-peer";
     const peer = await world.createPeer(peerHostname);
     const peerDirectory = join(peer.scratch, "second-project");
     const templateName = "second-host-prompt";
@@ -540,7 +540,7 @@ test("同一 Relay 双 Host：第二台读取冷目录，确认模型与思考�
     const online = sessionRows(nav, "online");
     const firstPrompt = "第一台电脑上的独立消息";
     const secondText = "第二台电脑上的独立消息";
-    const secondPrompt = `/${templateName} ${secondText}`;
+    const templatePrompt = `/${templateName} ${secondText}`;
     await startLiveSession(page, wire, firstPrompt);
     const routes = recordRouteOrder(wire);
 
@@ -585,12 +585,9 @@ test("同一 Relay 双 Host：第二台读取冷目录，确认模型与思考�
     await expect(input).toHaveValue(`/${templateName} `);
     await input.press("End");
     await page.keyboard.insertText(secondText);
-    await expect(input).toHaveValue(secondPrompt);
-
-    const fileName = "second-host-attachment.txt";
-    const content = Buffer.from("第二台电脑的附件原件\n");
-    await page.locator("input[type=file][multiple]").setInputFiles({ name: fileName, mimeType: "text/plain", buffer: content });
-    await expect(page.getByRole("group", { name: fileName, exact: true })).toBeVisible();
+    await expect(input).toHaveValue(templatePrompt);
+    const addFile = page.getByRole("button", { name: "添加附件", exact: true });
+    await expect(addFile).toBeDisabled();
 
     for (const type of ["inspect_project_launch", "list_project_models", "list_project_commands"]) {
       const request = routes.find(({ direction, route, payload }) => direction === "sent" && route.device_id === peer.device &&
@@ -607,6 +604,35 @@ test("同一 Relay 双 Host：第二台读取冷目录，确认模型与思考�
     expect(peer.inputs).toHaveLength(0);
     expect(routes.filter(({ route, payload }) => route.device_id === peer.device &&
       (route.purpose === "session" || payload.type === "start_slot"))).toEqual([]);
+
+    // 模板和附件互斥，两条路径都从第二台的零 Worker 状态首发。
+    if (firstDelivery === "模板") {
+      await firstMessageSend(page).click();
+      await expect(reply(page)).toBeVisible();
+      // 线路上传原始调用，正式时间线展示 Pi 展开后的原生消息。
+      await expect(page.locator(".pwa-message-list").getByText(`${templateBody} ${secondText}`, { exact: true })).toBeVisible();
+      await expect(online.getByRole("button", { name: secondText, exact: true })).toHaveAttribute("aria-current", "true");
+      await expect(page.getByRole("heading", { level: 1, name: secondText, exact: true })).toBeVisible();
+      expect(peer.inputs).toHaveLength(1);
+      expect(peer.inputs[0].text).toContain(templateBody);
+      expect(peer.inputs[0].text).toContain(secondText);
+      expect(peer.inputs[0].text).not.toContain(firstPrompt);
+      expect(world.inputs).toHaveLength(1);
+      expect(routes.filter(({ direction, payload }) => direction === "sent" && payload.type === "user_message"))
+        .toMatchObject([{ route: { device_id: peer.device }, payload: { text: templatePrompt } }]);
+      return;
+    }
+    await page.getByRole("button", { name: `模板 · ${templateName}`, exact: true }).click();
+    await page.getByRole("button", { name: "移除引用", exact: true }).click();
+    await expect(input).toHaveValue(secondText);
+    await expect(addFile).toBeEnabled();
+    const fileName = "second-host-attachment.txt";
+    const content = Buffer.from("第二台电脑的附件原件\n");
+    await page.locator("input[type=file][multiple]").setInputFiles({ name: fileName, mimeType: "text/plain", buffer: content });
+    await expect(page.getByRole("group", { name: fileName, exact: true })).toBeVisible();
+    expect(await peer.cli("ps")).toHaveLength(0);
+    expect(routes.some(({ route, payload }) => route.device_id === peer.device &&
+      (route.purpose === "session" || payload.type === "start_slot"))).toBe(false);
 
     await page.emulateMedia({ reducedMotion: "no-preference" });
     const sample = await page.evaluateHandle(() => {
@@ -626,7 +652,7 @@ test("同一 Relay 双 Host：第二台读取冷目录，确认模型与思考�
       return () => { running = false; return frames; };
     });
     await firstMessageSend(page).click();
-    await expect(page.locator(".pwa-message-list").getByText(secondPrompt, { exact: true })).toBeVisible();
+    await expect(page.locator(".pwa-message-list").getByText(secondText, { exact: true })).toBeVisible();
     await expect(page.locator(".pwa-message-list button.pwa-attachment-card").filter({ hasText: fileName })).toBeVisible();
     await expect(page.getByTestId("chat-target-project")).toHaveCount(0);
     await expect(composer(page)).toHaveValue("");
@@ -641,12 +667,12 @@ test("同一 Relay 双 Host：第二台读取冷目录，确认模型与思考�
     const peerSlots = await peer.cli("ps");
     expect(peerSlots).toHaveLength(1);
     expect(peerSlots[0]).toMatchObject({ project_id: secondProject.project_id });
-    assertPeerLaunchHandoff(routes, peer.device, peerSlots[0], secondPrompt, fileName, content);
+    assertPeerLaunchHandoff(routes, peer.device, peerSlots[0], secondText, fileName, content);
 
     await expect(online).toHaveCount(2);
-    const firstRow = online.filter({ hasText: `deck-browser-host · ${firstProject.name}` });
+    const firstRow = online.filter({ hasText: `air-browser-host · ${firstProject.name}` });
     const secondRow = online.filter({ hasText: `${peerHostname} · ${secondProject.name}` });
-    // 原消息保留模板调用，侧栏与顶栏使用不含命令前缀、附件名和模板正文的原生名称。
+    // 移除引用后侧栏与顶栏只取原文，不带附件名或模板正文。
     const secondPreview = secondRow.getByRole("button", { name: secondText, exact: true });
     const heading = page.getByRole("heading", { level: 1, name: secondText, exact: true });
     expect(routes.some(({ direction, route, payload }) => direction === "received" && route.device_id === peer.device &&
@@ -655,24 +681,24 @@ test("同一 Relay 双 Host：第二台读取冷目录，确认模型与思考�
     await expect(heading).toBeVisible();
     const timeline = page.locator(".pwa-message-list");
     const attachment = timeline.locator("button.pwa-attachment-card").filter({ hasText: fileName });
-    const firstComputer = page.getByRole("dialog").getByRole("button", { name: "deck-browser-host 在线", exact: true });
+    const firstComputer = page.getByRole("dialog").getByRole("button", { name: "air-browser-host 在线", exact: true });
     await computers.click();
     await firstComputer.click();
     await expect(online).toHaveCount(1);
     await expect(firstRow).toBeVisible();
     await expect(heading).toBeVisible();
     await expect(attachment).toBeVisible();
-    await nav.getByRole("button", { name: /^deck-browser-host/ }).click();
+    await nav.getByRole("button", { name: /^air-browser-host/ }).click();
     await page.getByRole("dialog").getByRole("button", { name: "全部电脑", exact: true }).click();
     await expect(secondPreview).toHaveAttribute("aria-current", "true");
     await selectSession(firstRow);
     await expect(timeline.getByText(firstPrompt, { exact: true })).toBeVisible();
     await expect(secondPreview).toBeVisible();
     await expect(secondPreview).not.toHaveAttribute("aria-current", "true");
-    await expect(timeline.getByText(secondPrompt, { exact: true })).toHaveCount(0);
+    await expect(timeline.getByText(secondText, { exact: true })).toHaveCount(0);
     await expect(attachment).toHaveCount(0);
     await selectSession(secondRow);
-    await expect(timeline.getByText(secondPrompt, { exact: true })).toBeVisible();
+    await expect(timeline.getByText(secondText, { exact: true })).toBeVisible();
     await expect(attachment).toBeVisible();
     await expect(timeline.getByText(firstPrompt, { exact: true })).toHaveCount(0);
     expect(wire.sent.filter(frame => inner(frame)?.type === "session_hello").map(frame => frame.device_id)).toEqual([world.device, peer.device]);
@@ -680,7 +706,7 @@ test("同一 Relay 双 Host：第二台读取冷目录，确认模型与思考�
     await firstComputer.click();
     await expect(online).toHaveCount(1);
     await nav.getByTestId("chat-new").click();
-    await expect(computerTarget).toContainText("deck-browser-host");
+    await expect(computerTarget).toContainText("air-browser-host");
     await expect(projectTarget).toContainText(firstProject.name);
     expect(wire.sent.filter((frame) => inner(frame)?.type === "start_slot").map((frame) => frame.device_id)).toEqual([world.device, peer.device]);
     expect(wire.sent.filter((frame) => inner(frame)?.type === "user_message").map((frame) => frame.device_id)).toEqual([world.device, peer.device]);
@@ -688,7 +714,7 @@ test("同一 Relay 双 Host：第二台读取冷目录，确认模型与思考�
     expect(peer.inputs).toHaveLength(1);
     expect(world.inputs[0].text).toContain(firstPrompt);
     expect(world.inputs[0].text).not.toContain(secondText);
-    expect(peer.inputs[0].text).toContain(templateBody);
+    expect(peer.inputs[0].text).not.toContain(templateBody);
     expect(peer.inputs[0].text).toContain(secondText);
     expect(peer.inputs[0].text).toContain(fileName);
     expect(peer.inputs[0].text).not.toContain(firstPrompt);

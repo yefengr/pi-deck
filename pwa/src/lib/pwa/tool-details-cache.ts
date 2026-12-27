@@ -1,4 +1,4 @@
-import { MAX_TOOL_DETAILS_BYTES, MAX_TOOL_DETAILS_CACHE_BYTES, MAX_TOOL_DETAILS_CACHE_ENTRIES, toolDetailsContentSchema, type ToolDetailsContent, type ToolRef } from "@pi-deck/protocol/session";
+import { MAX_TOOL_DETAILS_BYTES, MAX_TOOL_DETAILS_CACHE_BYTES, MAX_TOOL_DETAILS_CACHE_ENTRIES, toolDetailsContentSchema, type ToolDetailsContent, type ToolRef } from "@pi-air/protocol/session";
 import { getPwaDatabase } from "./db";
 import { makeTimelineScopeId } from "./timeline-store";
 

@@ -1,4 +1,4 @@
-import type { TimelineEvent } from "@pi-deck/protocol/session";
+import type { TimelineEvent } from "@pi-air/protocol/session";
 import type { Correlation } from "./runtime.js";
 
 type PendingPublication = {

@@ -233,7 +233,7 @@ test("真实 Host：另一端改选后拒绝仍指向原模型的调档", async 
   }
 });
 
-test('触控调档：三档字号的滑杆命中区一致，横滑不打开两侧抽屉', async ({ browser }) => {
+test('触控调档：三档字号的滑杆命中区均分并适应字宽，横滑不打开两侧抽屉', async ({ browser }) => {
   const world = await startWorld();
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, serviceWorkers: 'block' });
   try {
@@ -259,7 +259,19 @@ test('触控调档：三档字号的滑杆命中区一致，横滑不打开两�
       await expect(page.locator('.pwa-composer-level-title')).toHaveCount(0);
       await expect(page.locator('.pwa-composer-dial-model-name')).toHaveCSS('font-size', `${name}px`);
       await expect(page.locator('.pwa-composer-effort-ticks span').first()).toHaveCSS('font-size', `${tick}px`);
-      await expect(slider).toHaveCSS('width', '250px');
+      // 平台字体不同，五个等宽触控格会为相邻标签间的 2px 留白适度加宽。
+      const ticks = page.locator('.pwa-composer-effort-ticks > span');
+      await expect(ticks).toHaveCount(5);
+      await expect.poll(() => ticks.evaluateAll(items => {
+        const labels = items.map(item => item.querySelector('b')!.getBoundingClientRect().width);
+        const minCell = Math.ceil(Math.max(...labels.slice(1).map((w, i) => (w + labels[i]) / 2 + 2)));
+        const cell = minCell <= 54 ? Math.max(50, minCell) : 50;
+        const rail = items[0].parentElement!.parentElement!.querySelector('input')!.getBoundingClientRect();
+        return items.every((item, i) => {
+          const rect = item.getBoundingClientRect();
+          return rect.width === cell && rect.left === rail.left + i * cell && rail.width === items.length * cell;
+        });
+      })).toBe(true);
       const box = (await slider.boundingBox())!;
       expect(box.height).toBeGreaterThanOrEqual(44);
       const point = (step: number) => ({ x: box.x + (step + 0.5) * box.width / 5, y: box.y + 36 });

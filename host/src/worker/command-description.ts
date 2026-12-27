@@ -1,4 +1,4 @@
-import { commandDescriptionSchema } from '@pi-deck/protocol/session';
+import { commandDescriptionSchema } from '@pi-air/protocol/session';
 
 // 命令说明可能是技术文档。只拦截有凭据特征的值和赋值，不禁止讨论 UI token 或长技能名。
 const keyValue = /(?:\bsk-[a-z0-9_-]{8,}|gh[pousr]_|github_pat_|AKIA[A-Z0-9]{16}|AIza[\w-]{30,}|eyJ[\w-]+\.[\w-]+\.[\w-]+|-----BEGIN [A-Z ]*PRIVATE KEY-----)/iu;

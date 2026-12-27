@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { getMessages } from "@/lib/i18n";
-import type { PeerChannel } from "@/lib/pi-deck/peer-channel";
+import type { PeerChannel } from "@/lib/pi-air/peer-channel";
 import { attachmentTargetKey, type AttachmentComposer } from "@/lib/pwa/attachment-composer";
 import type { QueuedCancellation, TimelinePending, TimelineScope } from "@/lib/pwa/timeline-runtime";
 

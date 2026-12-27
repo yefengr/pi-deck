@@ -26,8 +26,8 @@ function inspect(container) {
 
 async function startContainer(id, cleanup, configuration = []) {
   const runId = randomUUID();
-  const container = `pi-deck-smoke-${runId}`;
-  const ownership = `io.pi-deck.smoke=${runId}`;
+  const container = `pi-air-smoke-${runId}`;
+  const ownership = `io.pi-air.smoke=${runId}`;
   // 使用固定 token 过滤，只清理当前脚本创建的容器；即使命令未返回 ID 也能回收。
   cleanup.push(() => {
     const current = docker(["ps", "-aq", "--filter", `label=${ownership}`]);
@@ -65,7 +65,7 @@ async function browserRoundTrip(f, base, relayUrl, project) {
       await socket.close();
     });
     await context.grantPermissions(["local-network-access"], { origin: base });
-    await context.addInitScript(() => window.localStorage.setItem("pi-deck-language", "zh"));
+    await context.addInitScript(() => window.localStorage.setItem("pi-air-language", "zh"));
     const page = await context.newPage();
     page.setDefaultTimeout(15_000);
     let sessionReady = false;
@@ -84,7 +84,7 @@ async function browserRoundTrip(f, base, relayUrl, project) {
     const socket = page.waitForEvent("websocket", { predicate: (ws) => ws.url() === `${relayUrl}/` || ws.url() === relayUrl });
     await Promise.all([page.goto(`${base}/app`), socket]);
     const check = expect.configure({ timeout: 15_000 });
-    await check(page.locator('meta[name="pi-deck-default-relay-url"]')).toHaveAttribute("content", relayUrl);
+    await check(page.locator('meta[name="pi-air-default-relay-url"]')).toHaveAttribute("content", relayUrl);
     await page.getByRole("button", { name: "开始配对", exact: true }).click();
     const { code } = await f.cli("pair");
     await page.getByRole("dialog").getByPlaceholder("K7MP4Q2D").fill(code);
@@ -113,9 +113,9 @@ try {
   assert.equal(relayHealth.status, 200);
   await relayHealth.arrayBuffer();
   const relayUrl = `ws://127.0.0.1:${relay.port}`;
-  const pwa = await startContainer(ids.pwa, cleanup, ["--env", `PI_DECK_DEFAULT_RELAY_URL=${relayUrl}`]);
+  const pwa = await startContainer(ids.pwa, cleanup, ["--env", `PI_AIR_DEFAULT_RELAY_URL=${relayUrl}`]);
   const base = `http://127.0.0.1:${pwa.port}`;
-  const f = await fixture({ after: (close) => cleanup.push(close) }, { relay: false, hostname: "deck-container-host" });
+  const f = await fixture({ after: (close) => cleanup.push(close) }, { relay: false, hostname: "air-container-host" });
   const project = await f.cli("project", "add", f.project);
   await f.host(relay.port);
   await eventually(async () => (await f.cli("status")).relay_online);

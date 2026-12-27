@@ -72,7 +72,7 @@ test("renders each confirmation action as an accessible Mantine modal", () => {
     { action: { kind: "leave-attachments" }, title: "Stop sending attachments?", description: "draft stays with the original Pi", confirmLabel: "Stop and switch" },
     { action: { kind: "remove-pairing", label: "office" }, title: "Delete pairing for office?", description: "This removes this computer pairing, saved Pi details, and local history from this browser.", confirmLabel: "Delete pairing" },
     { action: { kind: "reset-settings" }, title: "Reset settings?", description: "Appearance, text size, language, workspace, and keyboard settings will return to their defaults. Pairings, history, and the Relay URL are not affected.", confirmLabel: "Reset settings" },
-    { action: { kind: "clear-local-data" }, title: "Clear this browser&#x27;s Pi Deck identity, pairings, and history?", description: "This cannot be undone. It removes this browser&#x27;s Pi Deck identity, pairings, and history.", confirmLabel: "Clear local data" },
+    { action: { kind: "clear-local-data" }, title: "Clear this browser&#x27;s Pi Air identity, pairings, and history?", description: "This cannot be undone. It removes this browser&#x27;s Pi Air identity, pairings, and history.", confirmLabel: "Clear local data" },
   ];
 
   for (const scenario of cases) {

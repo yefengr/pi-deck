@@ -1,7 +1,7 @@
 {
-  "name": "@yefengr/pi-deck",
-  "version": "0.22.0",
-  "description": "Pi Deck 本机 Host：pi-deck CLI、macOS 常驻服务与受管会话的 Pi SDK Worker 监督",
+  "name": "@yefengr/pi-air",
+  "version": "1.0.0-rc.1",
+  "description": "Pi Air 本机 Host：pi-air CLI、macOS 常驻服务与受管会话的 Pi SDK Worker 监督",
   "license": "MIT",
   "keywords": [
     "pi",
@@ -14,19 +14,19 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/yefengr/pi-deck",
+    "url": "https://github.com/yefengr/pi-air",
     "directory": "host"
   },
-  "homepage": "https://github.com/yefengr/pi-deck#readme",
+  "homepage": "https://github.com/yefengr/pi-air#readme",
   "bugs": {
-    "url": "https://github.com/yefengr/pi-deck/issues"
+    "url": "https://github.com/yefengr/pi-air/issues"
   },
   "type": "module",
   "engines": {
     "node": ">=24.20.0 <25"
   },
   "bin": {
-    "pi-deck": "./dist/packed/cli/main.js"
+    "pi-air": "./dist/packed/cli/main.js"
   },
   "files": [
     "dist/packed/cli/main.js",
@@ -34,7 +34,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "prepack": "pnpm --filter @pi-deck/protocol build && pnpm build && node scripts/build-package.mjs",
+    "prepack": "pnpm --filter @pi-air/protocol build && pnpm build && node scripts/build-package.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.mjs"
   },
@@ -51,8 +51,8 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@pi-deck/protocol": "workspace:*",
-    "@pi-deck/relay": "workspace:*",
+    "@pi-air/protocol": "workspace:*",
+    "@pi-air/relay": "workspace:*",
     "@types/node": "catalog:",
     "@types/ws": "catalog:",
     "rolldown": "1.2.19",

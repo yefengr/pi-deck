@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { afterEach, beforeEach, expect, test, vi, type Mock } from "vitest";
 import { cdp, page } from "vitest/browser";
 import { Modal } from "@mantine/core";
-import type { PublishedFileDescriptor } from "@pi-deck/protocol/session";
+import type { PublishedFileDescriptor } from "@pi-air/protocol/session";
 import { renderPwa } from "@/test/browser/render";
 import { enableTouch, resetTouch, touch, touchReleaseAtRest, type TouchPoint } from "@/test/browser/swipe";
 import { PublishedFileReader } from "./published-file-reader";
@@ -19,7 +19,7 @@ const fileView: PublishedFilesView = { scopeToken: {}, canFetch: true, active: f
 
 type Kind = "tool" | "file";
 const SURFACE: Record<Kind, string> = { tool: ".pwa-tool-reader", file: ".pwa-file-reader" };
-const HISTORY_KEY: Record<Kind, string> = { tool: "piDeckToolReader", file: "piDeckFileReader" };
+const HISTORY_KEY: Record<Kind, string> = { tool: "piAirToolReader", file: "piAirFileReader" };
 const DOWN_X = 100;
 const LOCK_STEP = 12;
 
@@ -98,7 +98,7 @@ afterEach(async () => {
   await resetTouch();
   await mounted?.unmount();
   mounted = undefined;
-  await expect.poll(() => window.history.state?.piDeckToolReader ?? window.history.state?.piDeckFileReader).toBeUndefined();
+  await expect.poll(() => window.history.state?.piAirToolReader ?? window.history.state?.piAirFileReader).toBeUndefined();
   window.history.replaceState(null, "", "/app");
   await page.viewport(1280, 900);
 });

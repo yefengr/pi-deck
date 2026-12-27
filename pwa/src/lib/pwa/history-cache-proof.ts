@@ -1,7 +1,7 @@
 import {
   historyCheckpointSchema, MAX_CONTROL_PAGE_ITEMS, sessionHistoryVerificationSchema,
   type HistoryCheckpoint, type SlotSummary,
-} from "@pi-deck/protocol/control";
+} from "@pi-air/protocol/control";
 import type { ControlClient } from "../control/control-client";
 
 export type HistoryCacheClient = Pick<ControlClient, "listSlotsById" | "verifySessionHistory">;

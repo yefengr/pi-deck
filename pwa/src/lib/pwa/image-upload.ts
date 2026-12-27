@@ -1,7 +1,7 @@
-import { getUtf8ByteLengthV2 } from "../pi-deck/protocol-v2/codec";
-import { MAX_FRAME_BYTES } from "../pi-deck/protocol-v2/schema";
-import type { ClientFrame } from "../pi-deck/protocol-v2/frames";
-import type { WireImage } from "../pi-deck/types";
+import { getUtf8ByteLengthV2 } from "../pi-air/protocol-v2/codec";
+import { MAX_FRAME_BYTES } from "../pi-air/protocol-v2/schema";
+import type { ClientFrame } from "../pi-air/protocol-v2/frames";
+import type { WireImage } from "../pi-air/types";
 
 type UserMessageFrame = Extract<ClientFrame, { type: "user_message" }>;
 type UserMessageWithoutImages = Omit<UserMessageFrame, "images">;

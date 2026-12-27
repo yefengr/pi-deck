@@ -41,7 +41,7 @@ test.each([
   ["invalid_leaf", "This session is out of date. Reconnect and try again."],
   ["too_large", "This message is too large to send."],
   ["unsupported_type", "This operation is not supported. Update Pi and try again."],
-  ["protocol_upgrade_required", "Refresh Pi Deck to update this app and reconnect."],
+  ["protocol_upgrade_required", "Refresh Pi Air to update this app and reconnect."],
   ["invalid_message", "Pi rejected this message. Check it and try again."],
   ["internal_error", "Pi could not process this request. Try again."],
   ["unknown-code", "Pi could not process this request. Try again."],
@@ -54,14 +54,14 @@ test.each([
 
 test("upgrade feedback is localized and never forwards arbitrary server error text", () => {
   const message = safeProtocolFeedbackMessage("protocol_upgrade_required");
-  expect(localizeFeedback(message, "zh-CN")).toBe("请刷新 Pi Deck，更新页面后重新连接。");
+  expect(localizeFeedback(message, "zh-CN")).toBe("请刷新 Pi Air，更新页面后重新连接。");
   expect(localizeFeedback(message, "en")).toBe(message);
   expect(safeFeedbackMessage(`${message} SYNTHETIC_SERVER_DETAIL`, "protocol")).toBe("Pi could not process this request. Try again.");
 });
 
 test("explains safe dialog cancellation and journal recovery without displaying Worker details", () => {
   const cancelled = safeProtocolFeedbackMessage("unsupported_type", "extension_ui_unsupported");
-  expect(localizeFeedback(safeFeedbackMessage(cancelled)!, "zh-CN")).toBe("Pi Deck 暂不支持此扩展弹窗，已安全取消。");
+  expect(localizeFeedback(safeFeedbackMessage(cancelled)!, "zh-CN")).toBe("Pi Air 暂不支持此扩展弹窗，已安全取消。");
   const full = safeProtocolFeedbackMessage("internal_error", "delivery_journal_full");
   expect(localizeFeedback(full, "zh-CN")).toContain("新建会话");
   expect(safeProtocolFeedbackMessage("internal_error", "delivery_journal_full arbitrary host text")).toBe("Pi could not process this request. Try again.");

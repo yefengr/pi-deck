@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import type { JsonValue, TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import type { JsonValue, TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 import { diffLineKind, reliableToolDiff, safeJsonText, toolAction, toolCallCopy, toolContentBlocks, toolDiffStats, toolHeaderSummary, toolReaderCall } from "./tool-presentation";
 
 const base = { event_id: "e", session_id: "s", leaf_id: "g", group_id: "group", timestamp: 1, kind: "tool" as const, tool_call_id: "call", truncated: false, status: "complete" as const };

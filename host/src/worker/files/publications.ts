@@ -1,11 +1,11 @@
 import { readFileSync, statSync, type BigIntStats } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { parseSessionEntries, type FileEntry, type SessionEntry, type SessionManager } from "@earendil-works/pi-coding-agent";
+import type { FileEntry, SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import {
   idSchema, MAX_FRAGMENT_DECODE_BYTES, MAX_ID_CHARS, PUBLISHED_FILE_TYPE, publishedFileMetadataSchema,
   validateEncodedSizeV2, type PublishedFileMetadata,
-} from "@pi-deck/protocol/session";
+} from "@pi-air/protocol/session";
 import { z } from "zod";
 import { systemTimelineEvent } from "../timeline/system_event.js";
 
@@ -47,6 +47,7 @@ export function withPublicationPoster(base: PublicationData, poster: unknown, ma
 }
 
 const resultDetailsSchema = z.object({ publication_id: idSchema }).strict();
+export type SessionEntryParser = typeof import("@earendil-works/pi-coding-agent").parseSessionEntries;
 type DiskProof = { path: string; stat: BigIntStats; entries: FileEntry[] };
 // 一个 manager 最多保留一个文件的解析结果；manager 回收时缓存随之回收。
 const diskProofs = new WeakMap<SessionManager, DiskProof>();
@@ -56,7 +57,7 @@ function sameFile(left: BigIntStats, right: BigIntStats): boolean {
     && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
 }
 
-function diskEntries(manager: SessionManager): FileEntry[] | null {
+function diskEntries(manager: SessionManager, parseSessionEntries: SessionEntryParser): FileEntry[] | null {
   try {
     const path = manager.getSessionFile();
     if (!path) return null;
@@ -95,10 +96,10 @@ function addByCall<T>(map: Map<string, T[]>, callId: unknown, value: T): void {
  * 原生成功 toolResult 是确认点，且 custom/result 两者均须已落盘。
  * 失败 append 留下的内部孤立记录无资格；不尝试回滚 SDK 的 append-only 树。
  */
-export function collectPublications(manager: SessionManager): Map<string, ConfirmedPublication> {
+export function collectPublications(manager: SessionManager, parseSessionEntries: SessionEntryParser): Map<string, ConfirmedPublication> {
   const confirmed = new Map<string, ConfirmedPublication>();
   try {
-    const persisted = diskEntries(manager);
+    const persisted = diskEntries(manager, parseSessionEntries);
     if (!persisted) return confirmed;
     const headers = persisted.filter((entry) => record(entry) && entry.type === "session");
     const header = manager.getHeader();

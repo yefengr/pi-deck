@@ -19,7 +19,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: pi-deck-deployment-approval
+  group: pi-air-deployment-approval
   cancel-in-progress: false
 
 jobs:
@@ -45,8 +45,8 @@ jobs:
   staging:
     name: Rehearse staging approval
     needs: candidate
-    if: ${{ vars.PI_DECK_APPROVAL_REHEARSAL == 'true' }}
-    environment: pi-deck-staging
+    if: ${{ vars.PI_AIR_APPROVAL_REHEARSAL == 'true' }}
+    environment: pi-air-staging
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -55,8 +55,8 @@ jobs:
   production:
     name: Rehearse production promotion approval
     needs: staging
-    if: ${{ vars.PI_DECK_APPROVAL_REHEARSAL == 'true' }}
-    environment: pi-deck-production
+    if: ${{ vars.PI_AIR_APPROVAL_REHEARSAL == 'true' }}
+    environment: pi-air-production
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

@@ -1,4 +1,4 @@
-import { commandNameSchema, commandSourceSchema, type WireCommand } from "@pi-deck/protocol/session";
+import { commandNameSchema, commandSourceSchema, type WireCommand } from "@pi-air/protocol/session";
 
 /** 只随本次本地发送意图保留，不参与协议和历史。 */
 export type LocalCommand = Pick<WireCommand, "name" | "source">;

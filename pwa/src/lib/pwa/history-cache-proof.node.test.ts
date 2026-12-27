@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { MAX_CONTROL_PAGE_ITEMS, type HistoryCheckpoint, type SessionHistoryVerification, type SlotSummary } from "@pi-deck/protocol/control";
+import { MAX_CONTROL_PAGE_ITEMS, type HistoryCheckpoint, type SessionHistoryVerification, type SlotSummary } from "@pi-air/protocol/control";
 import { historyCacheProbes, type HistoryCacheClient, type HistoryCacheTarget } from "./history-cache-proof";
 
 const uuid = (value: number) => `00000000-0000-4000-8000-${value.toString(16).padStart(12, "0")}`;

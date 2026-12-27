@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
-import type { AttachmentMetadata } from "@pi-deck/protocol/session";
-import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import type { AttachmentMetadata } from "@pi-air/protocol/session";
+import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 import type { TimelinePending } from "@/lib/pwa/timeline-runtime";
 import { renderPwa } from "@/test/browser/render";
 import { enableTouch, resetTouch, touchOrigin, touchTap } from "@/test/browser/swipe";

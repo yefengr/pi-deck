@@ -12,7 +12,7 @@ import { MarkdownContent } from "./timeline-content";
 import "./published-files.css";
 
 const markdown = '# Same\n\n## Same\n\n```md\n# fake\n```\n\nSetext\n---\n\n### **Strong** `code` [link](https://example.test)\n\n#### excluded';
-const tocPreferenceKey = "pi-deck-reader-toc";
+const tocPreferenceKey = "pi-air-reader-toc";
 afterEach(() => localStorage.removeItem(tocPreferenceKey));
 
 test("rendered heading descriptors match actual targets, including duplicates and setext headings", async () => {

@@ -457,14 +457,14 @@ beforeEach(async () => {
   previousLanguage = getLanguageState().preference;
   setLanguagePreference("en");
   window.history.replaceState(null, "");
-  window.localStorage.removeItem("pi-deck-sidebar-collapsed");
-  window.localStorage.removeItem("pi-deck-sidebar-width");
+  window.localStorage.removeItem("pi-air-sidebar-collapsed");
+  window.localStorage.removeItem("pi-air-sidebar-width");
   await page.viewport(1280, 900);
 });
 afterEach(async () => {
   setLanguagePreference(previousLanguage);
   window.history.replaceState(null, "");
-  window.localStorage.removeItem("pi-deck-enter-sends");
+  window.localStorage.removeItem("pi-air-enter-sends");
   await page.viewport(1280, 900);
 });
 
@@ -671,7 +671,7 @@ test.each(emptyViewports.flatMap((viewport) => ["light", "dark"].map((scheme) =>
       const main = screen.getByRole("main");
       const pair = main.getByRole("button", { name: "Start pairing", exact: true });
       await expect.element(main.getByRole("heading", { name: "No computers paired yet" })).toBeVisible();
-      await expect.element(main.getByText("pi-deck pair", { exact: true })).toBeVisible();
+      await expect.element(main.getByText("pi-air pair", { exact: true })).toBeVisible();
       await expect.element(main.getByRole("button", { name: "Copy command" })).toBeVisible();
       const empty = document.querySelector<HTMLElement>(".pwa-workspace-state")!;
       const icon = empty.querySelector<SVGElement>(".pwa-workspace-state-icon svg")!;
@@ -1168,8 +1168,8 @@ test("pushes the desktop settings page over the workspace and restores it throug
   const root = document.querySelector<HTMLElement>(".pwa-root")!;
   expect(root.dataset.viewTransition).toBeDefined();
   expect(document.querySelector(".pwa-settings-view")!.getBoundingClientRect().left).toBeGreaterThan(0);
-  expect(window.history.state?.piDeckSettings?.origin).toEqual({ kind: "workspace" });
-  expect(document.title).toBe("Settings · Pi Deck");
+  expect(window.history.state?.piAirSettings?.origin).toEqual({ kind: "workspace" });
+  expect(document.title).toBe("Settings · Pi Air");
   await settleAnimations();
   await expect.poll(() => root.dataset.viewTransition).toBeUndefined();
   expect(document.querySelector(".pwa-settings-view")!.getBoundingClientRect().left).toBe(0);
@@ -1400,7 +1400,7 @@ test("keyboard shortcuts toggle the desktop sidebar through its existing action 
   await expect.element(screen.getByRole("button", { name: "Expand sidebar" })).toBeVisible();
   expect(child.element()).toBe(element);
   await expect.element(child).toHaveTextContent("Child count 1");
-  expect(window.localStorage.getItem("pi-deck-sidebar-collapsed")).toBe("true");
+  expect(window.localStorage.getItem("pi-air-sidebar-collapsed")).toBe("true");
   dispatchWorkspaceShortcut("\\");
   await expect.element(screen.getByRole("button", { name: "Collapse sidebar" })).toBeVisible();
 });
@@ -1560,7 +1560,7 @@ test.each([
 
     if (native) nativePopstate(null);
     else window.history.back();
-    await expect.poll(() => window.history.state?.piDeckSettings).toBeUndefined();
+    await expect.poll(() => window.history.state?.piAirSettings).toBeUndefined();
     await expect.element(help).not.toBeInTheDocument();
     await expect.poll(() => document.querySelector(".pwa-settings-view")).toBeNull();
     const entry = screen.getByRole("button", { name: "Open settings" });

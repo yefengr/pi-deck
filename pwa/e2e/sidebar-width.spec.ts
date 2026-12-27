@@ -1,8 +1,8 @@
 import type { Page } from "playwright/test";
 import { test, expect } from "./fixtures/pwa";
 
-const WIDTH_KEY = "pi-deck-sidebar-width";
-const SEED_MARKER = "pi-deck-e2e-sidebar-seeded";
+const WIDTH_KEY = "pi-air-sidebar-width";
+const SEED_MARKER = "pi-air-e2e-sidebar-seeded";
 const separator = (page: Page) => page.locator('.pwa-sidebar-resizer[aria-controls="pwa-desktop-navigation"]');
 
 // 原生 pointer capture 在顶层生产页面验证，不依赖 Browser Mode 的缩放 iframe 或捕获替身。
@@ -12,7 +12,7 @@ test.beforeEach(async ({ page, pwa }) => {
   await page.addInitScript(({ key, marker }) => {
     if (sessionStorage.getItem(marker)) return;
     localStorage.setItem(key, "320");
-    localStorage.setItem("pi-deck-sidebar-collapsed", "false");
+    localStorage.setItem("pi-air-sidebar-collapsed", "false");
     sessionStorage.setItem(marker, "true");
   }, { key: WIDTH_KEY, marker: SEED_MARKER });
   await pwa.open();

@@ -1,5 +1,5 @@
-import { canonicalBase64Bytes } from "@pi-deck/protocol/outer";
-import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
+import { canonicalBase64Bytes } from "@pi-air/protocol/outer";
+import type { OwnerRoute, RouteToOwner } from "@pi-air/protocol/outer";
 import { decodeUtf8, encodeBase64 } from "./encoding";
 import { decodeServerFrameV2, encodeClientFrameV2 } from "./protocol-v2";
 import type { ClientFrame, ServerFrame } from "./protocol-v2/frames";

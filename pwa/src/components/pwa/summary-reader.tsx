@@ -44,7 +44,7 @@ export function SummaryReader({ event, opened, onClose, onExitTransitionEnd }: {
   useLayoutEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = 0; }, [key]);
   return <ReaderShell opened={opened} onClose={onClose} onExitTransitionEnd={onExitTransitionEnd}
     title={content?.title ?? t.summaryReader.compaction} closeLabel={t.summaryReader.closeReader}
-    historyKey="piDeckSummaryReader" className="pwa-summary-reader">
+    historyKey="piAirSummaryReader" className="pwa-summary-reader">
     <div className="pwa-tool-reader-scroll pwa-summary-reader-scroll" ref={scrollRef}>
       {content && (content.error
         ? <div className="pwa-summary-error-text">{content.text}</div>

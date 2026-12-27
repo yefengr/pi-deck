@@ -2,11 +2,11 @@ import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
-  DeckError,
+  AirError,
   LOCK_FILE,
   PRIVATE_FILE_MODE,
   ROOT_MODE,
-  asDeckError,
+  asAirError,
 } from "./store-types.js";
 
 export function currentUid(): number {
@@ -39,14 +39,14 @@ function assertRootArgument(root: string): void {
     path.resolve(root) !== root ||
     path.basename(root).length === 0
   ) {
-    throw new DeckError("invalid_root");
+    throw new AirError("invalid_root");
   }
 }
 
 export function assertRootDir(stat: fs.Stats): void {
-  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new DeckError("invalid_root");
-  if (stat.uid !== currentUid()) throw new DeckError("invalid_root");
-  if ((stat.mode & 0o7777) !== ROOT_MODE) throw new DeckError("invalid_root");
+  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new AirError("invalid_root");
+  if (stat.uid !== currentUid()) throw new AirError("invalid_root");
+  if ((stat.mode & 0o7777) !== ROOT_MODE) throw new AirError("invalid_root");
 }
 
 function canonicalRootOrThrow(root: string): void {
@@ -54,9 +54,9 @@ function canonicalRootOrThrow(root: string): void {
   try {
     real = fs.realpathSync(root);
   } catch {
-    throw new DeckError("invalid_root");
+    throw new AirError("invalid_root");
   }
-  if (real !== root) throw new DeckError("invalid_root");
+  if (real !== root) throw new AirError("invalid_root");
 }
 
 export function resolveExistingRoot(root: string): string {
@@ -65,9 +65,9 @@ export function resolveExistingRoot(root: string): string {
   try {
     stat = lstatOrNull(root);
   } catch {
-    throw new DeckError("io_error");
+    throw new AirError("io_error");
   }
-  if (!stat) throw new DeckError("not_initialized");
+  if (!stat) throw new AirError("not_initialized");
   assertRootDir(stat);
   canonicalRootOrThrow(root);
   return root;
@@ -79,7 +79,7 @@ export function prepareInitRoot(root: string): string {
   try {
     stat = lstatOrNull(root);
   } catch {
-    throw new DeckError("io_error");
+    throw new AirError("io_error");
   }
 
   if (stat) {
@@ -93,33 +93,33 @@ export function prepareInitRoot(root: string): string {
   try {
     parentStat = lstatOrNull(parent);
   } catch {
-    throw new DeckError("io_error");
+    throw new AirError("io_error");
   }
   if (!parentStat || !parentStat.isDirectory() || parentStat.isSymbolicLink()) {
-    throw new DeckError("invalid_root");
+    throw new AirError("invalid_root");
   }
   let parentReal: string;
   try {
     parentReal = fs.realpathSync(parent);
   } catch {
-    throw new DeckError("invalid_root");
+    throw new AirError("invalid_root");
   }
-  if (parentReal !== parent) throw new DeckError("invalid_root");
+  if (parentReal !== parent) throw new AirError("invalid_root");
 
   try {
     fs.mkdirSync(root, { mode: ROOT_MODE });
     fs.chmodSync(root, ROOT_MODE);
   } catch {
-    throw new DeckError("invalid_root");
+    throw new AirError("invalid_root");
   }
 
   let created: fs.Stats | null;
   try {
     created = lstatOrNull(root);
   } catch {
-    throw new DeckError("io_error");
+    throw new AirError("io_error");
   }
-  if (!created) throw new DeckError("invalid_root");
+  if (!created) throw new AirError("invalid_root");
   assertRootDir(created);
   return root;
 }
@@ -129,9 +129,9 @@ export function assertDirectoryEmpty(root: string): void {
   try {
     entries = fs.readdirSync(root);
   } catch {
-    throw new DeckError("io_error");
+    throw new AirError("io_error");
   }
-  if (entries.length !== 0) throw new DeckError("state_exists");
+  if (entries.length !== 0) throw new AirError("state_exists");
 }
 
 export function assertInitStillEmpty(root: string): void {
@@ -145,16 +145,16 @@ export function assertInitStillEmpty(root: string): void {
   try {
     entries = fs.readdirSync(root);
   } catch {
-    throw new DeckError("io_error");
+    throw new AirError("io_error");
   }
-  if (entries.some((entry) => !allowed.has(entry))) throw new DeckError("state_exists");
+  if (entries.some((entry) => !allowed.has(entry))) throw new AirError("state_exists");
 }
 
 export function assertPrivateFile(stat: fs.Stats, code: string): void {
-  if (stat.isSymbolicLink() || !stat.isFile()) throw new DeckError(code);
-  if (stat.uid !== currentUid()) throw new DeckError(code);
-  if ((stat.mode & 0o7777) !== PRIVATE_FILE_MODE) throw new DeckError(code);
-  if (stat.nlink !== 1) throw new DeckError(code);
+  if (stat.isSymbolicLink() || !stat.isFile()) throw new AirError(code);
+  if (stat.uid !== currentUid()) throw new AirError(code);
+  if ((stat.mode & 0o7777) !== PRIVATE_FILE_MODE) throw new AirError(code);
+  if (stat.nlink !== 1) throw new AirError(code);
 }
 
 export function assertEntryPresent(root: string, name: string, missingCode: string): void {
@@ -162,9 +162,9 @@ export function assertEntryPresent(root: string, name: string, missingCode: stri
   try {
     stat = lstatOrNull(path.join(root, name));
   } catch {
-    throw new DeckError("io_error");
+    throw new AirError("io_error");
   }
-  if (!stat) throw new DeckError(missingCode);
+  if (!stat) throw new AirError(missingCode);
 }
 
 export function readPrivateFile(
@@ -180,11 +180,11 @@ export function readPrivateFile(
   try {
     listed = lstatOrNull(target);
   } catch {
-    throw new DeckError(invalidCode);
+    throw new AirError(invalidCode);
   }
-  if (!listed) throw new DeckError(missingCode);
+  if (!listed) throw new AirError(missingCode);
   assertPrivateFile(listed, invalidCode);
-  if (listed.size > maxBytes) throw new DeckError(tooLargeCode);
+  if (listed.size > maxBytes) throw new AirError(tooLargeCode);
 
   let fd: number | undefined;
   try {
@@ -192,20 +192,20 @@ export function readPrivateFile(
     const opened = fs.fstatSync(fd);
     assertPrivateFile(opened, invalidCode);
     if (opened.dev !== listed.dev || opened.ino !== listed.ino || opened.size !== listed.size) {
-      throw new DeckError(invalidCode);
+      throw new AirError(invalidCode);
     }
-    if (opened.size > maxBytes) throw new DeckError(tooLargeCode);
+    if (opened.size > maxBytes) throw new AirError(tooLargeCode);
 
     const data = fs.readFileSync(fd);
     const after = fs.fstatSync(fd);
-    if (data.length > maxBytes) throw new DeckError(tooLargeCode);
+    if (data.length > maxBytes) throw new AirError(tooLargeCode);
     if (after.size !== data.length || after.ino !== opened.ino || after.dev !== opened.dev) {
-      throw new DeckError(invalidCode);
+      throw new AirError(invalidCode);
     }
     return data;
   } catch (error) {
-    if (error instanceof DeckError) throw error;
-    throw new DeckError(invalidCode);
+    if (error instanceof AirError) throw error;
+    throw new AirError(invalidCode);
   } finally {
     if (fd !== undefined) {
       try {
@@ -237,7 +237,7 @@ export function writePrivateFileAtomic(
   try {
     existing = lstatOrNull(target);
   } catch {
-    throw new DeckError(invalidTargetCode);
+    throw new AirError(invalidTargetCode);
   }
   if (existing) assertPrivateFile(existing, invalidTargetCode);
 
@@ -259,7 +259,7 @@ export function writePrivateFileAtomic(
 
     const written = fs.fstatSync(fd);
     assertPrivateFile(written, "io_error");
-    if (written.size !== bytes.length) throw new DeckError("io_error");
+    if (written.size !== bytes.length) throw new AirError("io_error");
     fs.closeSync(fd);
     fd = undefined;
 
@@ -267,7 +267,7 @@ export function writePrivateFileAtomic(
     try {
       currentTarget = lstatOrNull(target);
     } catch {
-      throw new DeckError(invalidTargetCode);
+      throw new AirError(invalidTargetCode);
     }
     if (currentTarget) assertPrivateFile(currentTarget, invalidTargetCode);
 
@@ -279,13 +279,13 @@ export function writePrivateFileAtomic(
     try {
       placed = lstatOrNull(target);
     } catch {
-      throw new DeckError("io_error");
+      throw new AirError("io_error");
     }
     if (!placed || placed.dev !== written.dev || placed.ino !== written.ino) {
-      throw new DeckError("io_error");
+      throw new AirError("io_error");
     }
   } catch (error) {
-    throw asDeckError(error, "io_error");
+    throw asAirError(error, "io_error");
   } finally {
     if (fd !== undefined) {
       try {

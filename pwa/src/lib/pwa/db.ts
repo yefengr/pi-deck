@@ -1,17 +1,17 @@
 import Dexie, { type Table, type Transaction } from "dexie";
-import type { ProjectSummary, SlotSummary } from "@pi-deck/protocol/control";
-import type { SessionStatus } from "@pi-deck/protocol/session";
+import type { ProjectSummary, SlotSummary } from "@pi-air/protocol/control";
+import type { SessionStatus } from "@pi-air/protocol/session";
 import type { SavedExtension, SessionDisplayFields } from "./display-snapshot";
 import { projectQuotaPrefix } from "./project-quota-key";
 import type { ToolDetailsCacheRecord } from "./tool-details-cache";
 import type { PwaOriginalBlobRecord, PwaOriginalRecord } from "./original-cache";
-import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
+import type { TimelineEvent } from "../pi-air/protocol-v2/schema";
 import { ACTIVE_DEVICE_SETTING, ACTIVE_ENDPOINT_SETTING_PREFIX } from "./active-selection-keys";
 
 export const RELAY_SETTING = "relay_url";
 export const PROJECT_MODEL_PREFIX = "project-model:";
 
-const DATABASE_NAME = "pi-deck";
+const DATABASE_NAME = "pi-air";
 const DATABASE_OPEN_TIMEOUT_MS = 10000;
 const CACHE_MIGRATION_BATCH_SIZE = 64;
 const PROVIDER_ERROR_PREVIEW = "模型服务错误";
@@ -227,7 +227,7 @@ export class PwaDatabase extends Dexie {
       this.close();
     });
 
-    // Pi Deck 使用独立数据库；保留时间线索引演进供迁入组件使用，不读取旧 Pi Reach 库。
+    // Pi Air 使用独立数据库；保留时间线索引演进供迁入组件使用，不读取旧 Pi Reach 库。
     // Plan 69 is deliberately destructive: products were never released, so
     // no room/peer IndexedDB data is migrated or exposed to this schema.
     this.version(7).stores({

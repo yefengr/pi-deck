@@ -34,7 +34,7 @@ export function SessionStatusDrawer({ opened, gesture, onClose, onExitTransition
   }, [opened, gesture, onExitTransitionEnd]);
   const blocked = useCallback(() => Boolean(surface && swipeBlocked(surface)), [surface]);
   const close = useCallback(() => { if (!blocked()) onClose(); }, [blocked, onClose]);
-  const history = useReaderHistory({ opened: opened && gesture === null, stateKey: "piDeckSessionStatus", marker: true, onClose: close, ignorePop: blocked, onReleased: () => {
+  const history = useReaderHistory({ opened: opened && gesture === null, stateKey: "piAirSessionStatus", marker: true, onClose: close, ignorePop: blocked, onReleased: () => {
     historyReleasedRef.current = true;
     if (exitFinishedRef.current && !openedRef.current) exitCallbackRef.current();
   } });

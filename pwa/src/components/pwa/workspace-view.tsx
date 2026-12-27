@@ -218,7 +218,7 @@ export function WorkspaceNavigationFooter({ devices, activeDeviceId, pairingPres
 export function WorkspaceNavigationContent(props: WorkspaceNavigationContentProps) {
   const { devices, chat, idPrefix = "pwa-navigation", collapsed = false } = props;
   return <div className="pwa-navigation-content">
-    <div className="pwa-sidebar-brand"><BrandMark className="pwa-brand-mark" size={20} /><span>Pi Deck</span></div>
+    <div className="pwa-sidebar-brand"><BrandMark className="pwa-brand-mark" size={20} /><span>Pi Air</span></div>
     {chat ? !collapsed && <SessionNavigation key={chat.computerFilter.deviceId} chat={chat} devices={devices} idPrefix={idPrefix} active={props.navigationActive} />
       : <div className="pwa-navigation-scroll"><LegacyNavigationSections {...props} idPrefix={idPrefix} /></div>}
     <WorkspaceNavigationFooter {...props} computerFilter={chat?.computerFilter} collapsed={collapsed} />

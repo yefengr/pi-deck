@@ -4,7 +4,7 @@ import {
   ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES,
   ATTACHMENT_METADATA_TYPE, ATTACHMENT_MESSAGE_TYPE, attachmentMetadataSchema, attachmentMessageBindingSchema,
   type AttachmentMetadata, type ClientFrame, type MessageWithdrawDraft, type ServerFrame,
-} from '@pi-deck/protocol/session';
+} from '@pi-air/protocol/session';
 import { AttachmentStore, AttachmentStoreError } from './attachments/store.js';
 import { FileReaderRuntime, type PublicationInspectionOptions } from './files/reader.js';
 import { attachmentContent, attachmentDisplayBlocks } from './timeline/attachment_content.js';

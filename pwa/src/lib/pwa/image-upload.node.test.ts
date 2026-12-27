@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
-import { getUtf8ByteLengthV2 } from "../pi-deck/protocol-v2/codec";
-import { MAX_FRAME_BYTES } from "../pi-deck/protocol-v2/schema";
-import type { ClientFrame } from "../pi-deck/protocol-v2/frames";
+import { getUtf8ByteLengthV2 } from "../pi-air/protocol-v2/codec";
+import { MAX_FRAME_BYTES } from "../pi-air/protocol-v2/schema";
+import type { ClientFrame } from "../pi-air/protocol-v2/frames";
 import { ImageUploadError, getImageDataCharBudget, getImageOutputMime, getJpegTranscodeSteps } from "./image-upload";
 
 const frame: Omit<Extract<ClientFrame, { type: "user_message" }>, "images"> = {

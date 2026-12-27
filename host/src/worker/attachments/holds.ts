@@ -1,4 +1,4 @@
-import { idSchema } from "@pi-deck/protocol/session";
+import { idSchema } from "@pi-air/protocol/session";
 import { AttachmentStoreError, type AttachmentScope } from "./types.js";
 
 // 回包可能丢失，不能靠页面主动 discard 兜底。重握手会先关闭再重开同一通道。

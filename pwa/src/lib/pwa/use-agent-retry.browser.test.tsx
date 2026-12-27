@@ -5,7 +5,7 @@ import { ComposerHint } from "@/components/pwa/composer-hint";
 import { en } from "@/lib/i18n/messages/en";
 import { zh } from "@/lib/i18n/messages/zh";
 import { enableTouch, resetTouch } from "@/test/browser/swipe";
-import type { ClientFrame } from "@/lib/pi-deck/protocol-v2/frames";
+import type { ClientFrame } from "@/lib/pi-air/protocol-v2/frames";
 import { renderPwa } from "@/test/browser/render";
 import { OPERATION_CONFIRMATION_TIMEOUT_MS } from "./operation-feedback";
 import { useAgentRetry } from "./use-agent-retry";

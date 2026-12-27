@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { decodeOuter, OuterError } from "@pi-deck/protocol/outer";
+import { decodeOuter, OuterError } from "@pi-air/protocol/outer";
 import { decodeRelayFrame, encodeOwnerFrame, parseRelayFrame } from "./protocol";
 
 const deviceId = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";

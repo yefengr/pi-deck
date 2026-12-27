@@ -12,7 +12,7 @@ import { authorizeWorkspace } from '../dist/daemon/workspace.js';
 import { WorktreeService } from '../dist/daemon/worktree-service.js';
 
 function setup(t) {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), 'deck-workspaces-'));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'air-workspaces-'));
   const sessions = join(root, 'agent', 'sessions');
   const sessionDir = join(sessions, 'fixture');
   const source = join(root, 'repo');
@@ -60,6 +60,61 @@ function setup(t) {
 }
 
 const occupied = { code: 'request_conflict' };
+const volume = '131c08d4-1bd2-4c10-9bba-3b0e48cd8d66';
+const otherVolume = '12345678-0000-4000-8000-000000000000';
+
+test('目标核验在 Git 列表之后重新查卷，仅同一身份源共享同步批次', async (t) => {
+  const f = setup(t);
+  const owner = Buffer.alloc(32, 7).toString('base64');
+  const projectLookups = [];
+  const treeLookups = [];
+  const identities = new PersistentIdentities((path) => { projectLookups.push(path); return volume; });
+  const separate = new PersistentIdentities((path) => { treeLookups.push(path); return otherVolume; });
+  const { cwd, dev, ino, project_id } = f.project;
+  const persistentIdentity = identities.read(cwd, `${dev}:${ino}`, 'directory', 'project_unavailable');
+  f.store.update(draft => {
+    draft.aclRevision++;
+    draft.owners.push({ publicKey: owner, permissions: {} });
+    draft.projects.find(item => item.project_id === project_id).persistentIdentity = persistentIdentity;
+  });
+  const journal = new SlotJournal(f.store, f.sessions, identities);
+  const service = source => new WorktreeService(f.store, journal, f.sessions, join(f.root, 'agent'),
+    { HOME: f.root, PATH: process.env.PATH }, source);
+  const { worktreeId } = f.authorize(f.target);
+
+  projectLookups.length = 0;
+  const shared = await service(identities).target(owner, project_id, worktreeId);
+  assert.deepEqual(projectLookups, [cwd, cwd]);
+  assert.equal(shared.workspace.persistentIdentity.volumeUuid, volume);
+
+  projectLookups.length = 0;
+  const independent = await service(separate).target(owner, project_id, worktreeId);
+  assert.deepEqual(projectLookups, [cwd, cwd]);
+  assert.deepEqual(treeLookups, [f.target]);
+  assert.equal(independent.workspace.persistentIdentity.volumeUuid, otherVolume);
+});
+
+test('执行租约单次查同卷一次，但下一次重新查卷且仍拒绝第二个目录身份变化', (t) => {
+  const f = setup(t);
+  const seen = [];
+  let mounted = volume;
+  const identities = new PersistentIdentities((path) => { seen.push(path); return mounted; });
+  const journal = new SlotJournal(f.store, f.sessions, identities);
+  const slot = f.addSlot(authorizeWorkspace(f.project, f.sub, f.sessions, identities));
+  seen.length = 0;
+  assert.equal(journal.checkExecutionLease(slot).project_id, f.project.project_id);
+  assert.deepEqual(seen, [f.project.cwd]);
+
+  mounted = otherVolume;
+  assert.throws(() => journal.checkExecutionLease(slot), { code: 'project_unavailable' });
+  assert.deepEqual(seen, [f.project.cwd, f.project.cwd]);
+
+  mounted = volume;
+  renameSync(f.sub, `${f.sub}.previous`);
+  mkdirSync(f.sub);
+  assert.throws(() => journal.checkExecutionLease(slot), { code: 'project_unavailable' });
+  assert.deepEqual(seen, [f.project.cwd, f.project.cwd, f.project.cwd]);
+});
 
 test('迁入预留与移除保护双向互斥，子目录启动、恢复与已有文件接管均受限', (t) => {
   const f = setup(t);

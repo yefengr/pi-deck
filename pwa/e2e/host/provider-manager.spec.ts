@@ -61,7 +61,7 @@ for (const width of [1280, 390])
       await manage();
       await expect(page.getByRole('button', { name: '新建分组' })).toBeVisible();
       const panel = page.locator('.pm-drawer');
-      const drawerWidth = width === 390 ? width : 720;
+      const drawerWidth = width === 390 ? width : 480;
       await expect.poll(async () => Math.round((await panel.boundingBox())?.x ?? -1)).toBe(width - drawerWidth);
       await expect(panel).toHaveCSS('width', `${drawerWidth}px`);
       await expect(page.getByRole('dialog')).toHaveCount(1);

@@ -8,7 +8,7 @@ type HistoryCacheGuard = {
 };
 
 function lockPrefix(db: PwaDatabase): string {
-  return `pi-deck:history-cache-guards:${JSON.stringify(db.name)}`;
+  return `pi-air:history-cache-guards:${JSON.stringify(db.name)}`;
 }
 
 function lockManager(): LockManager | null {

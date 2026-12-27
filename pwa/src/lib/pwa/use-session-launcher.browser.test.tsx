@@ -1,9 +1,9 @@
 import { useLayoutEffect } from "react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-react";
-import { decodeControlRequest, encodeControlResponse, type ControlRequest, type ControlResponse, type SlotSummary } from "@pi-deck/protocol/control";
-import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
-import type { DiscoveredDevice } from "../pi-deck/device-discovery";
+import { decodeControlRequest, encodeControlResponse, type ControlRequest, type ControlResponse, type SlotSummary } from "@pi-air/protocol/control";
+import type { OwnerRoute, RouteToOwner } from "@pi-air/protocol/outer";
+import type { DiscoveredDevice } from "../pi-air/device-discovery";
 import { DEFAULT_CONTROL_TIMEOUT_MS, SLOT_LAUNCH_TIMEOUT_MS } from "../control/control-client";
 import type { PendingOperation } from "../control/operation-ledger";
 import { useSessionLauncher, type SessionLauncher } from "./use-session-launcher";
@@ -106,7 +106,7 @@ async function mount(options: Partial<HarnessOptions> = {}, refresh?: (deviceId:
   };
 }
 
-const legacyKey = "pi-deck-control-operations";
+const legacyKey = "pi-air-control-operations";
 function pending(): PendingOperation[] {
   const raw = window.sessionStorage.getItem(`${legacyKey}:${OWNER}`);
   return raw ? JSON.parse(raw).operations : [];

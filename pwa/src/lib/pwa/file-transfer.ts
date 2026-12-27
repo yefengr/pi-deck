@@ -1,4 +1,4 @@
-import { FILE_AUTO_IMAGE_BYTES, FILE_MAX_BYTES, type ServerFrame } from "@pi-deck/protocol/session";
+import { FILE_AUTO_IMAGE_BYTES, FILE_MAX_BYTES, type ServerFrame } from "@pi-air/protocol/session";
 import type { TimelineScope } from "./timeline-runtime";
 import { FILE_TEXT_PREVIEW_BYTES, textFilePreview } from "./file-preview";
 import { touchOriginal, writeOriginal, type OriginalFile, type OriginalScope } from "./original-cache";
@@ -46,7 +46,9 @@ function previewAllowed(current: Pick<FileOpened, "preview" | "byte_length">, in
 }
 function decodeChunk(value: string): Uint8Array<ArrayBuffer> {
   const binary = atob(value);
-  return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
 }
 
 export class FileTransferController {
@@ -128,7 +130,7 @@ export class FileTransferController {
     this.reset();
     this.listeners.clear();
   }
-  uploaded(scope: TimelineScope, file: File, attachment: import("@pi-deck/protocol/session").AttachmentDescriptor): void {
+  uploaded(scope: TimelineScope, file: File, attachment: import("@pi-air/protocol/session").AttachmentDescriptor): void {
     if (this.storage && sameTarget(this.scope, scope)) rememberUpload(this.storage, file, attachment);
   }
   receive(frame: ServerFrame): boolean { return !this.disposed && this.requests.receive(frame); }

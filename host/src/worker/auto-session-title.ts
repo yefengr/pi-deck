@@ -1,4 +1,4 @@
-import { MAX_DISPLAY_NAME_BYTES } from '@pi-deck/protocol/outer';
+import { MAX_DISPLAY_NAME_BYTES } from '@pi-air/protocol/outer';
 import { displaySessionName } from './session-name.js';
 
 const MAX_TITLE_CHARS = 30;

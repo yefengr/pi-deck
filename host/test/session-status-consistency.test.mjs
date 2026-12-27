@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { decodeServerFrameV2, encodeClientFrameV2 } from '@pi-deck/protocol/session';
+import { decodeServerFrameV2, encodeClientFrameV2 } from '@pi-air/protocol/session';
 
 const ownerId = Buffer.alloc(32, 1).toString('base64');
 const otherOwnerId = Buffer.alloc(32, 2).toString('base64');
@@ -39,7 +39,7 @@ function injectPartialWrites() {
 }
 
 async function startWorker(t) {
-  const home = mkdtempSync(join(realpathSync(tmpdir()), 'deck-status-consistency-'));
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'air-status-consistency-'));
   const cwd = join(home, 'project');
   const agentDir = join(home, 'profile');
   mkdirSync(cwd);

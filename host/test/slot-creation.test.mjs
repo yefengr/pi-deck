@@ -11,7 +11,7 @@ const volumeUuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const anotherVolume = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
 function world(t) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'pi-deck-slot-creation-')));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'pi-air-slot-creation-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const sessionPath = join(root, 'native.jsonl');
   const session_id = 'session';

@@ -1,7 +1,7 @@
 import {
   ATTACHMENT_PREVIEW_MAX_BYTES, ATTACHMENT_PREVIEW_MAX_DIMENSION,
   attachmentPreviewSchema, type AttachmentPreview,
-} from "@pi-deck/protocol/session";
+} from "@pi-air/protocol/session";
 
 export function attachmentBytesToBase64(bytes: Uint8Array): string {
   let binary = "";

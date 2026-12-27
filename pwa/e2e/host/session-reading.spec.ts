@@ -145,7 +145,7 @@ for (const width of [390, 1440]) {
       }, mark);
       await reopened.goto(`${world.baseURL}/app`);
       expect(await reopened.evaluate(key => {
-        const saved = JSON.parse(localStorage.getItem("pi-deck-session-positions") ?? "[]") as [string, {row?: string}][];
+        const saved = JSON.parse(localStorage.getItem("pi-air-session-positions") ?? "[]") as [string, {row?: string}][];
         return saved.some(([, value]) => value.row === key);
       }, mark.key)).toBe(true);
       const samples = () => reopened.evaluate(() => (window as unknown as { readingSamples: { samples: Array<{ ms: number; delta: number; alpha: number }> } }).readingSamples.samples);
@@ -203,7 +203,7 @@ for (const width of [390, 1440]) {
       await expect(reply(following)).toHaveCount(2);
       await expect.poll(() => following.locator(".pwa-message-list").evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1);
       await expect(following.locator(".pwa-latest-button")).toHaveCount(0);
-      expect(await following.evaluate(() => JSON.parse(localStorage.getItem("pi-deck-session-positions") ?? "[]").at(-1)?.[1]?.following)).toBe(true);
+      expect(await following.evaluate(() => JSON.parse(localStorage.getItem("pi-air-session-positions") ?? "[]").at(-1)?.[1]?.following)).toBe(true);
     } finally {
       await context.close();
       await world.cleanup();

@@ -19,7 +19,7 @@ for arg in "$@"; do
   esac
 done
 
-[[ "$(git rev-parse --show-toplevel)" -ef "$ROOT" ]] || release_error '必须从 Pi Deck 的 Git 工作树发包。'
+[[ "$(git rev-parse --show-toplevel)" -ef "$ROOT" ]] || release_error '必须从 Pi Air 的 Git 工作树发包。'
 if ! $dry_run; then
   worktree_status=$(git status --porcelain --untracked-files=normal) || release_error '无法检查 Git 工作树状态。'
   [[ -z "$worktree_status" ]] || release_error '工作树不干净；请提交发版改动后再发布，或使用 --dry-run。'
@@ -44,11 +44,11 @@ else
   [[ "$status" == 404 ]] || release_error "$HOST_PACKAGE@$version 已在 npm 上；不能复用已发布版本。"
 fi
 
-scratch=$(mktemp -d "${TMPDIR:-/tmp}/pi-deck-npm.XXXXXXXX")
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/pi-air-npm.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-archive="$scratch/pi-deck-$version.tgz"
+archive="$scratch/pi-air-$version.tgz"
 archive_sha() {
   local checksum
   checksum=$(shasum -a 256 "$archive") || return
@@ -61,8 +61,8 @@ clear_publish_auth_env() {
 }
 (
   clear_publish_auth_env
-  pnpm --filter @pi-deck/protocol build
-  pnpm --filter @pi-deck/relay build
+  pnpm --filter @pi-air/protocol build
+  pnpm --filter @pi-air/relay build
   pnpm --filter "$HOST_PACKAGE" typecheck
   pnpm --filter "$HOST_PACKAGE" build
   pnpm --filter "$HOST_PACKAGE" test

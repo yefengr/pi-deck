@@ -3,7 +3,7 @@ import test from 'node:test';
 import { autoSessionTitle } from '../dist/worker/auto-session-title.js';
 
 test('标题保留简短正文与链接文字，排除 Markdown、代码块、路径和图片', () => {
-  assert.equal(autoSessionTitle('## **排查工作树**\n- `pi-deck`   [入口](https://example.invalid) 的变化'), '排查工作树 pi-deck 入口 的变化');
+  assert.equal(autoSessionTitle('## **排查工作树**\n- `pi-air`   [入口](https://example.invalid) 的变化'), '排查工作树 pi-air 入口 的变化');
   assert.equal(autoSessionTitle('检查 /Users/example/repo 和 C:\\repo\\src\n```ts\nconst hidden = 1;\n```'), '检查 和');
   assert.equal(autoSessionTitle('请检查/Users/example/repo，给出建议'), '请检查，给出建议');
   assert.equal(autoSessionTitle('检查 `C:\\private docs\\new file.md` 的变更'), '检查 的变更');

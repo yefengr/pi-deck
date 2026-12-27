@@ -49,7 +49,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
-  window.localStorage.removeItem("pi-deck-enter-sends");
+  window.localStorage.removeItem("pi-air-enter-sends");
   window.localStorage.removeItem(SESSION_STATUS_CARD_STORAGE_KEY);
   window.localStorage.removeItem(TEXT_SIZE_STORAGE_KEY);
   setSystemBodyProbeForTest(null);
@@ -203,7 +203,7 @@ test("switches the interface language immediately and remembers a manual choice"
     await chinese.click();
     await expect.element(screen.getByRole("heading", { level: 1, name: "设置" })).toBeVisible();
     expect(document.documentElement.lang).toBe("zh-CN");
-    expect(window.localStorage.getItem("pi-deck-language")).toBe("zh");
+    expect(window.localStorage.getItem("pi-air-language")).toBe("zh");
     await expect.element(screen.getByRole("heading", { name: "关于" })).toBeInTheDocument();
     await expect.element(screen.getByRole("button", { name: "复制版本信息" })).toBeInTheDocument();
     await expect.element(screen.getByRole("region", { name: "关于", exact: true }).getByRole("button", { name: "刷新应用", exact: true })).toBeInTheDocument();
@@ -214,10 +214,10 @@ test("switches the interface language immediately and remembers a manual choice"
     await english.click();
     await expect.element(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
     expect(document.documentElement.lang).toBe("en");
-    expect(window.localStorage.getItem("pi-deck-language")).toBe("en");
+    expect(window.localStorage.getItem("pi-air-language")).toBe("en");
 
     await screen.getByRole("radio", { name: /Follow browser/ }).click();
-    expect(window.localStorage.getItem("pi-deck-language")).toBeNull();
+    expect(window.localStorage.getItem("pi-air-language")).toBeNull();
     expect(document.documentElement.lang).toBe(navigator.languages.some((language) => language.toLowerCase().startsWith("zh")) ? "zh-CN" : "en");
   } finally {
     setLanguagePreference("system");
@@ -358,7 +358,7 @@ test("keyboard settings save the Enter preference immediately and expose the hel
   await expect.element(setting).toBeChecked();
   await setting.click();
   await expect.element(setting).not.toBeChecked();
-  expect(window.localStorage.getItem("pi-deck-enter-sends")).toBe("false");
+  expect(window.localStorage.getItem("pi-air-enter-sends")).toBe("false");
   await screen.getByRole("button", { name: "Keyboard shortcuts" }).click();
   expect(events).toEqual(["shortcuts"]);
   await screen.unmount();
@@ -380,7 +380,7 @@ test("desktop session status defaults on, saves its switch, and restores across 
 });
 
 test("invalid stored keyboard preferences fall back to Enter sending", async () => {
-  window.localStorage.setItem("pi-deck-enter-sends", "invalid");
+  window.localStorage.setItem("pi-air-enter-sends", "invalid");
   const screen = await renderPwa(<SettingsHarness />);
   await expect.element(screen.getByRole("switch", { name: "Enter sends messages" })).toBeChecked();
 });

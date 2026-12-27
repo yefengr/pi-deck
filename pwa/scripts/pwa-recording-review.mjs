@@ -5,7 +5,7 @@ export function renderRecordingReview(recordings) {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Pi Deck · 交互录屏回放</title>
+  <title>Pi Air · 交互录屏回放</title>
   <style>
     :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
     body { margin: auto; max-width: 1200px; padding: 20px; }
@@ -22,7 +22,7 @@ export function renderRecordingReview(recordings) {
   </style>
 </head>
 <body>
-  <h1>Pi Deck · 交互录屏回放</h1>
+  <h1>Pi Air · 交互录屏回放</h1>
   <div class="controls">
     <label>动线 <select id="flow"></select></label>
     <label>设备 <select id="layout"><option value="desktop">桌面</option><option value="mobile">手机</option></select></label>

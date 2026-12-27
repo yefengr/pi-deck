@@ -1,4 +1,4 @@
-import type { TimelineEvent, TimelinePartial } from "../pi-deck/protocol-v2/schema";
+import type { TimelineEvent, TimelinePartial } from "../pi-air/protocol-v2/schema";
 import type { TimelinePending, TimelineViewItem } from "./timeline-runtime";
 import { isToolSummary } from "./tool-details-inline";
 

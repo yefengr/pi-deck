@@ -10,7 +10,7 @@ export async function runOnboarding({ page, url, layout, step }) {
   const action = (locator) => mobile ? locator.tap() : locator.click();
   const main = page.locator(".pwa-main");
   const loading = page.getByText("正在打开本地工作区…", { exact: true });
-  const installName = mobile ? "添加到主屏幕" : "安装 Pi Deck";
+  const installName = mobile ? "添加到主屏幕" : "安装 Pi Air";
   const installButton = main.getByRole("button", { name: "安装应用", exact: true });
   const pairHeading = main.getByRole("heading", { name: "配对电脑", exact: true });
   const pairDialog = page.getByRole("dialog", { name: "配对电脑", exact: true });
@@ -30,7 +30,7 @@ export async function runOnboarding({ page, url, layout, step }) {
   await step("打开全新工作区并显示启动加载", async () => {
     await page.goto(url);
     await expect(loading).toBeVisible();
-    expect(await page.evaluate(async () => (await indexedDB.databases()).some(({ name }) => name === "pi-deck"))).toBe(false);
+    expect(await page.evaluate(async () => (await indexedDB.databases()).some(({ name }) => name === "pi-air"))).toBe(false);
     if (!mobile) {
       const prevented = await page.evaluate(() => {
         const event = Object.assign(new Event("beforeinstallprompt", { cancelable: true }), {

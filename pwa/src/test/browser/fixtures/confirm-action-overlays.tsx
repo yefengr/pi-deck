@@ -39,7 +39,7 @@ const sessionDevice: PwaDeviceRecord = {
   hostname: "office",
 };
 const sessionEndpoints: PwaEndpointRecord[] = [
-  { id: "endpoint:current", deviceId: sessionDevice.deviceId, endpointId: "endpoint-current", runtimeInstanceId: "runtime-current", name: "Office Pi", cwd: "/work/pi-deck", online: true, updatedAt: 1 },
+  { id: "endpoint:current", deviceId: sessionDevice.deviceId, endpointId: "endpoint-current", runtimeInstanceId: "runtime-current", name: "Office Pi", cwd: "/work/pi-air", online: true, updatedAt: 1 },
 ];
 
 export function SessionConfirmHarness() {

@@ -78,7 +78,7 @@ test("cancels and confirms clear-local-data in an isolated seeded workspace", as
 
   await openSettings(page, mobile);
   await page.getByRole("button", { name: "Clear local data" }).click();
-  const confirmation = page.getByRole("dialog", { name: "Clear this browser's Pi Deck identity, pairings, and history?" });
+  const confirmation = page.getByRole("dialog", { name: "Clear this browser's Pi Air identity, pairings, and history?" });
   await expect(confirmation).toBeVisible();
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(confirmation).toHaveCount(0);

@@ -1,7 +1,9 @@
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
+import assert from 'node:assert/strict';
+import manifest from '../package.json' with { type: 'json' };
 import WebSocket from 'ws';
-import { decodeOuter, encodeOuter } from '@pi-deck/protocol/outer';
+import { decodeOuter, encodeOuter } from '@pi-air/protocol/outer';
 
 export function identity() {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
@@ -37,7 +39,7 @@ export class Client {
     self.send({ type: 'hello', protocol_version: 3, role, pubkey: who.id });
     const { nonce } = await self.next('challenge');
     self.send({ type: 'auth', sig: sign(null, Buffer.from(nonce, 'base64'), who.privateKey).toString('base64') });
-    if (role === 'owner') await self.next('relay_info');
+    if (role === 'owner') assert.equal((await self.next('relay_info')).version, manifest.version);
     return self;
   }
   next(expected, timeout = 5000) {

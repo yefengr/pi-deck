@@ -1,4 +1,4 @@
-import { TimelineEventSchema, type TimelineEvent } from '@pi-deck/protocol/session';
+import { TimelineEventSchema, type TimelineEvent } from '@pi-air/protocol/session';
 
 export type TimelineProjection = Readonly<{
   branchPosition: number;

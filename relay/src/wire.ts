@@ -1,4 +1,4 @@
-import { parseOuter, type OuterFrame } from '@pi-deck/protocol/outer';
+import { parseOuter, type OuterFrame } from '@pi-air/protocol/outer';
 import { JsonNumberToken, parseStrictJson } from './lossless-json.js';
 
 export class WireError extends Error {}

@@ -63,13 +63,15 @@ describe("attachment constants and metadata payloads", () => {
     expect(ATTACHMENT_MAX_IN_FLIGHT).toBe(2);
     expect(ATTACHMENT_PREVIEW_MAX_BYTES).toBe(32 * 1024);
     expect(ATTACHMENT_PREVIEW_MAX_DIMENSION).toBe(320);
-    expect(ATTACHMENT_METADATA_TYPE).toBe("pi-deck:attachments-v1");
-    expect(ATTACHMENT_MESSAGE_TYPE).toBe("pi-deck:attachment-message-v1");
+    expect(ATTACHMENT_METADATA_TYPE).toBe("pi-air:attachments-v1");
+    expect(ATTACHMENT_MESSAGE_TYPE).toBe("pi-air:attachment-message-v1");
   });
 
   test("does not recognize old custom types as attachment records", () => {
     // The attachment data schemas do not read custom_type; consumers match these exact identifiers first.
     const attachmentTypes = [ATTACHMENT_METADATA_TYPE, ATTACHMENT_MESSAGE_TYPE];
+    expect(attachmentTypes).not.toContain("pi-deck:attachments-v1");
+    expect(attachmentTypes).not.toContain("pi-deck:attachment-message-v1");
     expect(attachmentTypes).not.toContain("pi-reach:attachments-v1");
     expect(attachmentTypes).not.toContain("pi-reach:attachment-message-v1");
   });

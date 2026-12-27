@@ -1,6 +1,6 @@
 import { expect } from "vitest";
 import { page } from "vitest/browser";
-import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, type SequencedTimelineEvent } from "@pi-deck/protocol/session";
+import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, type SequencedTimelineEvent } from "@pi-air/protocol/session";
 import { getMessages } from "@/lib/i18n";
 import { prepareAttachmentFile } from "@/lib/pwa/attachment-upload-prepare";
 import { captureScene, sceneTest } from "./scenes";

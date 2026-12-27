@@ -1,17 +1,17 @@
 // 仓库外安装验收：只使用 pnpm pack 产物与离线 store，运行真实 CLI、Worker 和 SDK 会话。
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { SDK_VERSION } from '../../dist/daemon/environment.js';
 import { fixture } from '../fixture.mjs';
-import { pairAndTalk } from './deck-smoke.mjs';
+import { pairAndTalk } from './air-smoke.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
-const PACKAGE_NAME = '@yefengr/pi-deck';
+const PACKAGE_NAME = '@yefengr/pi-air';
 const PROVIDER_MANAGER = '@yefengr/pi-provider-manager';
 const WORKTREE = '@yefengr/pi-worktree';
 const PNPM = process.env.PNPM ?? 'pnpm';
@@ -22,7 +22,7 @@ const SDK_RELEASE_AGE_EXCLUDES = [
 ].map((name) => `@earendil-works/${name}@${SDK_VERSION}`);
 
 function parseOptions(argv) {
-  const options = { archive: undefined, prefetch: false, launchAgent: false, storeDir: process.env.PI_DECK_PACK_STORE_DIR };
+  const options = { archive: undefined, prefetch: false, launchAgent: false, storeDir: process.env.PI_AIR_PACK_STORE_DIR };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--prefetch') {
@@ -78,14 +78,42 @@ ${SDK_RELEASE_AGE_EXCLUDES.map((specifier) => `  - '${specifier}'`).join('\n')}
   return directory;
 }
 
+function poisonInheritedPaths(env) {
+  const legacyPi = join(env.HOME, '.pi', 'agent');
+  const legacyDeck = join(env.HOME, '.pi-deck');
+  const legacySessions = join(env.HOME, 'inherited-sessions');
+  const fakeSdk = join(env.HOME, 'inherited-sdk-package');
+  const sentinels = [
+    [legacyPi, 'settings.json', '{"defaultProvider":"legacy-fixture","defaultModel":"legacy-only"}'],
+    [legacyDeck, 'state.json', '{"deviceId":"legacy-only"}'],
+    [legacySessions, 'sentinel.jsonl', 'legacy session fixture\n'],
+    // SDK 求值时读 package.json；如果在清理 PI_PACKAGE_DIR 前加载，坏 JSON 必须使冒烟失败。
+    [fakeSdk, 'package.json', '{'],
+  ];
+  for (const [dir, name, value] of sentinels) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(dir, name), value, { mode: 0o600 });
+  }
+  Object.assign(env, {
+    PI_CODING_AGENT_DIR: legacyPi, PI_DECK_HOME: legacyDeck,
+    PI_CODING_AGENT_SESSION_DIR: legacySessions, PI_PACKAGE_DIR: fakeSdk,
+  });
+  return () => {
+    for (const [dir, name, value] of sentinels) {
+      assert.deepEqual(readdirSync(dir), [name]);
+      assert.equal(readFileSync(join(dir, name), 'utf8'), value);
+    }
+  };
+}
+
 const options = parseOptions(process.argv.slice(2));
 const pnpmArgs = options.storeDir === undefined ? [] : ['--store-dir', options.storeDir];
 
 test('packed host runs cold launch queries and a real SDK session outside the repository', { timeout: TIMEOUT }, async (t) => {
-  const scratch = mkdtempSync(join(realpathSync(process.platform === 'darwin' ? '/tmp' : tmpdir()), 'deck-packed-'));
+  const scratch = mkdtempSync(join(realpathSync(process.platform === 'darwin' ? '/tmp' : tmpdir()), 'air-packed-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
 
-  const archive = options.archive ?? join(scratch, 'pi-deck-host.tgz');
+  const archive = options.archive ?? join(scratch, 'pi-air-host.tgz');
   if (options.archive === undefined) {
     run(PNPM, ['--filter', PACKAGE_NAME, 'pack', '--out', archive], { cwd: ROOT });
   }
@@ -116,8 +144,8 @@ test('packed host runs cold launch queries and a real SDK session outside the re
   assert.equal(manifest.repository?.directory, 'host');
   assert.ok(manifest.description && manifest.homepage, 'published manifest needs discovery metadata');
   assert.deepEqual(manifest.engines, rootManifest.engines);
-  assert.match(extract('README.md'), /^# @yefengr\/pi-deck\n/, 'packed README documents the published name');
-  assert.deepEqual(manifest.bin, { 'pi-deck': './dist/packed/cli/main.js' });
+  assert.match(extract('README.md'), /^# @yefengr\/pi-air\n/, 'packed README documents the published name');
+  assert.deepEqual(manifest.bin, { 'pi-air': './dist/packed/cli/main.js' });
   assert.deepEqual(manifest.files, ['dist/packed/cli/main.js', 'dist/packed/worker/main.js']);
 
   const dependencies = manifest.dependencies ?? {};
@@ -135,8 +163,8 @@ test('packed host runs cold launch queries and a real SDK session outside the re
     t.diagnostic(`local worktree package: ${options.worktreeArchive}`);
   }
   for (const name of [WORKTREE, PROVIDER_MANAGER, 'typebox', 'ws', 'zod']) assert.equal(typeof dependencies[name], 'string', `${name} must be a runtime dependency`);
-  assert.equal(dependencies['@pi-deck/protocol'], undefined, 'bundled protocol must not be a runtime dependency');
-  assert.equal(typeof manifest.devDependencies?.['@pi-deck/protocol'], 'string', 'protocol stays a dev dependency');
+  assert.equal(dependencies['@pi-air/protocol'], undefined, 'bundled protocol must not be a runtime dependency');
+  assert.equal(typeof manifest.devDependencies?.['@pi-air/protocol'], 'string', 'protocol stays a dev dependency');
   for (const [name, specifier] of Object.entries(dependencies)) {
     assert.match(specifier, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, `${name} must pin one exact registry version`);
   }
@@ -144,10 +172,12 @@ test('packed host runs cold launch queries and a real SDK session outside the re
   const cli = extract('dist/packed/cli/main.js');
   const worker = extract('dist/packed/worker/main.js');
   assert.ok(cli.startsWith('#!/usr/bin/env node\n'), 'packed CLI keeps its shebang');
-  assert.doesNotMatch(cli, /@pi-deck\/protocol/);
-  assert.doesNotMatch(worker, /@pi-deck\/protocol/);
+  assert.doesNotMatch(cli, /@pi-air\/protocol/);
+  assert.doesNotMatch(worker, /@pi-air\/protocol/);
   assert.match(cli, /from "ws"/);
-  assert.match(worker, /from "@earendil-works\/pi-coding-agent"/);
+  assert.doesNotMatch(cli, /(?:\bfrom\s+|\bimport\s*)["'](?:@earendil-works\/pi-coding-agent|@yefengr\/pi-provider-manager)(?:\/[^"']*)?["']/,
+    'packed CLI must not have eager SDK or provider-manager imports');
+  assert.match(worker, /\bimport\(\s*["']@earendil-works\/pi-coding-agent["']\s*\)/);
   assert.match(worker, /from "typebox"/);
 
   const consumer = prepareConsumer(join(scratch, 'consumer'), archive);
@@ -161,9 +191,9 @@ test('packed host runs cold launch queries and a real SDK session outside the re
   assert.equal(existsSync(join(consumer, 'node_modules')), false);
   run(PNPM, [...pnpmArgs, 'install', '--offline', '--prod', ...(options.prefetch ? ['--frozen-lockfile'] : [])], { cwd: consumer });
 
-  const bin = join(consumer, 'node_modules', '.bin', 'pi-deck');
-  assert.ok(existsSync(bin), 'installed package exposes the pi-deck bin');
-  const installedCliDir = realpathSync(join(consumer, 'node_modules', '@yefengr', 'pi-deck', dirname(manifest.bin['pi-deck'])));
+  const bin = join(consumer, 'node_modules', '.bin', 'pi-air');
+  assert.ok(existsSync(bin), 'installed package exposes the pi-air bin');
+  const installedCliDir = realpathSync(join(consumer, 'node_modules', '@yefengr', 'pi-air', dirname(manifest.bin['pi-air'])));
   const sdkUrl = run(process.execPath, ['--input-type=module', '-e', 'console.log(import.meta.resolve("@earendil-works/pi-coding-agent"))'], {
     cwd: installedCliDir, env: { HOME: consumer },
   }).trim();
@@ -179,8 +209,9 @@ test('packed host runs cold launch queries and a real SDK session outside the re
   assert.ok(existsSync(join(sdkDirectory, 'schemas', 'settings.schema.json')));
   assert.ok(existsSync(join(sdkDirectory, 'dist', 'modes', 'interactive', 'theme', 'dark.json')));
   const f = await fixture(t, { bin });
+  const checkSentinels = poisonInheritedPaths(f.world);
   const help = await f.cliText('--help');
-  assert.match(help, /pi-deck \[--data-dir PATH\]/);
+  assert.match(help, /pi-air \[--data-dir PATH\]/);
   assert.match(help, /service install\|start\|stop\|status\|uninstall/);
   const doctor = await f.cli('doctor');
   assert.equal(doctor.identity_ok, true);
@@ -209,10 +240,13 @@ test('packed host runs cold launch queries and a real SDK session outside the re
   } });
   assert.ok(talk.slot.runtime_instance_id, 'a real SDK Worker must start');
   assert.equal(f.inputs.length, 1, 'the fixture model must receive exactly one turn');
+  const sessionPath = f.state().slots.find((slot) => slot.slot_id === talk.slot.slot_id)?.sessionPath;
+  assert.ok(sessionPath?.startsWith(`${join(f.agentDir, 'sessions')}${sep}`), 'Worker writes into the selected Air profile');
+  checkSentinels();
   if (options.launchAgent) {
     assert.equal(process.platform, 'darwin', '--launch-agent needs a logged-in macOS GUI user');
     run(process.execPath, ['--test', fileURLToPath(new URL('./launch-agent-smoke.mjs', import.meta.url))], {
-      env: { ...process.env, DECK_SMOKE_BIN: bin }, stdio: 'inherit',
+      env: { ...process.env, AIR_SMOKE_BIN: bin }, stdio: 'inherit',
     });
   }
 });

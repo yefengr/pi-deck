@@ -9,7 +9,7 @@ import test from 'node:test';
 import { serveLocal, tryLocal } from '../dist/daemon/local-socket.js';
 
 function dataRoot(t) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'deck-socket-')));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'air-socket-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return root;
 }

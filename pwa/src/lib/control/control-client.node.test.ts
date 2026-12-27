@@ -5,9 +5,9 @@ import {
   encodeControlEvent,
   encodeControlResponse,
   QUOTA_SUBSCRIPTION_RENEW_MS,
-} from "@pi-deck/protocol/control";
-import type { ControlRequest, ControlResponse, LaunchWireModel, ProviderQuotaEvent, SessionResourceEvent, SlotSummary, WorktreeSummary } from "@pi-deck/protocol/control";
-import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
+} from "@pi-air/protocol/control";
+import type { ControlRequest, ControlResponse, LaunchWireModel, ProviderQuotaEvent, SessionResourceEvent, SlotSummary, WorktreeSummary } from "@pi-air/protocol/control";
+import type { OwnerRoute, RouteToOwner } from "@pi-air/protocol/outer";
 import { QuotaTransportDisconnected } from "./provider-quota-subscription";
 import {
   ControlClient,

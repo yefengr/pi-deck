@@ -1,5 +1,5 @@
-import type { ProviderBinding } from "@pi-deck/protocol/control";
-import { SESSION_STATUS_MAX_EXTENSIONS, type SessionStatus } from "@pi-deck/protocol/session";
+import type { ProviderBinding } from "@pi-air/protocol/control";
+import { SESSION_STATUS_MAX_EXTENSIONS, type SessionStatus } from "@pi-air/protocol/session";
 import type { PwaTimelineSessionRecord as Row, SavedSessionStatus } from "./db";
 import type { ModelDisplay } from "./display-snapshot";
 import { safeBinding, safeExtensions, safeText } from "./safe-display";

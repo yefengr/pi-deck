@@ -4,7 +4,7 @@ import { useMediaQuery } from "@mantine/hooks";
 import { MOBILE_LAYOUT_QUERY } from "@/lib/ui/viewport-queries";
 import { localizeFeedback } from "@/lib/pwa/feedback-messages";
 import { useI18n, type Messages } from "@/lib/i18n";
-import { PWA_CONFIRM_DIALOG_SIZE } from "@/lib/ui/pi-deck-theme";
+import { PWA_CONFIRM_DIALOG_SIZE } from "@/lib/ui/pi-air-theme";
 
 export type ConfirmActionDialogAction =
   | { kind: "remove-pairing"; label: string }

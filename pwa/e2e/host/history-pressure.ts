@@ -13,7 +13,7 @@ export function localHistoryCounts(page: Page, sessionId: string) {
   return page.evaluate(async target => {
     if (location.hostname !== "127.0.0.1") throw new Error("loopback only");
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open("pi-deck");
+      const request = indexedDB.open("pi-air");
       request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
     });
     try {

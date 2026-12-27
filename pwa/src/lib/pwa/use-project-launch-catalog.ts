@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { MAX_LAUNCH_COMMANDS, projectLaunchSchema, type LaunchWireCommand, type LaunchWireModel, type ProviderSelection } from "@pi-deck/protocol/control";
+import { MAX_LAUNCH_COMMANDS, projectLaunchSchema, type LaunchWireCommand, type LaunchWireModel, type ProviderSelection } from "@pi-air/protocol/control";
 import { getPwaDatabase, PROJECT_MODEL_PREFIX } from './db';
 import { clearProjectQuota } from './project-quota';
 import { ControlResponseError, type ControlClient } from "../control/control-client";

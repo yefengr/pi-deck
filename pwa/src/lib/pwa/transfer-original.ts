@@ -1,4 +1,4 @@
-import { filePreviewSchema, type AttachmentDescriptor, type FilePreview } from "@pi-deck/protocol/session";
+import { filePreviewSchema, type AttachmentDescriptor, type FilePreview } from "@pi-air/protocol/session";
 import { localMp4 } from "./video-preview";
 import { attachmentFile, isAttachmentFile, type FileSource } from "./file-source";
 import { readOriginal, writeOriginal, type OriginalFile, type OriginalScope } from "./original-cache";

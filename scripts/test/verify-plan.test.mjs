@@ -10,12 +10,12 @@ import { verificationPlan } from '../lib/verify-plan.mjs';
 const ref = 'refs/pull/17/merge';
 const other = 'f'.repeat(40);
 const login = 'maintainer';
-const repo = { full_name: `${login}/deck`, fork: false };
+const repo = { full_name: `${login}/air`, fork: false };
 const manifests = ['package.json', 'packages/protocol/package.json', 'host/package.json', 'relay/package.json', 'pwa/package.json'];
 
 // 使用真实 Git 合并预览，确保分流依赖实际检出的父提交和文件树。
 function fixture(t, path = 'host/README.md', content = 'change') {
-  const cwd = mkdtempSync(join(tmpdir(), 'deck-verify-plan.'));
+  const cwd = mkdtempSync(join(tmpdir(), 'air-verify-plan.'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const env = { PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
   const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args],
@@ -119,7 +119,7 @@ test('伪造标记、权限错误、不同仓库和缺失元数据均按全量�
     ['大写 SHA', p => { p.pull_request.head.ref = `release/fast-${p.pull_request.head.sha.toUpperCase()}`; }],
     ['非维护者作者', p => { p.pull_request.user.login = 'another'; }],
     ['非维护者发起', p => { p.sender.login = 'another'; }],
-    ['不同源仓库', p => { p.pull_request.head.repo = { ...repo, full_name: 'another/deck' }; }],
+    ['不同源仓库', p => { p.pull_request.head.repo = { ...repo, full_name: 'another/air' }; }],
     ['不同目标仓库', p => { p.pull_request.base.repo = { ...repo, full_name: `${login}/another` }; }],
     ['fork 来源', p => { p.pull_request.head.repo.fork = true; }],
     ['未确认是否为 fork', p => { delete p.pull_request.head.repo.fork; }],

@@ -9,10 +9,10 @@ const requirePwa = createRequire(new URL('../../pwa/package.json', import.meta.u
 const UI_TIMEOUT = 20_000;
 const PHONE_TIMEOUT = 5 * 60_000;
 const CODE_TTL = 180;
-const FIXTURE_HOSTNAME = 'deck-staging-browser';
-const MAC_PROMPT = 'Pi Deck staging browser test';
+const FIXTURE_HOSTNAME = 'air-staging-browser';
+const MAC_PROMPT = 'Pi Air staging browser test';
 const PHONE_PROMPT = 'test';
-const reply = (round) => `Pi Deck 预发验证回复 ${round}`;
+const reply = (round) => `Pi Air 预发验证回复 ${round}`;
 
 class StagingFailure extends Error {}
 
@@ -119,12 +119,12 @@ async function browserRoundTrip(world, config, project, signal) {
     signal?.throwIfAborted();
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' });
     const checkNetwork = await restrictBrowser(context, config);
-    await context.addInitScript(() => window.localStorage.setItem('pi-deck-language', 'zh'));
+    await context.addInitScript(() => window.localStorage.setItem('pi-air-language', 'zh'));
     const page = await context.newPage();
     page.setDefaultTimeout(UI_TIMEOUT);
     const check = expect.configure({ timeout: UI_TIMEOUT });
     await page.goto(config.appUrl);
-    const meta = page.locator('meta[name="pi-deck-default-relay-url"]');
+    const meta = page.locator('meta[name="pi-air-default-relay-url"]');
     await check(meta).toHaveCount(1);
     const relay = stageUrl(await meta.getAttribute('content'), 'wss:', ['/'], 'PWA 默认 Relay');
     requireCheck(relay.origin === config.relayOrigin, 'PWA 默认 Relay 与指定的预发 Relay 不一致。');
@@ -204,7 +204,7 @@ export async function runStaging(args, {
 } = {}) {
   const config = parseStagingArgs(args);
   requireCheck(input.isTTY && output.isTTY && !agentSession, '请在独立交互终端运行预发验收。');
-  requireCheck(timingPath === undefined || isAbsolute(timingPath), 'PI_DECK_RELEASE_TIMING 必须是绝对路径。');
+  requireCheck(timingPath === undefined || isAbsolute(timingPath), 'PI_AIR_RELEASE_TIMING 必须是绝对路径。');
   const cleanup = [];
   let world;
   let failed;
@@ -260,7 +260,7 @@ if (import.meta.main) {
   for (const signal of signals) process.on(signal, cancel);
   try {
     await runStaging(process.argv.slice(2), {
-      signal: controller.signal, timingPath: process.env.PI_DECK_RELEASE_TIMING,
+      signal: controller.signal, timingPath: process.env.PI_AIR_RELEASE_TIMING,
     });
   } catch (error) {
     process.stderr.write(`${error instanceof StagingFailure ? error.message : '预发浏览器验收失败。'}\n`);

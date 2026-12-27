@@ -20,7 +20,7 @@ const slug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export function sceneCaptureCommand(run?: string): BrowserCommand<CaptureArgs, void> {
   // 每次 staging 运行须独占一个新目录，全部写入仅限该目录；直接定向重拍仍可覆盖正式图。
   if (run !== undefined && !slug.test(run)) {
-    throw new Error("PI_DECK_SCENE_STAGING_RUN 必须是非空的小写短横线标识");
+    throw new Error("PI_AIR_SCENE_STAGING_RUN 必须是非空的小写短横线标识");
   }
   const output = run === undefined ? formalOutput : join(stagingRoot, run);
   // Vite 会再次读取配置，直到第一次真实采集才为运行独占目录。

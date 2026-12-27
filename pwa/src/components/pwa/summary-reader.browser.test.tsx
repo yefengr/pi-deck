@@ -7,7 +7,7 @@ import { setLanguagePreference } from "@/lib/i18n";
 import { enableTouch, resetTouch, touchDrag, touchOrigin } from "@/test/browser/swipe";
 import { MessageList } from "./message-list";
 import type { SummaryEvent } from "./summary-presentation";
-import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 
 const base = { event_id: "summary", session_id: "session", leaf_id: "leaf", timestamp: 1 };
 const summary: SummaryEvent = { ...base, kind: "compaction", payload: { summary: "## Original heading\n\nOriginal English instructions.", details: "HIDDEN_DETAIL", internal_id: "HIDDEN_ID" }, truncated: false };
@@ -36,12 +36,12 @@ async function openReader(trigger = document.querySelector<HTMLButtonElement>(".
   trigger.focus();
   await userEvent.click(trigger);
   await expect.poll(() => document.querySelector("[role='dialog'].pwa-summary-reader")).not.toBeNull();
-  await expect.poll(() => window.history.state?.piDeckSummaryReader).toBe(true);
+  await expect.poll(() => window.history.state?.piAirSummaryReader).toBe(true);
   return document.querySelector<HTMLElement>(".pwa-summary-reader")!;
 }
 
 async function closed() {
-  await expect.poll(() => window.history.state?.piDeckSummaryReader === true).toBe(false);
+  await expect.poll(() => window.history.state?.piAirSummaryReader === true).toBe(false);
   await expect.poll(() => document.querySelector(".pwa-summary-reader")).toBeNull();
 }
 

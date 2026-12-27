@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 import { workspaceSessionKey } from "./active-selection-keys";
 import { BackgroundCompletionNotices, type BackgroundCompletionInput } from "./background-completion-notices";
 import type { UnifiedSession } from "./unified-sessions";

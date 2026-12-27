@@ -1,7 +1,7 @@
 import Dexie from "dexie";
-import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, attachmentMessageBindingSchema } from "@pi-deck/protocol/session";
+import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, attachmentMessageBindingSchema } from "@pi-air/protocol/session";
 import { preserveToolInline } from "./tool-details-inline";
-import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
+import type { TimelineEvent } from "../pi-air/protocol-v2/schema";
 import { getPwaDatabase, makePwaDeviceId, SAVED_CONVERSATION_PREVIEW, timelineEventPreview, type PwaTimelineBranchCheckpoint, type PwaTimelineEventRecord, type PwaTimelineSessionRecord } from "./db";
 import { compareSavedTimelineEvents } from "./timeline-order";
 import { deriveFirstUserPreview } from "./session-first-user-preview";

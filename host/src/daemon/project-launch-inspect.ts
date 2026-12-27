@@ -3,14 +3,14 @@ import { resolve } from 'node:path';
 import {
   CONTROL_VERSION, MAX_LAUNCH_COMMANDS, controlResponseFitsRelayFrame,
   type ControlRequest, type ControlResponse, type LaunchWireCommand, type LaunchWireModel, type ProjectModelChoice,
-} from '@pi-deck/protocol/control';
+} from '@pi-air/protocol/control';
 import type { LaunchCatalog } from '../launch-inspect-ipc.js';
 import { ProjectLaunchBindings, type ProjectLaunchBinding } from './project-launch-bindings.js';
 import { readLaunchBranch, type LaunchBranchContext } from './project-launch-branch.js';
 import type { LaunchDirectory } from './project-launch-files.js';
 import { inspectInWorker } from './project-launch-child.js';
 import { inspectPreviewRoute, inspectRoute } from './project-model.js';
-import { DeckError } from './store.js';
+import { AirError } from './store.js';
 import { resolveWorkerEntry } from './supervisor-process.js';
 
 const CACHE_TTL_MS = 30_000;
@@ -20,11 +20,11 @@ const COMMAND_CURSOR_PREFIX = 'cmd-v1:';
 function cursorIndex(cursor: string | undefined, length: number, revisionAt: (index: number) => string, prefix = ''): number {
   if (cursor === undefined) return 0;
   const match = cursor.startsWith(prefix) ? CURSOR.exec(cursor.slice(prefix.length)) : null;
-  if (!match) throw new DeckError('invalid_cursor');
+  if (!match) throw new AirError('invalid_cursor');
   const index = Number(match[2]);
   if (!Number.isSafeInteger(index) || index >= length ||
       !timingSafeEqual(Buffer.from(match[1]!, 'hex'), Buffer.from(revisionAt(index), 'hex'))) {
-    throw new DeckError('invalid_cursor');
+    throw new AirError('invalid_cursor');
   }
   return index;
 }
@@ -73,14 +73,14 @@ export class ProjectLaunchInspector {
     this.now = options.now ?? Date.now;
     this.unsubscribe = options.bindings.onChange((projectId) => {
       this.cache.delete(projectId);
-      this.inflight.get(projectId)?.abort.abort(new DeckError('project_unavailable'));
+      this.inflight.get(projectId)?.abort.abort(new AirError('project_unavailable'));
       this.inflight.delete(projectId);
     });
   }
 
   invalidate() {
     this.cache.clear();
-    for (const item of this.collections) item.abort.abort(new DeckError('stale'));
+    for (const item of this.collections) item.abort.abort(new AirError('stale'));
     this.inflight.clear();
   }
 
@@ -90,7 +90,7 @@ export class ProjectLaunchInspector {
     this.cache.clear();
     this.inflight.clear();
     const closing = [...this.collections];
-    for (const entry of closing) entry.abort.abort(new DeckError('shutting_down'));
+    for (const entry of closing) entry.abort.abort(new AirError('shutting_down'));
     await Promise.allSettled(closing.map(({ promise }) => promise));
   }
 
@@ -98,10 +98,10 @@ export class ProjectLaunchInspector {
     const selection = choice.groupId ? { groupId: choice.groupId, revision } : undefined;
     const { catalog, binding } = await this.snapshot(projectId, selection, 'fresh');
     const model = catalog.models.find((m) => m.provider === choice.provider && m.id === choice.modelId);
-    if (!model?.available_thinking_levels.includes(choice.thinkingLevel)) throw new DeckError('missing_credentials');
+    if (!model?.available_thinking_levels.includes(choice.thinkingLevel)) throw new AirError('missing_credentials');
     const actual = await inspectRoute(this.agentDir, choice);
     this.check(projectId, binding);
-    if (!actual.route || revision !== actual.revision) throw new DeckError('stale');
+    if (!actual.route || revision !== actual.revision) throw new AirError('stale');
     return { choice, route: actual.route };
   }
 
@@ -195,7 +195,7 @@ export class ProjectLaunchInspector {
       else delete result.next_cursor;
       if (!controlResponseFitsRelayFrame(response)) {
         // 不遗漏无法编码的条目；协议允许的单条命令总能装入一页。
-        if (previousCursor === undefined) throw new DeckError('capacity');
+        if (previousCursor === undefined) throw new AirError('capacity');
         result.commands.pop();
         result.next_cursor = previousCursor;
         return response;
@@ -233,14 +233,14 @@ export class ProjectLaunchInspector {
   }
 
   private check(projectId: string, binding: ProjectLaunchBinding): void {
-    if (this.closed) throw new DeckError('shutting_down');
-    if (this.options.available && !this.options.available(projectId)) throw new DeckError('project_unavailable');
+    if (this.closed) throw new AirError('shutting_down');
+    if (this.options.available && !this.options.available(projectId)) throw new AirError('project_unavailable');
     this.options.bindings.check(projectId, binding);
   }
 
-  private async snapshot(projectId: string, selection?: import('@pi-deck/protocol/control').ProviderSelection,
+  private async snapshot(projectId: string, selection?: import('@pi-air/protocol/control').ProviderSelection,
     mode: 'catalog' | 'fresh' | 'commands' = 'catalog'): Promise<Snapshot> {
-    if (this.closed) throw new DeckError('shutting_down');
+    if (this.closed) throw new AirError('shutting_down');
     for (const [id, snapshot] of this.cache) if (snapshot.expiresAt <= this.now()) this.cache.delete(id);
     const { binding, directory } = this.options.bindings.require(projectId);
     directory.close();
@@ -277,7 +277,7 @@ export class ProjectLaunchInspector {
     }
   }
 
-  private async collect(projectId: string, binding: ProjectLaunchBinding, signal: AbortSignal,key:string,providerSelection?: import('@pi-deck/protocol/control').ProviderSelection): Promise<Snapshot> {
+  private async collect(projectId: string, binding: ProjectLaunchBinding, signal: AbortSignal,key:string,providerSelection?: import('@pi-air/protocol/control').ProviderSelection): Promise<Snapshot> {
     const { directory } = this.options.bindings.require(projectId, binding);
     try {
       const loaded = await (this.options.loadCatalog?.(directory) ?? inspectInWorker({

@@ -7,7 +7,7 @@ const WIDE = { width: 1600, height: 900 };
 const PHONE = { width: 390, height: 844 };
 
 export async function waitForReaderHistoryClear(page: Page): Promise<void> {
-  await expect.poll(() => page.evaluate(() => Boolean(history.state?.piDeckFileReader || history.state?.piDeckToolReader || history.state?.piDeckLightbox))).toBe(false);
+  await expect.poll(() => page.evaluate(() => Boolean(history.state?.piAirFileReader || history.state?.piAirToolReader || history.state?.piAirLightbox))).toBe(false);
 }
 
 export async function expectTextReader(page: Page, role: "region" | "dialog"): Promise<Locator> {
@@ -68,7 +68,7 @@ async function verifyPhoneBack(page: Page, panel: Locator): Promise<void> {
   await body.dispose();
   expect(await page.evaluate(() => history.length)).toBe(historyLength);
   await expect.poll(() => dialog.evaluate(node => Math.round(node.getBoundingClientRect().width))).toBe(PHONE.width);
-  await expect.poll(() => page.evaluate(() => Boolean(history.state?.piDeckToolReader))).toBe(true);
+  await expect.poll(() => page.evaluate(() => Boolean(history.state?.piAirToolReader))).toBe(true);
   await page.evaluate(() => history.back());
   await waitForReaderHistoryClear(page);
   await expect(dialog).toHaveCount(0);

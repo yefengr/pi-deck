@@ -1,5 +1,5 @@
 import { beforeEach, expect, test, vi } from "vitest";
-import { CONTROL_HISTORY_FRAGMENT_BYTES, MAX_CONTROL_PAGE_ITEMS, type SessionHistoryPage } from "@pi-deck/protocol/control";
+import { CONTROL_HISTORY_FRAGMENT_BYTES, MAX_CONTROL_PAGE_ITEMS, type SessionHistoryPage } from "@pi-air/protocol/control";
 import { ControlResponseError, type ControlClient } from "../control/control-client";
 import { getPwaDatabase, openPwaDatabase } from "./db";
 import { HistoryBudgetExceeded, HistoryReadBudget, readThroughFragments } from "./history-read-budget";

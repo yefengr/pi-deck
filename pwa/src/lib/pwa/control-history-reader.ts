@@ -2,8 +2,8 @@ import {
   sessionHistoryPageSchema,
   type HistoryCheckpoint,
   type SessionHistoryPage,
-} from "@pi-deck/protocol/control";
-import { PROTOCOL_VERSION } from "@pi-deck/protocol/session";
+} from "@pi-air/protocol/control";
+import { PROTOCOL_VERSION } from "@pi-air/protocol/session";
 import { ControlClientError, ControlResponseError } from "../control/control-client";
 import { HistoryBudgetExceeded, HistoryReadBudget } from "./history-read-budget";
 import { TimelineEventFragmentAssembler } from "./timeline-transfer";

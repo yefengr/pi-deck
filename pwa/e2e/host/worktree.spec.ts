@@ -5,7 +5,7 @@ import {
   startLiveSession, startWorld, stopFixtureSlot,
 } from "./fixture";
 
-const worktree = "deck-search";
+const worktree = "air-search";
 const prompt = "工作树中的独立会话";
 
 async function expectWorktreeLocation(page: Page, removed: boolean) {
@@ -138,7 +138,7 @@ test("真实 Host：手动创建工作树只在首发启动，停止后从设置
     await startLiveSession(page, wire, "主工作区中的普通会话");
     expect(sent("start_slot")).toHaveLength(2);
     expect(sent("start_slot")[1]).not.toHaveProperty("worktree_id");
-    const location = `deck-browser-host · ${project.name}`;
+    const location = `air-browser-host · ${project.name}`;
     await expect(online.getByText(location, { exact: true })).toBeVisible();
     await expect(page.locator(".pwa-title-bar-heading .pwa-title-bar-project")).toHaveText(location);
     await expect(online.locator(".pwa-worktree-name")).toHaveCount(0);

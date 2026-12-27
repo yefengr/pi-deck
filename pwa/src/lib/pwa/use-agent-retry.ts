@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Messages } from "@/lib/i18n";
-import type { PeerChannel } from "@/lib/pi-deck/peer-channel";
-import type { ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
+import type { PeerChannel } from "@/lib/pi-air/peer-channel";
+import type { ServerFrame } from "@/lib/pi-air/protocol-v2/frames";
 import { OPERATION_CONFIRMATION_TIMEOUT_MS, type OperationHint } from "./operation-feedback";
 
 type Channel = Pick<PeerChannel, "channelId" | "closed" | "send">;

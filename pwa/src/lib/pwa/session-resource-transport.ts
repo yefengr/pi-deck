@@ -1,4 +1,4 @@
-import { RESOURCE_CHUNK_BYTES, type SessionResourceEvent, type SessionResourceFrame, type SessionResourceRequest } from "@pi-deck/protocol/control";
+import { RESOURCE_CHUNK_BYTES, type SessionResourceEvent, type SessionResourceFrame, type SessionResourceRequest } from "@pi-air/protocol/control";
 import { ControlClientError, ControlResponseError, type ControlClient } from "../control/control-client";
 
 export type SessionResourceTarget = {

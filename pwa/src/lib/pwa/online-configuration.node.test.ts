@@ -1,5 +1,5 @@
-import type { ProviderBinding } from "@pi-deck/protocol/control";
-import type { ClientFrame, ServerFrame, SessionStatus, ThinkingLevel, WireModel } from "@pi-deck/protocol/session";
+import type { ProviderBinding } from "@pi-air/protocol/control";
+import type { ClientFrame, ServerFrame, SessionStatus, ThinkingLevel, WireModel } from "@pi-air/protocol/session";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { LaunchConfigReply } from "./launch-configuration";
 import { OnlineConfiguration } from "./online-configuration";

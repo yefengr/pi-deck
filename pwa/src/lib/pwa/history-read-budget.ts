@@ -1,4 +1,4 @@
-import { MAX_CONTROL_PAGE_ITEMS } from "@pi-deck/protocol/control";
+import { MAX_CONTROL_PAGE_ITEMS } from "@pi-air/protocol/control";
 
 const MAX_HISTORY_EVENTS = 320;
 const MAX_HISTORY_REQUESTS = 8;

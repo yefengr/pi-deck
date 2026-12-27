@@ -10,9 +10,9 @@ import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { decodeControlResponse, decodePairOk, encodeControlRequest, encodePairRequest } from '@pi-deck/protocol/control';
-import { decodeServerFrameV2, encodeClientFrameV2 } from '@pi-deck/protocol/session';
-import { startRelay } from '@pi-deck/relay';
+import { decodeControlResponse, decodePairOk, encodeControlRequest, encodePairRequest } from '@pi-air/protocol/control';
+import { decodeServerFrameV2, encodeClientFrameV2 } from '@pi-air/protocol/session';
+import { startRelay } from '@pi-air/relay';
 import { Client, controlRoute, bulkRoute, withLimit } from '../../relay/test/client.mjs';
 
 const CLI = fileURLToPath(new URL('../dist/cli/main.js', import.meta.url));
@@ -70,15 +70,16 @@ export default (pi) => {
   });
 };`;
 
-export async function fixture(t, { extension, relay = true, hostname = 'deck-fixture.local', bin, modelToolCall, modelReply, onHostLog } = {}) {
-  const scratch = mkdtempSync(join(realpathSync(process.platform === 'darwin' ? '/tmp' : tmpdir()), 'deck-'));
+export async function fixture(t, { extension, relay = true, hostname = 'air-fixture.local', bin, modelToolCall, modelReply, onHostLog } = {}) {
+  const base = mkdtempSync(join(realpathSync(process.platform === 'darwin' ? '/tmp' : tmpdir()), 'air-'));
+  const scratch = join(base, 'profile');
   const root = join(scratch, 'host');
   const agentDir = join(scratch, 'agent');
   const project = join(scratch, 'project');
-  const home = join(scratch, 'home');
-  for (const path of [project, agentDir, home, join(agentDir, 'extensions')]) mkdirSync(path, { mode: 0o700 });
+  const home = join(base, 'home');
+  for (const path of [scratch, project, agentDir, home, join(agentDir, 'extensions')]) mkdirSync(path, { mode: 0o700 });
   const runEnv = { HOME: home, PATH: '/usr/bin:/bin:/usr/sbin:/sbin', TMPDIR: scratch, XDG_CONFIG_HOME: join(home, '.config'),
-    XDG_CACHE_HOME: join(home, '.cache'), PI_OFFLINE: '1', PI_CODING_AGENT_DIR: agentDir, PI_DECK_HOME: root };
+    XDG_CACHE_HOME: join(home, '.cache'), PI_OFFLINE: '1', PI_CODING_AGENT_DIR: agentDir, PI_AIR_HOME: scratch };
   if (bin) runEnv.PATH = `${dirname(process.execPath)}${delimiter}${runEnv.PATH}`;
   const children = new Set();
   const relays = new Set();
@@ -159,7 +160,7 @@ syncBuiltinESMExports();
     await Promise.allSettled([...relays].map((server) => server.close()));
     for (const socket of modelSockets) socket.destroy();
     await new Promise((done) => model.close(done));
-    rmSync(scratch, { recursive: true, force: true });
+    rmSync(base, { recursive: true, force: true });
   });
 
   const start = async (port = 0) => {

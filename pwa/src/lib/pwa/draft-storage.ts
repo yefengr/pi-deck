@@ -1,7 +1,7 @@
 import { parseSessionDraftKey, sessionDraftKey } from "./session-draft-key";
 
 /** 草稿文字按正式会话身份保存在当前浏览器，握手前仍用运行代暂存键。 */
-export const DRAFT_STORAGE_KEY = "pi-deck-drafts";
+export const DRAFT_STORAGE_KEY = "pi-air-drafts";
 /** 只保留最近更新的这些草稿。 */
 export const DRAFT_MAX_ENTRIES = 50;
 export const DRAFT_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;

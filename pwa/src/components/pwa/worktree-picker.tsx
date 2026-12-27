@@ -1,7 +1,7 @@
 import { Menu, UnstyledButton } from "@mantine/core";
 import { Check, ChevronDown, FolderGit2, Plus } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
-import type { WorktreePage, WorktreeSummary } from "@pi-deck/protocol/control";
+import type { WorktreePage, WorktreeSummary } from "@pi-air/protocol/control";
 import type { ControlClient } from "@/lib/control/control-client";
 import { useI18n } from "@/lib/i18n";
 import { readWorktrees, useWorktreeScope } from "@/lib/pwa/worktree-catalog";

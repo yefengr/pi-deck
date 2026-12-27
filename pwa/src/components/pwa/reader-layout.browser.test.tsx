@@ -43,7 +43,7 @@ const mount = () => render(<PwaUiProvider><PwaAppShell runtimeNotice={null}><Wor
 const node = (selector: string) => document.querySelector<HTMLElement>(selector)!;
 const width = (element: Element) => Math.round(element.getBoundingClientRect().width);
 const centerY = (element: Element) => { const box = element.getBoundingClientRect(); return Math.round(box.top + box.height / 2); };
-const collapseKey = "pi-deck-sidebar-collapsed";
+const collapseKey = "pi-air-sidebar-collapsed";
 
 beforeEach(async () => {
   for (const key of [READER_WIDTH_KEY, SIDEBAR_WIDTH_KEY, collapseKey, APPEARANCE_STORAGE_KEY]) localStorage.removeItem(key);

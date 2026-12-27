@@ -11,7 +11,7 @@
 
 set -euo pipefail
 
-IMAGE="${IMAGE:-${REGISTRY_NAMESPACE:-pi-deck-local}/pi-deck-pwa}"
+IMAGE="${IMAGE:-${REGISTRY_NAMESPACE:-pi-air-local}/pi-air-pwa}"
 VERSION="${1:-}"
 PLATFORMS="linux/amd64,linux/arm64"
 BUILDER="multiarch"

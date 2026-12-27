@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import type { TimelineEvent, TimelinePartial } from "@/lib/pi-deck/protocol-v2/schema";
+import type { TimelineEvent, TimelinePartial } from "@/lib/pi-air/protocol-v2/schema";
 import type { TimelinePending, TimelineViewItem } from "./timeline-runtime";
 import { projectTimelineGaps, projectTimeline } from "./timeline-presentation";
 import { processGroups } from "@/components/pwa/process-groups";

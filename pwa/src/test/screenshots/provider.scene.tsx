@@ -1,6 +1,6 @@
 import { page as browser, userEvent } from 'vitest/browser';
 import { expect } from 'vitest';
-import type { ProviderOperation, ProviderQuota, ProviderSnapshot } from '@pi-deck/protocol/control';
+import type { ProviderOperation, ProviderQuota, ProviderSnapshot } from '@pi-air/protocol/control';
 import { ProviderManager } from '@/provider-manager';
 import { captureScene, prepareScene, sceneTest, renderScene } from './scenes';
 import { defaultSession, loginConversation, mountSessionWorkspace, ready } from './session-fixtures';

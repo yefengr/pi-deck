@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
-import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { ATTACHMENT_PREVIEW_MAX_BYTES, decodeServerFrameV2, publishedFileFromEvent } from '@pi-deck/protocol/session';
+import { parseSessionEntries, SessionManager } from '@earendil-works/pi-coding-agent';
+import { ATTACHMENT_PREVIEW_MAX_BYTES, decodeServerFrameV2, publishedFileFromEvent } from '@pi-air/protocol/session';
 import { TimelineHistoryPager } from '../dist/worker/timeline/history.js';
 import { TimelineRuntime } from '../dist/worker/timeline/runtime.js';
 import { createPublishFileTool } from '../dist/worker/files/publish-tool.js';
@@ -21,7 +21,7 @@ const JPEG = '/9j/4AAQSkZJRgABAgAAAQABAAD//gAPTGF2YzYzLjEuMTAxAP/bAEMACAQEBAQEBQ
 const EMIT_JPEG = `process.stdout.write(Buffer.from(${JSON.stringify(JPEG)}, 'base64'));`;
 
 async function fixture(t) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'deck-video-')));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'air-video-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const dirs = { tools: join(root, 'tools'), project: join(root, 'project'), agentDir: join(root, 'agent'), dataRoot: join(root, 'data') };
   await Promise.all(Object.values(dirs).map(dir => mkdir(dir)));
@@ -64,10 +64,10 @@ test('maximum JPEG survives confirmed native publication and history; oversized 
     const result = await publish.execute(call, { path }, undefined, undefined, { cwd: project, sessionManager: manager });
     assert.ok(!JSON.stringify(result).includes(poster.data));
     const id = result.details.publication_id;
-    assert.ok(!new TimelineRuntime().recover(manager).some(event => event.event_id === id));
+    assert.ok(!new TimelineRuntime(parseSessionEntries).recover(manager).some(event => event.event_id === id));
     manager.appendMessage({ role: 'toolResult', toolCallId: call, toolName: 'publish_file', ...result, isError: false, timestamp: 101 });
     const reopened = SessionManager.open(manager.getSessionFile());
-    const pager = new TimelineHistoryPager(reopened, session => new TimelineRuntime().recover(session));
+    const pager = new TimelineHistoryPager(reopened, session => new TimelineRuntime(parseSessionEntries).recover(session));
     const chunks = pager.sync({ requestId: 'sync', targetChannelId: 'device', leafId: reopened.getLeafId(), before: null });
     const events = chunks.flatMap(chunk => decodeServerFrameV2(chunk).events);
     const file = publishedFileFromEvent(events.find(event => event.event_id === id));

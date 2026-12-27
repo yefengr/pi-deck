@@ -2,12 +2,12 @@ import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import {
   gitBranchSchema, gitObjectIdSchema, worktreeCreateSchema, worktreeSummarySchema, type WorktreeCreate, type WorktreeRemoval,
-} from '@pi-deck/protocol/control';
+} from '@pi-air/protocol/control';
 import {
   createWorktree, inspectRemoveWorktree, isStrictlyWithin, listWorktrees, parseWorktreePorcelain, removeWorktree, WorktreeError,
   type CommandRunner, type RemoveWorktreeInspection, type WorktreeRecord,
 } from '@yefengr/pi-worktree/core';
-import { DeckError, type Project } from './store-types.js';
+import { AirError, type Project } from './store-types.js';
 import {
   checkMarkerPath, checkProjectDirectory, DIRECTORY_ARGS, directoryMissing, linkedDirectory, markerTime, repositoryPaths, worktreeIdentity,
 } from './worktree-git-identity.js';
@@ -20,17 +20,17 @@ export type GitTree = {
   dirty: boolean; unavailable?: boolean; createdAt: string;
 };
 
-const unavailable = () => new DeckError('worktree_unavailable');
-const conflict = () => new DeckError('worktree_conflict');
+const unavailable = () => new AirError('worktree_unavailable');
+const conflict = () => new AirError('worktree_conflict');
 
-function gitError(error: unknown): DeckError {
-  if (error instanceof DeckError) return error;
+function gitError(error: unknown): AirError {
+  if (error instanceof AirError) return error;
   if (!(error instanceof WorktreeError)) return unavailable();
   switch (error.stage) {
-    case 'hook-approval': return new DeckError('worktree_setup_required');
-    case 'before-create': case 'after-create': return new DeckError('worktree_setup_failed');
+    case 'hook-approval': return new AirError('worktree_setup_required');
+    case 'before-create': case 'after-create': return new AirError('worktree_setup_failed');
     case 'validation': case 'git-add': return conflict();
-    case 'remove': return new DeckError('worktree_unsafe');
+    case 'remove': return new AirError('worktree_unsafe');
     default: return unavailable();
   }
 }
@@ -156,7 +156,7 @@ export class WorktreeGit {
 
   async create(project: Project, input: WorktreeCreate, signal: AbortSignal): Promise<GitTree> {
     try {
-      if (!worktreeCreateSchema.safeParse(input).success) throw new DeckError('worktree_unsafe');
+      if (!worktreeCreateSchema.safeParse(input).success) throw new AirError('worktree_unsafe');
       const options = await this.context(project, signal);
       const created = await createWorktree({
         repoPath: project.cwd, name: input.name, mode: input.mode,
@@ -174,13 +174,13 @@ export class WorktreeGit {
   }
 
   // 核心不依赖 Host 错误码。拒绝删除时按最新可核验状态细分原因，不解析含路径的异常文本。
-  private async removalError(project: Project, tree: GitTree, error: unknown): Promise<DeckError> {
+  private async removalError(project: Project, tree: GitTree, error: unknown): Promise<AirError> {
     if (!(error instanceof WorktreeError) || error.stage !== 'remove') return gitError(error);
     try {
       const current = (await this.list(project)).trees.find(({ id }) => id === tree.id);
       if (!current || current.unavailable) return unavailable();
-      if (current.locked) return new DeckError('worktree_locked');
-      if (current.dirty) return new DeckError('worktree_dirty');
+      if (current.locked) return new AirError('worktree_locked');
+      if (current.dirty) return new AirError('worktree_dirty');
       if (current.head !== tree.head || current.branch !== tree.branch) return conflict();
       return gitError(error);
     } catch { return unavailable(); }

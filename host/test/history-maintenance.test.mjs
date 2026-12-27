@@ -14,12 +14,16 @@ import { checkOpenFiles, maintainUnknown } from '../../scripts/lib/history-maint
 import { buildHistory } from '../scripts/build-history.mjs';
 
 async function fixture(t) {
-  const home = await mkdtemp(join(await realpath(tmpdir()), 'deck-maintenance-'));
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'air-maintenance-'));
   t.after(() => rm(home, { recursive: true, force: true }));
-  const root = join(home, '.pi-deck'), sessions = join(home, '.pi', 'agent', 'sessions');
-  const plist = join(home, 'com.pi-deck.host.plist');
+  const productRoot = join(home, '.pi-air');
+  const root = join(productRoot, 'host'), agent = join(productRoot, 'agent');
+  const sessions = join(agent, 'sessions');
+  const plist = join(home, 'com.pi-air.host.plist');
   const file = join(root, 'state.json');
+  await mkdir(productRoot, { mode: 0o700 });
   await mkdir(sessions, { recursive: true });
+  await writeFile(join(agent, 'auth.json'), 'fixture Air credential', { mode: 0o600 });
   await writeFile(plist, 'isolated launch agent');
   const store = Store.init(root);
   const project_id = randomUUID();
@@ -41,7 +45,7 @@ async function fixture(t) {
   const original = await readFile(file);
   const output = [];
   const fixture = {
-    home, root, sessions, plist, file, row, original, output, version: '1.2.3', runtime: { pid: 42 },
+    home, root, agent, sessions, plist, file, row, original, output, version: '1.2.3', runtime: { pid: 42, uid: process.getuid() },
     loaded: false, extra: '', copies: 0, pkg: join(home, 'unused'),
     async cli(pkg, ...args) {
       assert.equal(pkg, fixture.pkg);
@@ -52,7 +56,7 @@ async function fixture(t) {
       if (command === '/bin/ps') return `42 1 node maintain-history.mjs\n${fixture.extra}`;
       assert.equal(command, '/bin/cp');
       assert.equal(args[0], '-cpPR');
-      assert.ok(args[1].startsWith(home + '/') && args[2].startsWith(home + '/.pi-deck-before-history-'));
+      assert.ok(args[1].startsWith(home + '/') && args[2].startsWith(home + '/.pi-air-before-history-'));
       fixture.copies++;
       if (process.platform === 'darwin') await promisify(execFile)(command, args);
       else await cp(args[1], args[2], { recursive: true });
@@ -83,11 +87,14 @@ test('在线预览只读；离线独占、完整备份、精确写入并防自�
   const body = await readFile(f.row.sessionPath);
   f.afterCopy = () => assert.throws(() => Store.open(f.root), /lock_busy/);
   await f.runMaintenance({ token, ...(process.platform === 'darwin' && { checkFiles: checkOpenFiles }) });
-  const folders = (await readdir(f.home)).filter(name => name.startsWith('.pi-deck-before-history-'));
+  const folders = (await readdir(f.home)).filter(name => name.startsWith('.pi-air-before-history-'));
   assert.equal(folders.length, 1);
   const dir = join(f.home, folders[0]);
   assert.deepEqual(await readFile(join(dir, 'host', 'state.json')), f.original);
   assert.deepEqual(await readFile(join(dir, 'sessions', `test_${f.row.session_id}.jsonl`)), body);
+  assert.equal(lstatSync(dir).mode & 0o777, 0o700);
+  assert.equal(lstatSync(join(dir, 'agent')).mode & 0o777, 0o700);
+  assert.equal(await readFile(join(dir, 'agent', 'auth.json'), 'utf8'), 'fixture Air credential');
   assert.deepEqual(await readFile(f.row.sessionPath), body);
   const expected = JSON.parse(f.original);
   for (const row of expected.slots.filter(x => x.state === 'unknown')) Object.assign(row, { state: 'stopped', stopRequested: true });
@@ -97,7 +104,7 @@ test('在线预览只读；离线独占、完整备份、精确写入并防自�
     assert.deepEqual(store.state.slots.slice(0, 3).map(canRestart), [false, false, true]);
   } finally { store.close(); }
   await f.runMaintenance({ token, confirm: () => assert.fail('no targets') });
-  assert.equal(f.copies, 3);
+  assert.equal(f.copies, 4);
 });
 
 test('混合旧登记：设备号变化 1、未登记 51、原件缺失 1、持久身份 5，只写停止标志', async t => {
@@ -157,7 +164,7 @@ test('拒绝过期清单、取消、并行持锁、其他写入者、未结束�
   await assert.rejects(f.runMaintenance({ token, confirm: async () => false }), /取消/);
   const store = Store.open(f.root);
   try { await assert.rejects(f.runMaintenance({ token }), /lock_busy/); } finally { store.close(); }
-  for (const extra of ['43 1 pi', `44 1 helper ${f.row.session_id}`]) {
+  for (const extra of ['43 1 pi', '43 1 /usr/bin/pi-air run', '43 1 /usr/bin/pi-deck run', `44 1 helper ${f.row.session_id}`]) {
     f.extra = extra;
     await assert.rejects(f.runMaintenance({ token }), /其他 Pi|引用/);
   }
@@ -166,7 +173,7 @@ test('拒绝过期清单、取消、并行持锁、其他写入者、未结束�
   await mkdir(reservations, { recursive: true });
   await writeFile(join(reservations, 'busy'), '');
   await assert.rejects(f.runMaintenance({ token }), /传输/);
-  await writeFile(join(f.root, 'deck.sock'), '');
+  await writeFile(join(f.root, 'air.sock'), '');
   await assert.rejects(f.runMaintenance({ token }), /socket/);
   assert.equal(f.copies, 0);
   await f.unchanged();
@@ -194,6 +201,9 @@ test('备份损坏、期间原件变更或出现写入者均不写入', async t 
   const token = await f.preview();
   f.afterCopy = async target => { if (target.endsWith('/host')) await writeFile(join(target, 'state.json'), '{}'); };
   await assert.rejects(f.runMaintenance({ token }), /备份/);
+  f.afterCopy = async target => { if (target.endsWith('/agent/auth.json')) await writeFile(target, 'damaged backup'); };
+  await assert.rejects(f.runMaintenance({ token }), /备份/);
+  assert.equal(await readFile(join(f.agent, 'auth.json'), 'utf8'), 'fixture Air credential');
   f.afterCopy = () => { f.extra = '44 1 pi'; };
   await assert.rejects(f.runMaintenance({ token }), /其他 Pi/);
   f.extra = '';
@@ -225,11 +235,17 @@ test('维护单文件在仓库外可独立运行，拒绝非法参数和管道�
   const f = await fixture(t);
   const entry = join(f.home, 'maintain-history.mjs');
   await buildHistory(entry);
-  const run = (...args) => spawnSync(process.execPath, [entry, ...args], {
-    cwd: f.home, env: { HOME: f.home, PI_SESSION_FILE: 'test', PATH: '/usr/bin:/bin' }, encoding: 'utf8', input: 'STOP 2\n',
+  const runWith = (env, ...args) => spawnSync(process.execPath, [entry, ...args], {
+    cwd: f.home, env: { HOME: f.home, PATH: '/usr/bin:/bin', ...env }, encoding: 'utf8', input: 'STOP 2\n',
   });
+  const run = (...args) => runWith({ PI_SESSION_FILE: 'test' }, ...args);
   assert.equal(run('--help').status, 0);
   assert.match(run('--help').stdout, /只读预览/);
+  for (const key of ['PI_DECK_DATA_ROOT', 'PI_DECK_ATTACHMENT_ROOT', 'PI_AIR_DATA_ROOT', 'PI_AIR_ATTACHMENT_ROOT']) {
+    const result = runWith({ [key]: '' }, 'unknown');
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /独立终端/);
+  }
   for (const args of [['unknown'], ['unknown', '--apply'], ['other'], ['unknown', '--force'], ['unknown', '--apply', await f.preview()]]) {
     const result = run(...args);
     assert.equal(result.status, 1);

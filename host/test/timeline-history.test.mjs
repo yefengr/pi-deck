@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { decodeServerFrameV2, encodeServerFrameV2, MAX_FRAGMENT_DECODE_BYTES, MAX_HISTORY_CHUNK_BYTES, MAX_WINDOW_DECODE_BYTES } from '@pi-deck/protocol/session';
+import { decodeServerFrameV2, encodeServerFrameV2, MAX_FRAGMENT_DECODE_BYTES, MAX_HISTORY_CHUNK_BYTES, MAX_WINDOW_DECODE_BYTES } from '@pi-air/protocol/session';
 import { TimelineHistoryPager } from '../dist/worker/timeline/history.js';
 
-const MARKER = 'pi-deck:timeline-history-test';
+const MARKER = 'pi-air:timeline-history-test';
 
 function marker(session, groupId) {
   session.appendCustomEntry(MARKER, { version: 2, group_id: groupId, kind: 'user' });

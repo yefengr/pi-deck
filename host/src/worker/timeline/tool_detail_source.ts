@@ -1,6 +1,6 @@
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
 import { boundedJsonByteLength, MAX_TOOL_DETAILS_BYTES, toolDetailsContentSchema, type ToolDetailsContent,
-  type ToolRef } from "@pi-deck/protocol/session";
+  type ToolRef } from "@pi-air/protocol/session";
 import { PUBLISHED_FILE_TOOL_NAME } from "../files/publications.js";
 import { MarkerSchemaV2, TIMELINE_MARKER_NAME } from "./marker.js";
 import type { TimelineRuntime } from "./runtime.js";

@@ -1,4 +1,4 @@
-import type { WorktreeSummary } from "@pi-deck/protocol/control";
+import type { WorktreeSummary } from "@pi-air/protocol/control";
 import { ControlClientError, ControlResponseError } from "@/lib/control/control-client";
 
 export function refLabel(tree: WorktreeSummary, en: boolean) {

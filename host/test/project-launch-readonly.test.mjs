@@ -65,7 +65,7 @@ const CODEX_MODEL = 'gpt-5.6-luna';
 
 for (const existingAuth of [true, false]) {
   test(`真实 SDK 零写盘、零外部命令，不污染父进程（${existingAuth ? '已有' : '缺失'} auth.json）`, async (t) => {
-    const home = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), 'deck-launch-readonly-'));
+    const home = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), 'air-launch-readonly-'));
     const agentDir = join(home, '.pi', 'agent');
     const cwd = join(home, 'project');
     fs.mkdirSync(join(agentDir, 'extensions'), { recursive: true });
@@ -96,7 +96,7 @@ for (const existingAuth of [true, false]) {
       ] }],
     }));
     if (existingAuth) fs.writeFileSync(join(agentDir, 'models-store.json'), '{}');
-    const store = Store.init(join(home, 'deck'));
+    const store = Store.init(join(home, 'air'));
     const { dev, ino } = fs.statSync(cwd, { bigint: true });
     const project_id = randomUUID();
     store.update((draft) => draft.projects.push({ project_id, cwd, name: 'Fixture', dev: String(dev), ino: String(ino) }));

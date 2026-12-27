@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { canonicalBase64Bytes, type OwnerRoute, type RouteToOwner } from "@pi-deck/protocol/outer";
-import type { AttachmentDescriptor, ClientFrame, ServerFrame } from "@pi-deck/protocol/session";
-import { encodeBase64 } from "../pi-deck/encoding";
-import type { PeerChannel } from "../pi-deck/peer-channel";
-import { decodeClientFrameV2, encodeServerFrameV2 } from "../pi-deck/protocol-v2";
-import type { RelayClient } from "../pi-deck/relay-client";
+import { canonicalBase64Bytes, type OwnerRoute, type RouteToOwner } from "@pi-air/protocol/outer";
+import type { AttachmentDescriptor, ClientFrame, ServerFrame } from "@pi-air/protocol/session";
+import { encodeBase64 } from "../pi-air/encoding";
+import type { PeerChannel } from "../pi-air/peer-channel";
+import { decodeClientFrameV2, encodeServerFrameV2 } from "../pi-air/protocol-v2";
+import type { RelayClient } from "../pi-air/relay-client";
 import { AttachmentComposer, type AttachmentReadyMessage } from "./attachment-composer";
 import type { AttachmentCapability } from "./attachment-upload-types";
 import { BackgroundSessions } from "./background-sessions";

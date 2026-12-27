@@ -1,5 +1,5 @@
-import { CONTROL_VERSION, worktreeCreateSchema, type SlotSummary, type WorktreeSummary } from '@pi-deck/protocol/control';
-import { DeckError, type Slot } from './store.js';
+import { CONTROL_VERSION, worktreeCreateSchema, type SlotSummary, type WorktreeSummary } from '@pi-air/protocol/control';
+import { AirError, type Slot } from './store.js';
 import type { Delegation, WorkerMessage } from './supervisor-ipc.js';
 import type { ManagedWorktreeActor, WorktreeService } from './worktree-service.js';
 
@@ -23,7 +23,7 @@ function describe(error: unknown) {
     missing_credentials: '所选模型的凭据不可用', unauthorized: '请求未经授权', stale: '授权已失效或请求已取消',
     request_conflict: '已有操作或预留，请先核对原操作结果',
   };
-  return (error instanceof DeckError && reasons[error.code]) || '无法确认执行结果，请先核对工作树和会话列表，不要重复操作';
+  return (error instanceof AirError && reasons[error.code]) || '无法确认执行结果，请先核对工作树和会话列表，不要重复操作';
 }
 
 /** 工具返回阶段性结果，不让模型把目录存在、实例就绪和收到首条消息混为一谈。 */
@@ -45,7 +45,7 @@ export async function runWorktreeTool(service: WorktreeService, call: WorktreeCa
       const self = slot.workspace?.worktreeId === request.worktreeId ? { slot, stop: source.stopSelf } : undefined;
       const result = await service.write(actor, { ...fields, type: 'remove_worktree', worktree_id: target.tree.id,
         head: target.tree.head, branch: target.tree.branch, confirmed: request.confirmed, delete_branch: request.deleteBranch }, signal, self);
-      if (!('branch_status' in result)) throw new DeckError('request_conflict');
+      if (!('branch_status' in result)) throw new AirError('request_conflict');
       const status = { preserved: '已保留本地分支', deleted: '已删除本地分支', 'not-applicable': '无本地分支', failed: '本地分支删除失败' };
       return { text: `工作树已移除，${status[result.branch_status]}。`, details: result };
     }
@@ -55,7 +55,7 @@ export async function runWorktreeTool(service: WorktreeService, call: WorktreeCa
       setup_hook_blob_id: request.setupHookBlobId });
     if (!create.success) return { text: '分支或起始引用参数无效，尚未创建工作树。' };
     const result = await service.write(actor, { ...fields, type: 'create_worktree', worktree: create.data }, signal);
-    if ('branch_status' in result) throw new DeckError('request_conflict');
+    if ('branch_status' in result) throw new AirError('request_conflict');
     tree = result;
     signal.throwIfAborted();
     child = await source.start(tree, { provider: request.provider ?? call.model.provider, model: request.model ?? call.model.model,

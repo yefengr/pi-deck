@@ -4,7 +4,7 @@ import { DEFAULT_TEXT_SIZE, TEXT_SIZE_STORAGE_KEY, isPwaTextSize, resolveTextSiz
 
 describe("text size preference", () => {
   test("accepts only the three supported tiers", () => {
-    expect(TEXT_SIZE_STORAGE_KEY).toBe("pi-deck-text-size");
+    expect(TEXT_SIZE_STORAGE_KEY).toBe("pi-air-text-size");
     expect(resolveTextSize("standard")).toBe("standard");
     expect(resolveTextSize("large")).toBe("large");
     expect(resolveTextSize("xlarge")).toBe("xlarge");

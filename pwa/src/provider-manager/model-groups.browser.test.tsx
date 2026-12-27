@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import { providerOperationSchema, type ProviderOperation, type ProviderResult, type ProviderSnapshot } from '@pi-deck/protocol/control';
+import { providerOperationSchema, type ProviderOperation, type ProviderResult, type ProviderSnapshot } from '@pi-air/protocol/control';
 import { setLanguagePreference } from '@/lib/i18n/locale';
 import { renderPwa } from '@/test/browser/render';
 import { ProviderManager, type Page } from './index';

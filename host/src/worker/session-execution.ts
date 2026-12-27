@@ -1,5 +1,5 @@
 import type { EventBus } from '@earendil-works/pi-coding-agent';
-import type { ServerFrame } from '@pi-deck/protocol/session';
+import type { ServerFrame } from '@pi-air/protocol/session';
 import type { TimelineRuntime } from './timeline/runtime.js';
 
 /** 一个原生会话一条总线。只汇总各扩展的忙闲，不接管它们的执行或通知。 */

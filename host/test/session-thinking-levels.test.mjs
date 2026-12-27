@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { decodeServerFrameV2, encodeServerFrameV2, MAX_FRAME_BYTES, MAX_ID_CHARS, MODEL_LIST_LIMIT } from '@pi-deck/protocol/session';
+import { decodeServerFrameV2, encodeServerFrameV2, MAX_FRAME_BYTES, MAX_ID_CHARS, MODEL_LIST_LIMIT } from '@pi-air/protocol/session';
 import { loadSdkThinkingApi } from '../dist/worker/model-thinking-levels.js';
 import { managers } from '../dist/worker/runtime.js';
 import { executeSession } from '../dist/worker/session.js';

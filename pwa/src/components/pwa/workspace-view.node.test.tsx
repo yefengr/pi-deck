@@ -133,7 +133,7 @@ test("keeps brand above scrolling navigation and computer selection plus setting
   const settings = html.match(/<button[^>]*aria-label="Open settings"[^>]*>/)?.[0] ?? "";
 
   expect(html).toContain("pwa-navigation-content");
-  expect(html).toMatch(/class="pwa-sidebar-brand"[\s\S]*Pi Deck/);
+  expect(html).toMatch(/class="pwa-sidebar-brand"[\s\S]*Pi Air/);
   expect(html).not.toContain("pwa-sidebar-head");
   expect(chooser).toMatch(/pwa-device-trigger/);
   expect(pair).toBe("");
@@ -302,7 +302,7 @@ test("shows direct pairing in an unpaired sidebar and uses structured main empty
   expect(sidebarHtml).not.toContain("Online Pi");
   expect(sidebarHtml).toContain('aria-label="Open settings"');
   expect(unpairedHtml).toContain("No computers paired yet");
-  expect(unpairedHtml).toContain("<code>pi-deck pair</code>");
+  expect(unpairedHtml).toContain("<code>pi-air pair</code>");
   expect(unpairedHtml).toMatch(/aria-label="Copy command"/);
   expect(unpairedHtml).toMatch(/data-variant="filled"[^>]*>[\s\S]*Start pairing/);
   expect(noPiHtml).toContain("No Pi online");

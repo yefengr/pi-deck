@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "playwright/test";
-import { parseTimelineEventV2, parseTimelinePartialV2 } from "@pi-deck/protocol/session";
+import { parseTimelineEventV2, parseTimelinePartialV2 } from "@pi-air/protocol/session";
 import { composer, inner, observeWire, pairPage, prepareContext, startLiveSession, startWorld } from "./fixture";
 
 const WAKE_MARKER = "fixture-model-switch-notification";

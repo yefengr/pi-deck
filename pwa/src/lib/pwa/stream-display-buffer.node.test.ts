@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 import { StreamDisplayBuffer } from "./stream-display-buffer";
-import type { TimelineEvent, TimelinePartial } from "../pi-deck/protocol-v2/schema";
+import type { TimelineEvent, TimelinePartial } from "../pi-air/protocol-v2/schema";
 import type { TimelinePending, TimelineViewItem } from "./timeline-runtime";
 import { projectTimeline } from "./timeline-presentation";
 import { ThinkingTextParser } from "./thinking-text-parser";

@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { launchWireModelSchema, projectLaunchSchema, type LaunchWireModel, type ProviderSelection } from '@pi-deck/protocol/control';
+import { launchWireModelSchema, projectLaunchSchema, type LaunchWireModel, type ProviderSelection } from '@pi-air/protocol/control';
 
 const previewSchema = projectLaunchSchema.shape.provider_preview.unwrap();
 const channelSchema = launchWireModelSchema.shape.channel.unwrap();

@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
-import { PROTOCOL_VERSION } from "@pi-deck/protocol/outer";
-import type { OwnerRoute } from "@pi-deck/protocol/outer";
+import { PROTOCOL_VERSION } from "@pi-air/protocol/outer";
+import type { OwnerRoute } from "@pi-air/protocol/outer";
 import { generateOwnerKeyPair } from "./crypto";
 import * as crypto from "./crypto";
 import { encodeBase64 } from "./encoding";

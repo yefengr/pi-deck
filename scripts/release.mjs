@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { buildRelease, deployProduction, releaseTargets } from './lib/release-deploy.mjs';
+import { checkHost, hasManagedEnvironment } from './lib/release-host.mjs';
 import { mergeRelease, run } from './lib/release-pr.mjs';
 import { acceptStaging, checkPublic } from './lib/release-standard.mjs';
 
@@ -36,15 +37,12 @@ async function main() {
   const { mode, host, stagingOnly, mergeOnly } = options;
   if (mode === 'standard' && process.platform !== 'darwin') throw new Error('完整本机验证需要 macOS。');
   if (!mergeOnly && (host || mode === 'standard') && (process.platform !== 'darwin' || !process.stdin.isTTY || !process.stdout.isTTY ||
-      process.env.PI_SESSION_ID || process.env.PI_DECK_DATA_ROOT)) {
+      hasManagedEnvironment(process.env))) {
     throw new Error('常规验收或升级本机 Host 需要从 Mac 独立终端执行。');
   }
   const targets = mergeOnly ? undefined : releaseTargets(mode);
-  if (host && !stagingOnly) {
-    const { checkHost } = await import('./lib/release-host.mjs');
-    await checkHost(targets.production.PI_DECK_DEFAULT_RELAY_URL);
-  }
-  const scratch = mkdtempSync(join(tmpdir(), 'pi-deck-release-'));
+  if (host && !stagingOnly) await checkHost(targets.production.PI_AIR_DEFAULT_RELAY_URL);
+  const scratch = mkdtempSync(join(tmpdir(), 'pi-air-release-'));
   // 私有父目录隔离临时数据；源码需要在非 root 容器中可读。
   process.umask(0o022);
   const cwd = join(scratch, 'source');

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { decodeServerFrameV2, encodeServerFrameV2, TOOL_DETAIL_LEASE_MS } from '@pi-deck/protocol/session';
+import { decodeServerFrameV2, encodeServerFrameV2, TOOL_DETAIL_LEASE_MS } from '@pi-air/protocol/session';
 import { PushQueue } from '../dist/worker/push-queue.js';
 import { ToolDetailService } from '../dist/worker/timeline/tool_detail_service.js';
 import { toolDetailStore } from '../dist/worker/timeline/tool_detail_store.js';

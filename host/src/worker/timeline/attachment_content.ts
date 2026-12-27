@@ -4,8 +4,8 @@ import {
   ATTACHMENT_METADATA_TYPE, ATTACHMENT_MESSAGE_TYPE,
   attachmentMetadataSchema, attachmentMessageBindingSchema,
   MAX_TEXT_CHARS, MAX_ARRAY_ITEMS, type AttachmentMetadata,
-} from "@pi-deck/protocol/session";
-import type { ClientFrame, JsonValue, TimelineEvent } from "@pi-deck/protocol/session";
+} from "@pi-air/protocol/session";
+import type { ClientFrame, JsonValue, TimelineEvent } from "@pi-air/protocol/session";
 
 export function userContentBlocks(content: unknown): JsonValue[] {
   if (typeof content === "string") return [{ type: "text", text: content }];

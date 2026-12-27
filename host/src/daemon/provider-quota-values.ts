@@ -1,4 +1,4 @@
-import { providerQuotaSchema, type ProviderQuota, type QuotaFailureReason } from '@pi-deck/protocol/control';
+import { providerQuotaSchema, type ProviderQuota, type QuotaFailureReason } from '@pi-air/protocol/control';
 
 export type QuotaValue = ProviderQuota['value'];
 export type QuotaKind = Extract<QuotaValue['kind'], 'codex' | 'deepseek' | 'sub2api'>;

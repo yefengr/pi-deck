@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { controlEventFitsRelayFrame } from '@pi-deck/protocol/control';
+import { controlEventFitsRelayFrame } from '@pi-air/protocol/control';
 import { id, api, apiKey, apiRoute, group, balance, page, setup, until } from './quota-business-fixture.mjs';
 
 const first = id(1), second = id(2), g1 = id(101), g2 = id(102);

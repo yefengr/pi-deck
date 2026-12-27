@@ -1,5 +1,5 @@
-import { MAX_ID_CHARS, MAX_QUEUED_MESSAGES } from "../pi-deck/protocol-v2/schema";
-import type { ClientFrame, ServerFrame } from "../pi-deck/protocol-v2/frames";
+import { MAX_ID_CHARS, MAX_QUEUED_MESSAGES } from "../pi-air/protocol-v2/schema";
+import type { ClientFrame, ServerFrame } from "../pi-air/protocol-v2/frames";
 import type { QueuedCancellation, TimelinePending, TimelineRuntimeChange, TimelineScope } from "./timeline-runtime";
 import type { QueueItem } from "./timeline-queue-snapshot";
 

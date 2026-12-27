@@ -1,6 +1,6 @@
-import { decodeBase64, encodeBase64 } from "../pi-deck/encoding";
-import type { PeerChannel } from "../pi-deck/peer-channel";
-import type { RelayClient } from "../pi-deck/relay-client";
+import { decodeBase64, encodeBase64 } from "../pi-air/encoding";
+import type { PeerChannel } from "../pi-air/peer-channel";
+import type { RelayClient } from "../pi-air/relay-client";
 import type { PwaEndpointRecord } from "./db";
 
 export type ConnectionContext = {

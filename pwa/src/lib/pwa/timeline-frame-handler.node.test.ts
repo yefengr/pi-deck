@@ -3,7 +3,7 @@ import { TimelineRuntime, type TimelineScope } from "./timeline-runtime";
 import { receiveTimelineFrame } from "./timeline-frame-handler";
 import { mergeTimelineEvents, TimelineStoreConflictError } from "./timeline-store";
 import type { TimelineEventFragmentAssembler } from "./timeline-transfer";
-import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
+import type { TimelineEvent } from "../pi-air/protocol-v2/schema";
 
 vi.mock("./timeline-store", () => ({
   mergeTimelineEvents: vi.fn(async () => {}),

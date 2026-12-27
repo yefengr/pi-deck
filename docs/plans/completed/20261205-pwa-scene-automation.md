@@ -119,7 +119,7 @@ README 按真实用户旅程重排为 5 节：**1. 启动、安装与配对 → 
 ## 7. 模块四：按需本地交互录屏与慢放审阅页
 
 ### 7.1 保留真实 `PeerChannel`，由共享假 Relay 统一承载 `control` 与 `session` 路由
-实查 [peer-channel.ts](../../../pwa/src/lib/pi-deck/peer-channel.ts)（91 行纯协议帧编解码适配器，无加密状态），因此**无需 mock `PeerChannel`**：
+实查 [peer-channel.ts](../../../pwa/src/lib/pi-air/peer-channel.ts)（91 行纯协议帧编解码适配器，无加密状态），因此**无需 mock `PeerChannel`**：
 - **共享层无 `vi.mock` 依赖**：`pwa/src/test/screenshots/shared/` 提供纯 TypeScript 合成数据与 `MemoryRelayClient`，在 `sendRoute(route)` 中同时处理 `purpose === "control"`（Control v1）与 `purpose === "session"`（Session v2，含 `session_hello` 握手、时间线回放、`tool_details_request`、`published_file` 原件读取、状态订阅、模型/思考与队列帧）。
 - **双端接入方式**：Vitest 截图通过 `vi.mock("@/lib/pi-deck/relay-client")` 委托给 `MemoryRelayClient`（或保留旧夹具渐进迁移）；录屏侧通过独立 `pwa/vite.recordings.config.ts` 的 `resolve.alias` 将 `@/lib/pi-deck/relay-client` 指向同一个 `MemoryRelayClient`（不改动 `vite.config.ts` 与生产构建），保留真实 `PeerChannel`、`PwaApp`、`PwaAppShell`、`SettingsPage` 与全局 `PwaOperationNotifications`。
 - **全分辨率录制与首帧零点对齐**：`record-pwa-flows.mjs` 优先使用 Playwright `page.screencast`（原生输出 WebM 与帧时间戳，可精准对齐视频首帧为时间零点）；同时显式锁定桌面 `1440×900`、移动触屏 `390×844`（`isMobile: true`、`hasTouch: true`，避免默认 `800×800` 缩放），开启 `reducedMotion: "no-preference"` 与 `timezoneId: "Asia/Shanghai"`。

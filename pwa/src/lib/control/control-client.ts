@@ -6,7 +6,7 @@ import {
   encodeControlRequest,
   matchesControlResponse,
   matchesSessionResourceResponse,
-} from "@pi-deck/protocol/control";
+} from "@pi-air/protocol/control";
 import type {
   ControlEvent,
   ControlRequest,
@@ -26,9 +26,9 @@ import type {
   WorktreePage,
   WorktreeRemoval,
   WorktreeSummary,
-} from "@pi-deck/protocol/control";
-import { identitySchema, tokenSchema, uuidSchema } from "@pi-deck/protocol/outer";
-import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
+} from "@pi-air/protocol/control";
+import { identitySchema, tokenSchema, uuidSchema } from "@pi-air/protocol/outer";
+import type { OwnerRoute, RouteToOwner } from "@pi-air/protocol/outer";
 import { ProviderQuotaSubscription, QuotaTransportDisconnected, type ProviderQuotaHandle } from "./provider-quota-subscription";
 
 /** 单次控制请求的等待上限；超时只表示结果未知，调用方应通过 operation ledger 查询。 */
@@ -228,7 +228,7 @@ export class ControlClient {
     return response.result;
   }
 
-  async providers(projectId:string, operation:import('@pi-deck/protocol/control').ProviderOperation) {
+  async providers(projectId:string, operation:import('@pi-air/protocol/control').ProviderOperation) {
     const fetchPage = async (op:typeof operation) => {
       const response=await this.send({type:'provider_manage',operation:op,project_id:assertUuid(projectId,'projectId'),control_version:CONTROL_VERSION,request_id:newToken('request'),channel_id:this.channelIdValue},'provider_manage_result');
       if(response.status==='error')throw new ControlResponseError(response.error.code,'配置操作失败');
@@ -286,7 +286,7 @@ export class ControlClient {
     return { refresh: () => subscription.refresh(), close };
   }
 
-  async inspectProjectLaunch(projectId: string, provider_selection?: import("@pi-deck/protocol/control").ProviderSelection,
+  async inspectProjectLaunch(projectId: string, provider_selection?: import("@pi-air/protocol/control").ProviderSelection,
     worktreeId?: string, skipBranch = false): Promise<OkResult<"inspect_project_launch_result">> {
     const response = await this.send(
       {
@@ -303,7 +303,7 @@ export class ControlClient {
     return response.result;
   }
 
-  async listProjectModels(projectId: string, cursor?: string,provider_selection?:import("@pi-deck/protocol/control").ProviderSelection): Promise<OkResult<"list_project_models_result">> {
+  async listProjectModels(projectId: string, cursor?: string,provider_selection?:import("@pi-air/protocol/control").ProviderSelection): Promise<OkResult<"list_project_models_result">> {
     const response = await this.send(
       {
         type: "list_project_models", provider_selection,
@@ -471,7 +471,7 @@ export class ControlClient {
     return () => { this.resourceListeners.delete(listener); };
   }
 
-  async startSlot(projectId: string, requestId: string, worktreeId?: string, selection?: import("@pi-deck/protocol/control").StartModelOptions): Promise<OperationResult> {
+  async startSlot(projectId: string, requestId: string, worktreeId?: string, selection?: import("@pi-air/protocol/control").StartModelOptions): Promise<OperationResult> {
     const response = await this.send(
       {
         type: "start_slot", ...selection,

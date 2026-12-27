@@ -1,4 +1,4 @@
-import type { WorkspaceSwitchFrame } from "@pi-deck/protocol/session";
+import type { WorkspaceSwitchFrame } from "@pi-air/protocol/session";
 import { getMessages } from "@/lib/i18n";
 import { attachmentTargetKey, type AttachmentComposer } from "./attachment-composer";
 import type { OperationNotificationController } from "./operation-notifications";

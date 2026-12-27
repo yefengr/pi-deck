@@ -19,7 +19,7 @@ export function renderSceneReadme() {
     return `**${width} × ${height}**（PNG ${scenePixelSize(layout).join(" × ")}）`;
   };
   const lines = [
-    "# Pi Deck PWA 界面截图",
+    "# Pi Air PWA 界面截图",
     "",
     "<!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->",
     "",
@@ -123,7 +123,7 @@ function main(args) {
   else if (args.length === 0) {
     id = `run-${Date.now()}-${randomUUID()}`;
     const result = spawnSync("pnpm", ["exec", "vitest", "run", "--config", "vitest.scenes.config.ts"], {
-      cwd: pwaRoot, env: { ...process.env, PI_DECK_SCENE_STAGING_RUN: id }, stdio: "inherit",
+      cwd: pwaRoot, env: { ...process.env, PI_AIR_SCENE_STAGING_RUN: id }, stdio: "inherit",
     });
     if (result.status !== 0) throw new Error(`截图采集失败；正式目录保持原样。Staging: ${stagePath(id)}`, { cause: result.error });
   } else throw new Error("用法：sync-pwa-scenes.mjs [--check | --commit-staging <run-id>]");

@@ -3,12 +3,12 @@ import Dexie from "dexie";
 import { Profiler } from "react";
 import { flushSync } from "react-dom";
 import { page, userEvent } from "vitest/browser";
-import { decodeControlRequest, decodePairRequest, encodeControlEvent, encodeControlResponse, encodePairOk, type ControlResponse, type LaunchWireModel, type ProjectModelChoice, type ProviderBinding, type ProviderQuotaEvent, type ProviderSnapshot, type SlotSummary } from "@pi-deck/protocol/control";
-import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
-import { SESSION_RELOAD_BUSY, SESSION_RELOAD_FAILED, SESSION_WITHDRAW_QUEUE_NOT_EMPTY, type ClientFrame, type ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
-import type { ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
-import { generateOwnerKeyPair, publicKeyToRelayId } from "@/lib/pi-deck/crypto";
-import type { OwnerKeyPair } from "@/lib/pi-deck/types";
+import { decodeControlRequest, decodePairRequest, encodeControlEvent, encodeControlResponse, encodePairOk, type ControlResponse, type LaunchWireModel, type ProjectModelChoice, type ProviderBinding, type ProviderQuotaEvent, type ProviderSnapshot, type SlotSummary } from "@pi-air/protocol/control";
+import type { OwnerRoute, RouteToOwner } from "@pi-air/protocol/outer";
+import { SESSION_RELOAD_BUSY, SESSION_RELOAD_FAILED, SESSION_WITHDRAW_QUEUE_NOT_EMPTY, type ClientFrame, type ServerFrame } from "@/lib/pi-air/protocol-v2/frames";
+import type { ThinkingLevel, WireModel } from "@/lib/pi-air/types";
+import { generateOwnerKeyPair, publicKeyToRelayId } from "@/lib/pi-air/crypto";
+import type { OwnerKeyPair } from "@/lib/pi-air/types";
 import { setLanguagePreference } from "@/lib/i18n";
 import { toStoredKey } from "@/lib/pwa/runtime";
 import { displayOrder } from '@/lib/pwa/display-snapshot';
@@ -23,7 +23,7 @@ import { APPEARANCE_STORAGE_KEY } from "@/lib/ui/appearance";
 import { resetTextSizeStateForTest, TEXT_SIZE_STORAGE_KEY } from "@/lib/ui/text-size";
 import { makeTimelineScopeId, mergeTimelineEvents, saveTimelineSessionDetails } from "@/lib/pwa/timeline-store";
 import { NEW_SESSION_DRAFT_KEY } from "@/lib/pwa/new-session-draft";
-import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES, ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, type AttachmentDescriptor } from "@pi-deck/protocol/session";
+import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES, ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, type AttachmentDescriptor } from "@pi-air/protocol/session";
 import { DEFAULT_CONTROL_TIMEOUT_MS, SLOT_LAUNCH_TIMEOUT_MS } from "@/lib/control/control-client";
 import { OPERATION_CONFIRMATION_TIMEOUT_MS } from "@/lib/pwa/operation-feedback";
 import { HistoryReadBudget } from "@/lib/pwa/history-read-budget";
@@ -88,7 +88,7 @@ function replyControl(relay: TestRelay, route: OwnerRoute, response: ControlResp
   relay.emit("route", reply);
 }
 
-vi.mock("@/lib/pi-deck/relay-client", () => ({
+vi.mock("@/lib/pi-air/relay-client", () => ({
   RelayClient: class implements TestRelay {
     state = "idle";
     ownerId: string;
@@ -180,7 +180,7 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
   },
 }));
 
-vi.mock("@/lib/pi-deck/peer-channel", () => ({
+vi.mock("@/lib/pi-air/peer-channel", () => ({
   PeerChannel: class implements TestChannel {
     channelId: string;
     frames: ClientFrame[] = [];
@@ -197,14 +197,14 @@ vi.mock("@/lib/pi-deck/peer-channel", () => ({
 }));
 
 const metadata = document.createElement("meta");
-metadata.name = "pi-deck-default-relay-url";
+metadata.name = "pi-air-default-relay-url";
 beforeEach(async () => {
   metadata.content = "http://127.0.0.1:8787"; document.head.append(metadata);
   setLanguagePreference("en");
-  window.localStorage.removeItem("pi-deck-sidebar-collapsed");
+  window.localStorage.removeItem("pi-air-sidebar-collapsed");
   window.localStorage.removeItem(DRAFT_STORAGE_KEY);
-  window.localStorage.removeItem("pi-deck-workspace-project");
-  window.localStorage.removeItem("pi-deck-workspace-computer-filter");
+  window.localStorage.removeItem("pi-air-workspace-project");
+  window.localStorage.removeItem("pi-air-workspace-computer-filter");
   window.sessionStorage.clear();
   harness.relays.length = 0; harness.channels.length = 0; harness.slots = [slot]; harness.paginate = false; harness.deferStart = false; harness.secondProjects = "empty";
   harness.extraProject = false; harness.deferSlots = false; harness.deferModelPages = false; harness.deferLaunchCommands = false; harness.launchCatalogFailure = false;
@@ -4229,7 +4229,7 @@ test("computer filter preserves the live channel and draft, and only preselects 
     await expect.element(live).toHaveValue("Keep my live draft");
     expect(channel.closed).toBe(false);
     expect(harness.channels).toHaveLength(1);
-    expect(JSON.parse(localStorage.getItem("pi-deck-workspace-computer-filter")!)).toBe(SECOND_DEVICE);
+    expect(JSON.parse(localStorage.getItem("pi-air-workspace-computer-filter")!)).toBe(SECOND_DEVICE);
     await screen.getByTestId("chat-new").click();
     const computer = screen.getByTestId("chat-target-computer");
     await expect.element(computer).toHaveTextContent("computer-B");
@@ -4294,7 +4294,7 @@ test("filter and rename update navigation without moving an open offline history
 
 test("restoring an offline computer filter never silently launches on another computer", async () => {
   await addSecondComputer();
-  localStorage.setItem("pi-deck-workspace-computer-filter", JSON.stringify(SECOND_DEVICE));
+  localStorage.setItem("pi-air-workspace-computer-filter", JSON.stringify(SECOND_DEVICE));
   harness.slots = [];
   const screen = await renderPwa(<PwaApp />);
   try {
@@ -4324,7 +4324,7 @@ test("restoring an offline computer filter never silently launches on another co
 });
 
 test("a removed computer filter resets after the paired devices finish loading", async () => {
-  const key = "pi-deck-workspace-computer-filter";
+  const key = "pi-air-workspace-computer-filter";
   localStorage.setItem(key, JSON.stringify(SECOND_DEVICE));
   const screen = await mountNewWorkspace();
   try {

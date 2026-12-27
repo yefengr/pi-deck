@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { AgentSession, ResourceDiagnostic, ResourceLoader } from '@earendil-works/pi-coding-agent';
-import { SESSION_RELOAD_BUSY, SESSION_RELOAD_FAILED, type ClientFrame, type ServerFrame } from '@pi-deck/protocol/session';
+import { SESSION_RELOAD_BUSY, SESSION_RELOAD_FAILED, type ClientFrame, type ServerFrame } from '@pi-air/protocol/session';
 
 export type ReloadRequest = Extract<ClientFrame, { type: 'session_reload' }>;
 type ReloadOutcome = 'completed' | typeof SESSION_RELOAD_BUSY | typeof SESSION_RELOAD_FAILED;

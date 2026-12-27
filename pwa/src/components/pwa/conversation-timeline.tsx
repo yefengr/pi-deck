@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
-import { publishedFileFromEvent, type AttachmentPreview } from "@pi-deck/protocol/session";
+import { publishedFileFromEvent, type AttachmentPreview } from "@pi-air/protocol/session";
 import { MarkdownContent } from "./timeline-content";
 import { WorktreeTurnLinks } from "./session-worktree-context";
 import { CopyButton } from "./copy-button";
@@ -36,7 +36,7 @@ import { TIMELINE_GEOMETRY_EVENT } from "@/lib/pwa/use-timeline-viewport";
 type TimelineReader = ProcessReaderSelection
   | { kind: "summary"; key: string; sessionId: string; trigger: HTMLButtonElement }
   | { kind: "file"; file: FileSource; poster?: AttachmentPreview; trigger: HTMLButtonElement; scopeToken: object };
-const historyKeys = { tool: "piDeckToolReader", thinking: "piDeckThinkingReader", summary: "piDeckSummaryReader", file: "piDeckFileReader" };
+const historyKeys = { tool: "piAirToolReader", thinking: "piAirThinkingReader", summary: "piAirSummaryReader", file: "piAirFileReader" };
 
 type ConversationTimelineProps = {
   sourceKey?: string;

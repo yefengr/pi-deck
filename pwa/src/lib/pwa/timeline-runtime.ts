@@ -1,7 +1,7 @@
-import type { ClientFrame, ServerFrame } from "../pi-deck/protocol-v2/frames";
-import type { TimelineEvent, TimelinePartial } from "../pi-deck/protocol-v2/schema";
-import { ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_MESSAGE_BYTES, attachmentDescriptorSchema, type AttachmentDescriptor } from "../pi-deck/protocol-v2/schema";
-import { parseTimelineEventV2, parseTimelinePartialV2 } from "../pi-deck/protocol-v2/codec";
+import type { ClientFrame, ServerFrame } from "../pi-air/protocol-v2/frames";
+import type { TimelineEvent, TimelinePartial } from "../pi-air/protocol-v2/schema";
+import { ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_MESSAGE_BYTES, attachmentDescriptorSchema, type AttachmentDescriptor } from "../pi-air/protocol-v2/schema";
+import { parseTimelineEventV2, parseTimelinePartialV2 } from "../pi-air/protocol-v2/codec";
 import { TIMELINE_RECENT_LIMIT } from "./timeline-reconnect";
 import { partialMessageIdentity } from "./timeline-identity";
 import { isToolSummary, matchesToolFormalMessage as matchesFormalMessage, preserveToolInline } from "./tool-details-inline";

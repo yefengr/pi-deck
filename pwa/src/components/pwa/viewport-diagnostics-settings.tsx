@@ -23,7 +23,7 @@ export function ViewportDiagnosticsSettings({ online }: { online: boolean }) {
       url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
       const link = document.createElement("a");
       link.href = url;
-      link.download = "pi-deck-viewport.json";
+      link.download = "pi-air-viewport.json";
       document.body.append(link);
       try { link.click(); } finally { link.remove(); }
     } catch { setSaveFailed(true); }

@@ -14,7 +14,7 @@ const device: PwaDeviceRecord = {
   hostname: "office",
 };
 const endpoints: PwaEndpointRecord[] = [
-  { id: "endpoint-main", deviceId: device.deviceId, endpointId: "main", runtimeInstanceId: "runtime-main", name: "Office Pi", cwd: "/work/pi-deck", online: true, updatedAt: 1 },
+  { id: "endpoint-main", deviceId: device.deviceId, endpointId: "main", runtimeInstanceId: "runtime-main", name: "Office Pi", cwd: "/work/pi-air", online: true, updatedAt: 1 },
 ];
 const history: TimelineSessionSummary = {
   id: "saved-history",
@@ -64,7 +64,7 @@ test("renders a full-height left navigation Drawer with one scrolling navigation
   const titleId = html.match(/aria-labelledby="([^"]+)"/)?.[1];
   expect(titleId).toBeTruthy();
   expect(html).toContain(`id="${titleId}"`);
-  expect(html).toContain("Pi Deck");
+  expect(html).toContain("Pi Air");
   expect(html).toContain(" · Workspace");
   expect(html).toContain("pwa-session-sheet-head");
   expect(html).toContain("pwa-session-sheet-body");

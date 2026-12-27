@@ -10,7 +10,7 @@ import { SessionResources } from '../dist/worker/session-resources.js';
 import { WorkspaceActivity } from '../dist/worker/workspace-activity.js';
 
 function managerFor(t) {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), 'deck-idle-'));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'air-idle-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const manager = SessionManager.create(process.cwd(), root);
   manager.appendModelChange('fixture', 'model');
@@ -122,7 +122,7 @@ test('延迟投递、重试、压缩、工具和 SDK 私有队列均阻止回收
 test('放弃的上传过期后，无新请求也会重新宣布会话空闲', async t => {
   const uploadIdleMs = 30 * 60_000;
   const manager = managerFor(t);
-  const root = mkdtempSync(join(realpathSync(tmpdir()), 'deck-idle-upload-'));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'air-idle-upload-'));
   const sent = [];
   const resources = new SessionResources(manager, root, () => true, () => idle.changed());
   const pristine = pristineLeaf(manager);

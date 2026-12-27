@@ -24,12 +24,12 @@ test("真实 PWA 上传并下载原件；扩展弹窗取消后会话仍可发送
     await expect(composer).toBeEnabled();
     await composer.fill("/fixture-dialog");
     await send.click();
-    await expect(page.getByText("Pi Deck 暂不支持此扩展弹窗，已安全取消。", { exact: true })).toBeVisible();
+    await expect(page.getByText("Pi Air 暂不支持此扩展弹窗，已安全取消。", { exact: true })).toBeVisible();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     expect(world.inputs).toHaveLength(inputBaseline);
 
-    const name = "deck-attachment-fixture.txt";
-    const content = Buffer.from("附件原件字节\nDeck synthetic file\n");
+    const name = "air-attachment-fixture.txt";
+    const content = Buffer.from("附件原件字节\nAir synthetic file\n");
     await expect.poll(() => wire.received.some((frame) => inner(frame)?.type === "attachment_capabilities")).toBe(true);
     await page.getByRole("button", { name: "Pi 命令", exact: true }).click();
     const commands = page.getByRole("region", { name: "Pi 命令", exact: true });
@@ -49,7 +49,7 @@ test("真实 PWA 上传并下载原件；扩展弹窗取消后会话仍可发送
     await expect(page.locator(".pwa-message-list").getByText("local fixture", { exact: true })).toBeVisible();
     await card.click();
     const reader = page.getByRole("region", { name, exact: true });
-    await expect(reader).toContainText("Deck synthetic file");
+    await expect(reader).toContainText("Air synthetic file");
     const save = reader.locator(`a[download="${name}"]`);
     await expect(save).toBeVisible();
     const [download] = await Promise.all([page.waitForEvent("download"), save.click()]);

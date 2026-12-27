@@ -1,7 +1,8 @@
 import { realpath } from 'node:fs/promises';
-import { basename, dirname, resolve } from 'node:path';
+import { homedir, userInfo } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { SessionManager } from '@earendil-works/pi-coding-agent';
-import { fileReferencePath, type FileReference } from '@pi-deck/protocol/session';
+import { fileReferencePath, type FileReference } from '@pi-air/protocol/session';
 import remarkGfm from 'remark-gfm';
 import remarkParse from 'remark-parse';
 import remarkRehype from 'remark-rehype';
@@ -33,13 +34,22 @@ export type PrivateRoots = { agentDir: string; dataRoot: string };
 
 /** Daemon 不继承 Worker 的环境配置。显式引用与链接目标都要检查，兼顾大小写不敏感的卷。 */
 export function assertPublicSource(path: string, roots: PrivateRoots): void {
-  const parent = dirname(path).toLowerCase();
+  const parent = dirname(resolve(path)).toLowerCase();
   const name = basename(path).toLowerCase();
-  if ((parent === roots.agentDir.toLowerCase() && ['auth.json', 'models.json', 'provider-manager.json'].includes(name)) ||
-      (parent === roots.dataRoot.toLowerCase() && ['identity.json', 'state.json'].includes(name)) ||
-      (basename(parent) === '.ssh' && /^id_/u.test(name) && !name.endsWith('.pub'))) {
-    throw new FileAccessError('permission_denied');
+  if (basename(parent) === '.ssh' && /^id_/u.test(name) && !name.endsWith('.pub')) throw new FileAccessError('permission_denied');
+  const userFile = ['auth.json', 'models.json', 'provider-manager.json', 'settings.json'].includes(name);
+  const hostFile = ['identity.json', 'state.json', 'settings.json', 'worker-env.json'].includes(name) ||
+    /^state\.(?:before-apfs-|rebind-).+\.json$/u.test(name);
+  if (!userFile && !hostFile) return;
+  // 只比较路径，不打开其他产品的配置。隔离 HOME 也不能使账户目录中的凭据变成可交付文件。
+  const users = [roots.agentDir];
+  const stores = [roots.dataRoot];
+  for (const home of new Set([homedir(), userInfo().homedir])) {
+    users.push(join(home, '.pi-air', 'agent'), join(home, '.pi', 'agent'));
+    stores.push(join(home, '.pi-air', 'host'), join(home, '.pi-deck'));
   }
+  const matches = (dir: string) => resolve(dir).toLowerCase() === parent;
+  if ((userFile && users.some(matches)) || (hostFile && stores.some(matches))) throw new FileAccessError('permission_denied');
 }
 
 export async function resolveFileReference(timeline: TimelineRuntime, manager: SessionManager, reference: FileReference,

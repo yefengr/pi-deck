@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { providerSnapshotSchema } from '@pi-deck/protocol/control';
+import { providerSnapshotSchema } from '@pi-air/protocol/control';
 import { quotaTargets } from '../dist/daemon/provider-quota-targets.js';
 import { quotaValue } from '../dist/daemon/provider-quota-values.js';
 import { id, api, apiRoute, codexRoute, group, balance } from './quota-business-fixture.mjs';

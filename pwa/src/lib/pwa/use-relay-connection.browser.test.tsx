@@ -2,7 +2,7 @@ import { act as reactAct, useCallback, useLayoutEffect, useState } from "react";
 import { render } from "vitest-browser-react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { ConnectionViewState } from "@/components/pwa/workspace-view";
-import type { ControlFrame, OwnerKeyPair, RelayClientState } from "@/lib/pi-deck/types";
+import type { ControlFrame, OwnerKeyPair, RelayClientState } from "@/lib/pi-air/types";
 import type { ConnectionIssueKind } from "./connection-hint";
 import type { PwaDeviceRecord } from "./db";
 import { reconnectDelayMs } from "./reconnect-state";
@@ -56,7 +56,7 @@ const fake = vi.hoisted(() => {
   }
   return { FakeRelay, clients, order };
 });
-vi.mock("@/lib/pi-deck/relay-client", () => ({ RelayClient: fake.FakeRelay }));
+vi.mock("@/lib/pi-air/relay-client", () => ({ RelayClient: fake.FakeRelay }));
 
 const relayUrl = "ws://127.0.0.1:3000";
 const identity: OwnerKeyPair = { privateKey: new Uint8Array(32), publicKey: new Uint8Array(32) };

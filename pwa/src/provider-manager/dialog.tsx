@@ -2,7 +2,7 @@ import { Button, Modal, NativeSelect, Stack, TextInput } from '@mantine/core';
 import { useState, type ReactNode } from 'react';
 import { useI18n } from '@/lib/i18n';
 import { useLabels, type Group } from './routes';
-import { quotaTemplateSchema, type ProviderResult, type QuotaTemplate } from '@pi-deck/protocol/control';
+import { quotaTemplateSchema, type ProviderResult, type QuotaTemplate } from '@pi-air/protocol/control';
 
 type Authorization = Extract<ProviderResult, { authorization: unknown }>['authorization'];
 

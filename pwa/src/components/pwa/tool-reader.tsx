@@ -140,7 +140,7 @@ export function ToolReader({ value: sourceValue, sourceKey, status: statusOverri
   const TypeIcon = action ? TOOL_TYPE_ICONS[action.icon] : null;
   return <ReaderShell opened={opened} onClose={close} onExitTransitionEnd={onExitTransitionEnd} onEnterTransitionEnd={() => setEntered(true)}
     title={title} titleNode={action ? <span className="pwa-reader-heading">{TypeIcon ? <TypeIcon size={16} aria-hidden="true" /> : null}<span className="pwa-reader-verb">{action.kind === "generic" ? value!.tool : action.label}</span>{action.kind !== "generic" ? <span className="pwa-reader-object">{object}</span> : null}</span> : undefined}
-    closeLabel={t.tools.closeReader} historyKey="piDeckToolReader" describedBy="pwa-tool-reader-description"
+    closeLabel={t.tools.closeReader} historyKey="piAirToolReader" describedBy="pwa-tool-reader-description"
     actions={<><span id="pwa-tool-reader-description" className={`pwa-tool-reader-status pwa-tool-status-${status}${preparing ? " pwa-tool-status-preparing" : ""}`} role="status" title={statusLabel} aria-live="polite" aria-atomic="true"><StatusIcon status={status} /><span className="pwa-sr-only">{statusLabel}</span></span>
       {reader.actions}</>}>
     <div className="pwa-tool-reader-scroll" ref={setScrollNode} aria-busy={opened && (!entered || phase === "loading")} onScroll={event => {

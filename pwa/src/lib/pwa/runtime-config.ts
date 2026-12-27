@@ -1,4 +1,4 @@
-export const DEFAULT_RELAY_META_NAME = "pi-deck-default-relay-url";
+export const DEFAULT_RELAY_META_NAME = "pi-air-default-relay-url";
 
 /** 部署入口只公开地址；拒绝 URL 解析器会容忍的空白、凭据和注入字符。 */
 export function validateDefaultRelayUrl(value: string): string {

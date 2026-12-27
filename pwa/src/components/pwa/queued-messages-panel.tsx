@@ -3,7 +3,7 @@ import { QueuedMessages, type QueuedMessageView } from "./queued-messages";
 import type { UploadPresentation } from "./user-message";
 import type { QueuedRestoreView } from "./use-queued-restore";
 import { useI18n, type Messages } from "@/lib/i18n";
-import type { PeerChannel } from "@/lib/pi-deck/peer-channel";
+import type { PeerChannel } from "@/lib/pi-air/peer-channel";
 import { QUEUED_INSERTION_CONFIRMATION_TIMEOUT_MS, type TimelinePending, type TimelineRuntime, type TimelineRuntimeChange, type TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { isQueuedMessage } from "@/lib/pwa/queued-message-display";
 

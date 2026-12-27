@@ -1,5 +1,5 @@
-import { MAX_DISPLAY_NAME_BYTES } from "@pi-deck/protocol/outer";
-import { MAX_COMPACT_INSTRUCTIONS_CHARS } from "@pi-deck/protocol/session";
+import { MAX_DISPLAY_NAME_BYTES } from "@pi-air/protocol/outer";
+import { MAX_COMPACT_INSTRUCTIONS_CHARS } from "@pi-air/protocol/session";
 import { expect, test } from "vitest";
 import { matchCommands, parseCompactCommand, parseSessionNameCommand, parseSessionReloadCommand, slashCommandPrefix } from "./composer-slash-commands";
 

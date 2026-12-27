@@ -252,7 +252,7 @@ test("applies the PWA mobile layout without clipping action content", async () =
     expect(button.scrollWidth).toBeLessThanOrEqual(button.clientWidth);
   }
 
-  await expect.element(screen.getByRole("heading", { name: "Clear this browser's Pi Deck identity, pairings, and history?", exact: true })).toBeVisible();
+  await expect.element(screen.getByRole("heading", { name: "Clear this browser's Pi Air identity, pairings, and history?", exact: true })).toBeVisible();
   await expect.element(screen.getByText("This cannot be undone.")).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Clear local data" })).toBeVisible();
 });

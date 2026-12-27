@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import type { AttachmentDescriptor } from "@pi-deck/protocol/session";
+import type { AttachmentDescriptor } from "@pi-air/protocol/session";
 import { AttachmentComposer, attachmentTargetKey, type AttachmentUploadPort, type AttachmentReadyMessage } from "./attachment-composer";
 import type { TimelineScope } from "./timeline-runtime";
 import type { SubmitOutcome } from "./message-submission";

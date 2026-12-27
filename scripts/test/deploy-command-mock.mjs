@@ -19,6 +19,10 @@ function ssh() {
   if (command === 'uname -m') return out(process.env.MOCK_ARCH ?? 'x86_64');
   assert.ok(command.startsWith('bash -s -- ') || command.startsWith('umask 077; cat > '));
   assert.ok(command.includes(`${root}/remote`));
+  if (command.startsWith("bash -s -- 'apply' ") && process.env.MOCK_APPLY_CONFLICT) {
+    const dir = /^bash -s -- 'apply' '([^']+)' /.exec(command)[1];
+    writeFileSync(join(dir, '.pwa-versions'), 'unclaimed\n');
+  }
   const result = spawnSync('/bin/bash', ['-c', command], {
     stdio: 'inherit', env: { ...process.env, MOCK_SIDE: 'remote' },
   });
@@ -28,7 +32,7 @@ function ssh() {
 function scp() {
   const [target, path] = args.at(-1).split(':');
   assert.equal(target, 'deploy-example@your-ssh-alias');
-  assert.ok(path.startsWith(`${root}/remote/`) && path.includes('/.deploy-lock/pi-deck-deploy.'));
+  assert.ok(path.startsWith(`${root}/remote/`) && path.includes('/.deploy-lock/pi-air-deploy.'));
   copyFileSync(args.at(-2), path);
 }
 
@@ -38,8 +42,10 @@ function curl() {
   const url = new URL(args.at(-1));
   assert.equal(url.protocol, 'https:');
   const relay = url.pathname === '/health';
-  const expected = process.env.MOCK_META ?? 'wss://deck-relay-stg.example.com';
-  writeFileSync(option('--output'), relay ? '{"ok":true}' : `<head><meta name="pi-deck-default-relay-url" content="${expected}" />${process.env.MOCK_EXTRA_META ?? ''}</head>`);
+  const stagingMeta = 'wss://air-relay-stg.example.com';
+  const expected = url.hostname === 'air-stg.example.com' && process.env.MOCK_USE_STAGING_META === '1'
+    ? stagingMeta : process.env.MOCK_META ?? stagingMeta;
+  writeFileSync(option('--output'), relay ? '{"ok":true}' : `<head><meta name="pi-air-default-relay-url" content="${expected}" />${process.env.MOCK_EXTRA_META ?? ''}</head>`);
   process.stdout.write((relay ? process.env.MOCK_RELAY_CODE : process.env.MOCK_PWA_CODE) ?? '200');
 }
 
@@ -91,8 +97,12 @@ function docker() {
     return sync();
   }
   if (group === 'container' && action === 'ls') {
-    const project = args.includes('--filter') ? option('--filter').split('=').at(-1) : undefined;
-    return out(Object.entries(db.containers).filter(([, value]) => !project || value.project === project).map(([name]) => name).join('\n'));
+    const filter = args.includes('--filter') ? option('--filter') : '';
+    const project = filter.startsWith('label=com.docker.compose.project=') ? filter.split('=').at(-1) : undefined;
+    const namePattern = filter.startsWith('name=') ? new RegExp(filter.slice('name='.length)) : undefined;
+    assert.ok(!filter || project || namePattern, `unexpected container filter: ${filter}`);
+    return out(Object.entries(db.containers).filter(([name, value]) =>
+      (!project || value.project === project) && (!namePattern || namePattern.test(`/${name}`))).map(([name]) => name).join('\n'));
   }
   if (group === 'container' && action === 'inspect') {
     const container = db.containers[ref];
@@ -108,14 +118,14 @@ function docker() {
     assert.equal(tool, process.env.MOCK_STANDALONE === '1' ? 'docker-compose' : 'docker');
     const project = option('--project-name');
     const config = Object.fromEntries(readFileSync(option('--env-file'), 'utf8').trim().split('\n').map((line) => line.split('=')));
-    assert.equal(process.env.PI_DECK_DEFAULT_RELAY_URL, undefined, 'inherited env must not override Compose env file');
+    assert.equal(process.env.PI_AIR_DEFAULT_RELAY_URL, undefined, 'inherited env must not override Compose env file');
     assert.match(readFileSync(option('--file'), 'utf8'), new RegExp(`^name: ${project}\n`));
     if (args.includes('config')) return;
     for (const flag of ['-d', '--no-deps', '--pull', '--wait']) assert.ok(args.includes(flag));
     assert.equal(option('--pull'), 'never');
     for (const service of args.slice(args.indexOf('--wait-timeout') + 2)) {
       const version = config[`${service.toUpperCase()}_VERSION`];
-      const name = `${config.IMAGE_NAMESPACE}/pi-deck-${service}-${config.DEPLOY_ENVIRONMENT}:${version}`;
+      const name = `${config.IMAGE_NAMESPACE}/pi-air-${service}-${config.DEPLOY_ENVIRONMENT}:${version}`;
       assert.ok(db.images[name]);
       db.containers[`${project}-${service}`] = { project, image: db.images[name].id };
     }

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
-import { decodeControlResponse, encodeControlResponse } from '@pi-deck/protocol/control';
+import { decodeControlResponse, encodeControlResponse } from '@pi-air/protocol/control';
 import { executeControl } from '../dist/daemon/control.js';
 import { PersistentIdentities } from '../dist/daemon/filesystem-identity.js';
 import { ProjectLaunchBindings } from '../dist/daemon/project-launch-bindings.js';
@@ -20,14 +20,14 @@ const CREATED = '2026-01-01T00:00:00Z';
 const SYSTEM_PATH = '/usr/bin:/bin';
 
 function setup(t, customPath) {
-  const home = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), 'deck-launch-preview-'));
+  const home = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), 'air-launch-preview-'));
   const cwd = join(home, 'project');
   const agentDir = join(home, 'pi', 'agent');
   const managed = join(home, 'pi', 'worktrees');
   for (const path of [cwd, agentDir, managed]) fs.mkdirSync(path, { recursive: true });
   const env = { HOME: home, PATH: SYSTEM_PATH, GIT_CONFIG_NOSYSTEM: '1', LC_ALL: 'C' };
   const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { env, encoding: 'utf8' }).trim();
-  const store = Store.init(join(home, 'deck'));
+  const store = Store.init(join(home, 'air'));
   const { dev, ino } = fs.statSync(cwd, { bigint: true });
   const project = { project_id: randomUUID(), name: 'Fixture', cwd, dev: String(dev), ino: String(ino) };
   store.update((draft) => {

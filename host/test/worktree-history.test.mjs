@@ -5,9 +5,9 @@ import { mkdir, mkdtemp, open, readFile, realpath, rename, rm, symlink, truncate
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { CONTROL_VERSION, HISTORY_SNAPSHOT_TTL_MS, controlResponseFitsRelayFrame } from '@pi-deck/protocol/control';
-import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, PUBLISHED_FILE_TYPE } from '@pi-deck/protocol/session';
+import { parseSessionEntries, SessionManager } from '@earendil-works/pi-coding-agent';
+import { CONTROL_VERSION, HISTORY_SNAPSHOT_TTL_MS, controlResponseFitsRelayFrame } from '@pi-air/protocol/control';
+import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, PUBLISHED_FILE_TYPE } from '@pi-air/protocol/session';
 import { readSessionHistory, verifySessionHistory } from '../dist/daemon/worktree-history.js';
 import { TIMELINE_MARKER, TimelineRuntime } from '../dist/worker/timeline/runtime.js';
 
@@ -19,7 +19,7 @@ const identity = (path) => {
 };
 
 async function fixture(t, build = (manager) => manager.appendMessage(user('message')), options = {}) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'deck-worktree-history-')));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'air-worktree-history-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const sessionsRoot = join(root, 'sessions');
   const worktree = join(root, 'trees', 'example');
@@ -82,7 +82,7 @@ test('工作目录已删除仍只读投影原生当前分支、正式序号、�
     session.appendCustomEntry('private', { secret: '扩展私有内容' });
     session.appendCustomEntry(TIMELINE_MARKER, { version: 2, kind: 'run_end', status: 'complete', group_id: 'g' });
   });
-  const nativeEvents = new TimelineRuntime().recover(manager);
+  const nativeEvents = new TimelineRuntime(parseSessionEntries).recover(manager);
   const before = await readFile(path);
   const mtime = lstatSync(path, { bigint: true }).mtimeNs;
   await rm(worktree, { recursive: true });
@@ -97,7 +97,7 @@ test('工作目录已删除仍只读投影原生当前分支、正式序号、�
   assert.equal(page.events.at(-1).kind, 'run_end');
   assert.ok(page.events.some((event) => event.payload?.custom_type === PUBLISHED_FILE_TYPE));
   assert.ok(page.events.some((event) => event.blocks?.[0]?.text?.includes('picture.png')));
-  assert.doesNotMatch(JSON.stringify(page), /不可见的旁支|扩展私有内容|private-attachment|source_path|deck-worktree-history-/);
+  assert.doesNotMatch(JSON.stringify(page), /不可见的旁支|扩展私有内容|private-attachment|source_path|air-worktree-history-/);
   assert.deepEqual(await readFile(path), before);
   assert.equal(lstatSync(path, { bigint: true }).mtimeNs, mtime);
   assert.equal(existsSync(worktree), false);
@@ -136,7 +136,7 @@ test('完整控制帧预算内由锚点向后分页；多字节超长事件分�
     assert.ok(cursors.size < 20);
   } while (cursor);
   assert.ok(parts.length > 2);
-  assert.deepEqual(events, new TimelineRuntime().recover(manager));
+  assert.deepEqual(events, new TimelineRuntime(parseSessionEntries).recover(manager));
 });
 
 test('游标只对同一 Owner、槽位及文件快照有效；叶子不变的原地修改也必须拒绝', async (t) => {
@@ -274,7 +274,7 @@ test('默认最新段、末条锚点和双向相邻区间连续，检查点核�
   const { read, manager } = await fixture(t, (session) => {
     for (let index = 1; index <= 100; index++) session.appendMessage(user(`message ${index}`));
   });
-  const native = new TimelineRuntime().recover(manager);
+  const native = new TimelineRuntime(parseSessionEntries).recover(manager);
   const checkpoint = { event_seq: 10, event_id: native[9].event_id };
   const latest = await read({ checkpoint });
   assert.equal(latest.checkpoint_match, true);
@@ -429,7 +429,7 @@ test('首次构建限制源文件大小，超预算在投影前拒绝', async (t
 test('独立核验会构建整段快照，解析失败、投影期间撤权或原件变动均拒绝', async (t) => {
   for (const change of ['corrupt', 'revoked', 'modified']) {
     const { verify, manager, path, state } = await fixture(t);
-    const event = new TimelineRuntime().recover(manager)[0];
+    const event = new TimelineRuntime(parseSessionEntries).recover(manager)[0];
     const checkpoint = { event_seq: 1, event_id: event.event_id };
     if (change === 'corrupt') {
       await writeFile(path, `${await readFile(path, 'utf8')}\n{`);
@@ -453,7 +453,7 @@ test('分片帧装得下但拼回的事件不可解码，不能作为可回读�
     session.appendMessage(user('first'));
     session.appendMessage(user('checkpoint'));
   });
-  const events = new TimelineRuntime().recover(manager);
+  const events = new TimelineRuntime(parseSessionEntries).recover(manager);
   const checkpoint = { event_seq: 2, event_id: events[1].event_id };
   // 模拟原生投影保留了不符合线上事件约束的字段。只有完整拼回时业务端才能发现。
   t.mock.method(TimelineRuntime.prototype, 'recover', () => [
@@ -468,6 +468,6 @@ test('核验不能以末条检查点匹配掩盖前段超出重组预算', async
     session.appendMessage({ ...assistant(''), content: Array.from({ length: 33 }, () => ({ type: 'text', text: 'x'.repeat(1024 * 1024) })) });
     session.appendMessage(user('small checkpoint'));
   });
-  const event = new TimelineRuntime().recover(manager).at(-1);
+  const event = new TimelineRuntime(parseSessionEntries).recover(manager).at(-1);
   await assert.rejects(verify({ event_seq: event.event_seq, event_id: event.event_id }), { code: 'capacity' });
 });

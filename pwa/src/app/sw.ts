@@ -30,13 +30,13 @@ const appUrl = new URL("/app", self.location.origin).href;
 const entries = self.__SW_MANIFEST;
 const appEntry = entries?.find((entry): entry is PrecacheEntry => typeof entry !== "string" && entry.url === "app");
 // 旧 SW 的导航缓存不携带运行时配置；新构建也不读取上一个构建的导航 HTML。
-const appCacheName = `pi-deck-runtime-app-${appEntry?.revision ?? "unversioned"}`;
+const appCacheName = `pi-air-runtime-app-${appEntry?.revision ?? "unversioned"}`;
 
 const serwist = new Serwist({
-  cacheId: "pi-deck",
+  cacheId: "pi-air",
   precacheEntries: entries,
   precacheOptions: {
-    cacheName: "pi-deck-runtime-precache",
+    cacheName: "pi-air-runtime-precache",
     plugins: [{
       // HTML revision 来自构建，但正文由容器注入；每次安装重新获取 /app。
       cachedResponseWillBeUsed: async ({ request, event, cachedResponse }) =>
@@ -62,7 +62,7 @@ serwist.registerCapture(isAppNavigation, new NetworkFirst({
   }],
 }));
 for (const route of precacheRoutes) serwist.registerRoute(route);
-serwist.registerCapture(isStaticAsset, new CacheFirst({ cacheName: "pi-deck-static" }));
+serwist.registerCapture(isStaticAsset, new CacheFirst({ cacheName: "pi-air-static" }));
 serwist.registerCapture(isDynamicRequest, new NetworkOnly());
 
 // 接管时用本次安装的入口覆盖导航缓存，避免升级交接复用旧环境 metadata。

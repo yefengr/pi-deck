@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import type { LaunchWireModel } from "@pi-deck/protocol/control";
+import type { LaunchWireModel } from "@pi-air/protocol/control";
 import { confirmedLaunchConfig, launchConfigFrame, launchConfigurationNeedsReadback, type LaunchConfigReply } from "./launch-configuration";
 import type { TimelineScope } from "./timeline-runtime";
 

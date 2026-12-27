@@ -6,8 +6,8 @@ import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { parseStagingArgs, restrictBrowser, runStaging } from '../lib/release-staging.mjs';
 
-const args = ['https://deck.stage.test', 'wss://relay.stage.test', process.execPath];
-const macText = 'Pi Deck staging browser test';
+const args = ['https://air.stage.test', 'wss://relay.stage.test', process.execPath];
+const macText = 'Pi Air staging browser test';
 const macSlot = { state: 'ready', session_id: 'mac-session', runtime_instance_id: 'mac-runtime' };
 const phoneSlot = { state: 'ready', session_id: 'ios-session', runtime_instance_id: 'ios-runtime' };
 const macOwner = { short_id: 'mac-owner' };
@@ -81,15 +81,15 @@ function setup(t, { approval = 'PASS', phone = 'complete', mac = 'complete', cle
 }
 
 test('只接受 HTTPS PWA 与根路径 WSS Relay，规范化 origin', () => {
-  assert.deepEqual(parseStagingArgs(['https://Deck.Stage.Test:443/app/', 'wss://Relay.Stage.Test:443/', process.execPath]),
+  assert.deepEqual(parseStagingArgs(['https://Air.Stage.Test:443/app/', 'wss://Relay.Stage.Test:443/', process.execPath]),
     { pwaOrigin: args[0], appUrl: `${args[0]}/app`, relayOrigin: args[1], bin: process.execPath });
   for (const invalid of [
-    ['http://deck.stage.test', args[1], args[2]],
-    ['https://deck.stage.test/another', args[1], args[2]],
-    ['https://deck.stage.test/app?', args[1], args[2]],
-    ['https://deck.stage.test/app\n', args[1], args[2]],
-    ['https://user:secret@deck.stage.test', args[1], args[2]],
-    ['https://deck.stage.test\\', args[1], args[2]],
+    ['http://air.stage.test', args[1], args[2]],
+    ['https://air.stage.test/another', args[1], args[2]],
+    ['https://air.stage.test/app?', args[1], args[2]],
+    ['https://air.stage.test/app\n', args[1], args[2]],
+    ['https://user:secret@air.stage.test', args[1], args[2]],
+    ['https://air.stage.test\\', args[1], args[2]],
     [args[0], 'ws://relay.stage.test', args[2]],
     [args[0], 'wss://relay.stage.test/#', args[2]],
     [args[0], 'wss://relay.stage.test/anything', args[2]],
@@ -149,7 +149,7 @@ test('人工取消、EOF、超时或撤权失败均不放行', async (t) => {
 });
 
 test('只在验收成功后以独占权限写入十进制人工等待毫秒数', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'deck-staging-timing-'));
+  const dir = await mkdtemp(join(tmpdir(), 'air-staging-timing-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const timingPath = join(dir, 'duration');
   const first = setup(t, { approval: 'cancel' });

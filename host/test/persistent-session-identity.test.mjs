@@ -26,7 +26,7 @@ function shiftedDevice(identity) {
 }
 
 function setup(t) {
-  const scratch = mkdtempSync(join(realpathSync(tmpdir()), 'deck-persistent-'));
+  const scratch = mkdtempSync(join(realpathSync(tmpdir()), 'air-persistent-'));
   const cwd = join(scratch, 'project');
   const agentDir = join(scratch, 'agent');
   const sessions = join(agentDir, 'sessions');

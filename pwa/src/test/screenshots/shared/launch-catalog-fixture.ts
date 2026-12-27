@@ -1,4 +1,4 @@
-import type { ControlRequest, ControlResponse, LaunchWireCommand, LaunchWireModel, ProjectModelChoice } from "@pi-deck/protocol/control";
+import type { ControlRequest, ControlResponse, LaunchWireCommand, LaunchWireModel, ProjectModelChoice } from "@pi-air/protocol/control";
 
 export const DEMO_LAUNCH_MODEL: LaunchWireModel = {
   provider: "demo", id: "atlas-pro", name: "Atlas Pro", reasoning: true, context_window: 200_000, vision: true,

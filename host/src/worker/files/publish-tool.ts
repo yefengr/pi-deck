@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { statSync } from 'node:fs';
 import type { SessionManager, ToolDefinition } from '@earendil-works/pi-coding-agent';
-import { PUBLISHED_FILE_TYPE } from '@pi-deck/protocol/session';
+import { PUBLISHED_FILE_TYPE } from '@pi-air/protocol/session';
 import { Type } from 'typebox';
 import { publicationDataSchema, PUBLISHED_FILE_TOOL_NAME, withPublicationPoster } from './publications.js';
 import type { PublicationInspection } from './reader.js';

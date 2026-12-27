@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
-import type { ProviderOperation, ProviderResult, ProviderSnapshot } from '@pi-deck/protocol/control';
+import type { ProviderOperation, ProviderResult, ProviderSnapshot } from '@pi-air/protocol/control';
 import { useLabels } from './routes';
 
 type Auth = Extract<ProviderResult, { authorization: unknown }>['authorization'];

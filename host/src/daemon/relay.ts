@@ -3,13 +3,13 @@ import { Agent as HttpAgent } from 'node:http';
 import { Agent as HttpsAgent } from 'node:https';
 import { hostname } from 'node:os';
 import WebSocket from 'ws';
-import { CONTROL_VERSION, decodeControlRequest, decodePairRequest, encodeControlEvent, encodeControlResponse, encodePairOk } from '@pi-deck/protocol/control';
-import { decodeOuter, encodeOuter, LIMITS, PAIRING_TTL_MAX_MS, PAIRING_TTL_MIN_MS, PROTOCOL_VERSION, type Endpoint, type OuterFrame, type RouteToHost } from '@pi-deck/protocol/outer';
-import { encodeServerFrameV2, TOOL_DETAILS_CAPABILITY, type ClientFrame, type ServerFrame } from '@pi-deck/protocol/session';
+import { CONTROL_VERSION, decodeControlRequest, decodePairRequest, encodeControlEvent, encodeControlResponse, encodePairOk } from '@pi-air/protocol/control';
+import { decodeOuter, encodeOuter, LIMITS, PAIRING_TTL_MAX_MS, PAIRING_TTL_MIN_MS, PROTOCOL_VERSION, type Endpoint, type OuterFrame, type RouteToHost } from '@pi-air/protocol/outer';
+import { encodeServerFrameV2, TOOL_DETAILS_CAPABILITY, type ClientFrame, type ServerFrame } from '@pi-air/protocol/session';
 import { decodeSession, sessionError } from '../worker/session.js';
 import { executeControl, type ControlContext } from './control.js';
 import { sanitizeDisplayName } from './display-name.js';
-import { DeckError, type Slot } from './store.js';
+import { AirError, type Slot } from './store.js';
 
 const ACK_TIMEOUT_MS = 5_000;
 const HEARTBEAT_TIMEOUT_MS = 2 * LIMITS.heartbeatMs;
@@ -63,7 +63,7 @@ export function relayUrl(raw: string): URL {
   const url = new URL(raw);
   const loopback = ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname);
   if (url.username || url.password || url.search || url.hash || url.pathname !== '/' ||
-      (url.protocol !== 'wss:' && !(url.protocol === 'ws:' && loopback))) throw new DeckError('invalid_relay_url');
+      (url.protocol !== 'wss:' && !(url.protocol === 'ws:' && loopback))) throw new AirError('invalid_relay_url');
   return url;
 }
 
@@ -136,16 +136,16 @@ export class RelayLink {
     try {
       encodeOuter('hostToRelay', this.snapshot(control, endpoints));
       encodeOuter('relayToOwner', { type: 'device_state', device_id: this.ctx.store.state.deviceId, online: true, control_runtime_id: control, endpoints });
-    } catch { throw new DeckError('capacity'); }
+    } catch { throw new AirError('capacity'); }
   }
 
   createOffer(ttlMs: number = LIMITS.pairingTtlMs): { code: string; expires_at: number } {
     const gen = this.generation;
-    if (gen?.phase !== 'ready') throw new DeckError('relay_offline');
-    if (!Number.isSafeInteger(ttlMs) || ttlMs < PAIRING_TTL_MIN_MS || ttlMs > PAIRING_TTL_MAX_MS) throw new DeckError('invalid_ttl');
+    if (gen?.phase !== 'ready') throw new AirError('relay_offline');
+    if (!Number.isSafeInteger(ttlMs) || ttlMs < PAIRING_TTL_MIN_MS || ttlMs > PAIRING_TTL_MAX_MS) throw new AirError('invalid_ttl');
     const code = Array.from(randomBytes(8), (byte) => PAIR_ALPHABET[byte & 31]!).join('');
     const expiresAt = Date.now() + ttlMs;
-    if (!this.send(gen, { type: 'pairing_offer', control_runtime_id: gen.control, code, expires_at: expiresAt })) throw new DeckError('relay_offline');
+    if (!this.send(gen, { type: 'pairing_offer', control_runtime_id: gen.control, code, expires_at: expiresAt })) throw new AirError('relay_offline');
     this.offer = { code, expiresAt, generation: gen };
     return { code, expires_at: expiresAt };
   }
@@ -298,13 +298,13 @@ export class RelayLink {
     if (route.target.kind === 'session' && route.traffic_class !== 'control') {
       const request = decodeSession(route.ct);
       try {
-        if (!this.registerPush(gen, route, request)) throw new DeckError('capacity');
+        if (!this.registerPush(gen, route, request)) throw new AirError('capacity');
         return this.ctx.supervisor.session(route.target.endpoint_id, route.target.runtime_instance_id, {
           ownerId: route.source_owner_id, ct: route.ct, trafficClass: route.traffic_class, heartbeat: request.type === 'ping',
           onOutput: (ct) => this.output(gen, route, permit, outputClass ?? 'normal', ct),
         });
       } catch (error) {
-        if (!(error instanceof DeckError) || !['capacity', 'stale', 'slot_unknown', 'not_found'].includes(error.code)) throw error;
+        if (!(error instanceof AirError) || !['capacity', 'stale', 'slot_unknown', 'not_found'].includes(error.code)) throw error;
         const busy = error.code === 'capacity';
         const reply: ServerFrame = request.type === 'user_message' ? {
           protocol_version: 2, type: 'user_message_status', session_id: request.session_id, leaf_id: request.leaf_id,

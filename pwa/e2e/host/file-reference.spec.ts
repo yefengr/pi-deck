@@ -235,7 +235,7 @@ test("会话文件链接只在点击后取回原件，重开读取最新版本�
     await reportLink.tap();
     await expect(page.locator(".pwa-reference-wait")).toBeVisible();
     await expect(reader).toHaveCount(0);
-    await expect.poll(() => page.evaluate(() => history.state?.piDeckFileReader)).toBe(true);
+    await expect.poll(() => page.evaluate(() => history.state?.piAirFileReader)).toBe(true);
     await page.goBack();
     await expect(page.locator(".pwa-reference-wait")).toHaveCount(0);
     (await pendingDoc)();

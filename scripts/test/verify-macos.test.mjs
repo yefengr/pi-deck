@@ -14,7 +14,7 @@ const required = { tags: ['macos-pr', 'macos-pr-settings-transition'], status: '
 
 const pnpmMock = `
 [[ "$CI" == true ]]
-lane=$PI_DECK_VITEST_LANE
+lane=$PI_AIR_VITEST_LANE
 if [[ -n "$lane" ]]; then
   # 记录开始与结束，四组首条命令全部到达才放行，避免依赖耗时断言。
   printf '%s start\\n' "$lane" >> "$CALLS"
@@ -41,7 +41,7 @@ else
 fi`;
 
 function run(t, { mode, scope = 'pr', fail = '', assertions = [required] } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'deck-verify-macos.'));
+  const root = mkdtempSync(join(tmpdir(), 'air-verify-macos.'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const bin = join(root, 'bin');
   for (const path of [bin, join(root, 'scripts/lib'), join(root, 'scripts/test')]) mkdirSync(path, { recursive: true });
@@ -65,7 +65,7 @@ function run(t, { mode, scope = 'pr', fail = '', assertions = [required] } = {})
   // 真实运行 Node 的 --test 通配符发现和 PR JSON 断言，只替换测试内容与打包入口。
   writeFileSync(join(root, 'scripts/test/probe.test.mjs'), `
     import { appendFileSync } from 'node:fs';
-    appendFileSync(process.env.CALLS, process.env.PI_DECK_VITEST_LANE + ' node --test\\n');
+    appendFileSync(process.env.CALLS, process.env.PI_AIR_VITEST_LANE + ' node --test\\n');
     if (process.env.FAIL === 'root') process.exitCode = 1;`);
   mkdirSync(join(root, 'host/test/manual'), { recursive: true });
   writeFileSync(join(root, 'host/test/manual/packed-host-smoke.mjs'), `
@@ -78,7 +78,7 @@ function run(t, { mode, scope = 'pr', fail = '', assertions = [required] } = {})
     timeout: 60000,
     env: {
       PATH: `${bin}:/usr/bin:/bin`, HOME: root, TMPDIR: root, CALLS: calls,
-      PI_DECK_VITEST_LANE: '', PLAYWRIGHT_E2E_PREBUILT: '', FAIL: fail, SCOPE: scope,
+      PI_AIR_VITEST_LANE: '', PLAYWRIGHT_E2E_PREBUILT: '', FAIL: fail, SCOPE: scope,
       REPORT: JSON.stringify({ testResults: [{ assertionResults: assertions }] }),
     },
   });
@@ -88,7 +88,7 @@ function run(t, { mode, scope = 'pr', fail = '', assertions = [required] } = {})
 
 const fullSetup = [
   ...setup, 'pnpm typecheck', 'pnpm lint', 'pnpm build',
-  'pnpm -r --filter !pwa --filter !pi-deck-workspace test',
+  'pnpm -r --filter !pwa --filter !pi-air-workspace test',
 ];
 const lanes = {
   app: ['pnpm --filter pwa test:component:workspace:app'],
@@ -153,7 +153,7 @@ const prSetup = [...setup, 'pnpm build', `${layout} --tagsFilter=macos-pr --repo
 test('pr 串行执行定向浏览器、Host 测试和真实 Host E2E', (t) => {
   const result = run(t, { mode: 'pr' });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.deepEqual(result.calls, [...prSetup, 'pnpm --filter @yefengr/pi-deck test', 'pnpm --filter pwa test:e2e:host', ...finish]);
+  assert.deepEqual(result.calls, [...prSetup, 'pnpm --filter @yefengr/pi-air test', 'pnpm --filter pwa test:e2e:host', ...finish]);
 });
 
 test('pr 必须恰好命中一个设置转场回归且所有选中用例通过', (t) => {

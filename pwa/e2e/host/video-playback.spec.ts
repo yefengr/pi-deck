@@ -205,7 +205,7 @@ async function verifyAttachment(sender: Device, peer: Device, name: string, size
     await peer.page.mouse.move(bounds.x + bounds.width * 0.7, y, { steps: 8 });
     await peer.page.mouse.up();
     await expect.poll(() => clip.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(6);
-    await expect.poll(() => peer.page.evaluate(() => history.state?.piDeckFileReader)).toBe(true);
+    await expect.poll(() => peer.page.evaluate(() => history.state?.piAirFileReader)).toBe(true);
     await peer.page.goBack();
     await expect(reader(peer.page)).toHaveCount(0);
   } else await closeReader(peer.page, surface);
@@ -348,7 +348,7 @@ for (const unavailable of [false, true]) test(`真实 Host：${unavailable ? "�
     await expectPlayback(player(phone), HORIZONTAL);
     expect(b.reads().filter(frame => frame?.type === "file_reference_open")).toHaveLength(1);
     await downloadExact(b.page, phone.locator("a[download]"), linked, videoBytes(HORIZONTAL));
-    await expect.poll(() => b.page.evaluate(() => history.state?.piDeckFileReader)).toBe(true);
+    await expect.poll(() => b.page.evaluate(() => history.state?.piAirFileReader)).toBe(true);
     await b.page.goBack();
     await expect(reader(b.page)).toHaveCount(0);
     await expect(reference).toBeFocused();

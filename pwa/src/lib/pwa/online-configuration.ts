@@ -1,5 +1,5 @@
-import type { ProviderBinding, ProviderSelection } from '@pi-deck/protocol/control';
-import type { ClientFrame, ServerFrame, SessionStatus, ThinkingLevel, WireModel } from '@pi-deck/protocol/session';
+import type { ProviderBinding, ProviderSelection } from '@pi-air/protocol/control';
+import type { ClientFrame, ServerFrame, SessionStatus, ThinkingLevel, WireModel } from '@pi-air/protocol/session';
 import { sameLaunchModel, type LaunchConfigReply } from './launch-configuration';
 import { OPERATION_CONFIRMATION_TIMEOUT_MS } from './operation-feedback';
 import { previewLevel } from './project-model-choice';

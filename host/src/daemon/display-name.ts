@@ -1,4 +1,4 @@
-import { MAX_DISPLAY_NAME_BYTES } from '@pi-deck/protocol/outer';
+import { MAX_DISPLAY_NAME_BYTES } from '@pi-air/protocol/outer';
 
 export function sanitizeDisplayName(raw: string): string | undefined {
   const sanitized = raw.replace(/[\p{Cc}\p{Cs}\\/]/gu, '').trim();

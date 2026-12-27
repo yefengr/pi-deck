@@ -1,4 +1,4 @@
-import type { ClientFrame, FileErrorCode, ServerFrame } from "@pi-deck/protocol/session";
+import type { ClientFrame, FileErrorCode, ServerFrame } from "@pi-air/protocol/session";
 import type { FileResourceRequest } from "./session-resource-transport";
 import type { FileSource } from "./file-source";
 import type { OriginalScope } from "./original-cache";
@@ -13,7 +13,7 @@ export type FileTransferPhase = "idle" | "opening" | "manual" | "reading" | "rea
 export type FileTransferErrorCode = FileErrorCode | "cancelled" | "disconnected" | "timeout"
   | "unsupported" | "invalid_message" | "integrity_mismatch" | "invalid_text" | "no_space";
 export type FileOpened = Extract<ServerFrame, { type: "file_opened" }>;
-export type FileTransferResult = { blob: Blob; url: string; sha256: string; text?: string; poster?: import("@pi-deck/protocol/session").AttachmentPreview };
+export type FileTransferResult = { blob: Blob; url: string; sha256: string; text?: string; poster?: import("@pi-air/protocol/session").AttachmentPreview };
 export type PublishedFileState = {
   phase: FileTransferPhase;
   descriptor: FileSource;

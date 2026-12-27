@@ -1,7 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import type { ProviderSnapshot } from '@pi-deck/protocol/control';
+import type { ProviderSnapshot } from '@pi-air/protocol/control';
 import { httpBase } from './provider-quota-http.js';
 import type { QuotaCredentials, QuotaKind } from './provider-quota-values.js';
 

@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { decodeControlEvent, decodeControlResponse, encodeControlRequest } from '@pi-deck/protocol/control';
+import { decodeControlEvent, decodeControlResponse, encodeControlRequest } from '@pi-air/protocol/control';
 import { controlRoute } from '../../relay/test/client.mjs';
 import { Client, eventually, fixture, pair, subscribe } from './fixture.mjs';
 

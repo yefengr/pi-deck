@@ -1,9 +1,9 @@
 import { realpathSync } from 'node:fs';
 import { setGlobalProxyFromEnv } from 'node:http';
 import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, EventBus, ExtensionError, ExtensionUIContext, InputSource, SessionManager } from '@earendil-works/pi-coding-agent';
-import { thinkingLevelSchema } from '@pi-deck/protocol/session';
-import { createManagedProvider } from '@yefengr/pi-provider-manager/managed';
-import { registerDeckWorktree } from './managed-worktree.js';
+import { thinkingLevelSchema } from '@pi-air/protocol/session';
+import type { createManagedProvider } from '@yefengr/pi-provider-manager/managed';
+import { registerAirWorktree } from './managed-worktree.js';
 import type { Delegation, ParentMessage } from '../daemon/supervisor-ipc.js';
 import { parseHttpProxyUrl } from '../proxy-url.js';
 import { worktreeLoader } from './managed-worktree-loader.js';
@@ -78,6 +78,7 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
       configureModelProxy(settingsManager.getGlobalSettings().httpProxy);
       proxyInitialized = true;
     }
+    const { createManagedProvider } = await import('@yefengr/pi-provider-manager/managed');
     const manager=createManagedProvider(agentDir,sessionManager===fresh?init.providerSelection:undefined);
     const eventBus = hooks.workspace.bus(sdk, nextId);
     const services = await sdk.createAgentSessionServices({
@@ -86,15 +87,15 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
       resourceLoaderOptions: {
         ...worktreeLoader(sdk, cwd, agentDir, settingsManager),
         appendSystemPromptOverride: (base) => [...base,
-          `在 Pi Deck 回复中，${FILE_DELIVERY_GUIDANCE}引用示例：[说明](docs/guide.md)，项目内优先相对路径，含空格的路径用尖括号包裹。交付失败时如实说明，不要声称已交付。`],
+          `在 Pi Air 回复中，${FILE_DELIVERY_GUIDANCE}引用示例：[说明](docs/guide.md)，项目内优先相对路径，含空格的路径用尖括号包裹。交付失败时如实说明，不要声称已交付。`],
         eventBus,
         extensionFactories: [
-          registerDeckWorktree,
+          registerAirWorktree,
           { name: 'pi-provider-manager', builtin: true, replaceable: false, factory: manager.extension },
-          { name: 'pi-deck-delivery', builtin: true, replaceable: false, factory: (pi) => {
+          { name: 'pi-air-delivery', builtin: true, replaceable: false, factory: (pi) => {
             pi.on('input', (event) => { hooks.input?.(event.source); });
             if (hooks.publication) pi.registerTool(createPublishFileTool(hooks.publication));
-            pi.events.on('pi-deck:status', (payload) => hooks.status?.(payload));
+            pi.events.on('pi-air:status', (payload) => hooks.status?.(payload));
           } },
           { name: 'codemode', factory: sdk.createCodemodeExtension(), builtin: true, replaceable: true },
           { name: 'tool-search', factory: sdk.createToolSearchExtension(), builtin: true, replaceable: true },

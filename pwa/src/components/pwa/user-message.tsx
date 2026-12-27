@@ -1,9 +1,9 @@
 import { useContext, useState } from "react";
 import { ActionIcon, Button } from "@mantine/core";
 import { Pencil, RefreshCw, Undo2 } from "lucide-react";
-import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 import type { TimelinePending } from "@/lib/pwa/timeline-runtime";
-import type { AttachmentMetadata } from "@pi-deck/protocol/session";
+import type { AttachmentMetadata } from "@pi-air/protocol/session";
 import { useI18n, type Messages } from "@/lib/i18n";
 import { AttachmentCards, readonlyAttachmentItems, type ComposerAttachmentItem } from "./attachment-cards";
 import { LaunchAttachmentTiles } from "./composer-attachment-tiles";

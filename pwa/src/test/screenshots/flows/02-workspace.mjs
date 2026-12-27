@@ -141,7 +141,7 @@ export async function runWorkspace({ page, url, layout, step }) {
   const mobile = layout === "mobile";
   const action = (locator) => mobile ? locator.tap() : locator.click();
   const main = page.getByRole("main");
-  const navigation = mobile ? page.getByRole("dialog", { name: /Pi Deck.*工作区/ })
+  const navigation = mobile ? page.getByRole("dialog", { name: /Pi Air.*工作区/ })
     : page.getByRole("complementary", { name: "工作区导航", exact: true });
   const navigationToggle = main.getByRole("button", { name: "打开导航", exact: true });
   const sheet = page.locator(".pwa-session-sheet");

@@ -1,4 +1,4 @@
-import type { PairRequest } from "@pi-deck/protocol/control";
+import type { PairRequest } from "@pi-air/protocol/control";
 import { normalizeDeviceId } from "./encoding";
 
 const PAIR_CODE_PATTERN = /^[0-9A-HJKMNP-TV-Z]{8}$/;

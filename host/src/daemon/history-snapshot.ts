@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { HISTORY_SNAPSHOT_TTL_MS } from '@pi-deck/protocol/control';
+import { HISTORY_SNAPSHOT_TTL_MS } from '@pi-air/protocol/control';
 import type { ControlContext } from './control.js';
 import { authorizeHistory, type HistoryAuthorization, type HistoryTarget } from './history-authorization.js';
-import { DeckError } from './store-types.js';
+import { AirError } from './store-types.js';
 import { historyCursor, type HistoryPosition, type HistoryProjection } from './worktree-history-page.js';
 
 export const MAX_HISTORY_SNAPSHOT_BYTES = 128 * 1024 * 1024;
@@ -43,7 +43,7 @@ function sameScope(auth: HistoryAuthorization, owner: string, request: HistoryTa
 export function checkHistorySnapshot(snapshot: HistorySnapshot, full = false): void {
   if (full) snapshot.authorization.checkFull();
   else snapshot.authorization.check();
-  if (snapshot.expires <= Date.now()) throw new DeckError('stale');
+  if (snapshot.expires <= Date.now()) throw new AirError('stale');
 }
 
 /** 控制代由 Relay 已有断线信号标识；不接受跨代、跨通道和失效游标重建快照。 */
@@ -54,12 +54,12 @@ export async function getHistorySnapshot(ctx: ControlContext, owner: string, req
   const pinned = position?.snapshotId ?? (request.type === 'verify_session_history' ? request.snapshot_id : undefined);
   if (pinned) {
     const snapshot = cache.snapshots.get(pinned);
-    const invalid = () => new DeckError(position ? 'invalid_cursor' : 'stale');
+    const invalid = () => new AirError(position ? 'invalid_cursor' : 'stale');
     if (!snapshot || !sameScope(snapshot.authorization, owner, request, signal)) throw invalid();
     try { checkHistorySnapshot(snapshot); }
     catch (error) {
       remove(cache, snapshot);
-      if (error instanceof DeckError && error.code !== 'stale') throw error;
+      if (error instanceof AirError && error.code !== 'stale') throw error;
       throw invalid();
     }
     cache.snapshots.delete(snapshot.id);
@@ -83,7 +83,7 @@ export async function getHistorySnapshot(ctx: ControlContext, owner: string, req
     checkHistorySnapshot(snapshot);
     return { snapshot };
   }
-  if (cache.builds.size >= MAX_BUILDS) throw new DeckError('capacity');
+  if (cache.builds.size >= MAX_BUILDS) throw new AirError('capacity');
   const id = randomBytes(18).toString('base64url');
   const expires = Date.now() + HISTORY_SNAPSHOT_TTL_MS;
   const pending: Build = { authorization, promise: Promise.resolve().then(async () => {
@@ -91,11 +91,11 @@ export async function getHistorySnapshot(ctx: ControlContext, owner: string, req
     const projection = await build(authorization, id);
     const snapshot: HistorySnapshot = { id, expires, authorization, projection };
     checkHistorySnapshot(snapshot);
-    if (projection.bytes > MAX_HISTORY_SNAPSHOT_BYTES) throw new DeckError('capacity');
+    if (projection.bytes > MAX_HISTORY_SNAPSHOT_BYTES) throw new AirError('capacity');
     // 数量与字节都有限；只淘汰最久未使用项，不延长硬 TTL。
     while (cache.snapshots.size >= MAX_SNAPSHOTS || cache.bytes + projection.bytes > MAX_HISTORY_SNAPSHOT_BYTES) {
       const oldest = cache.snapshots.values().next().value;
-      if (!oldest) throw new DeckError('capacity');
+      if (!oldest) throw new AirError('capacity');
       remove(cache, oldest);
     }
     cache.snapshots.set(id, snapshot);

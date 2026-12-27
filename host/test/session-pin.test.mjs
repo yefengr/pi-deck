@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { decodeControlEvent, decodeControlResponse } from '@pi-deck/protocol/control';
+import { decodeControlEvent, decodeControlResponse } from '@pi-air/protocol/control';
 import { executeControl } from '../dist/daemon/control.js';
 import { Store } from '../dist/daemon/store.js';
 import { Client, control, eventually, fixture, pair } from './fixture.mjs';

@@ -1,7 +1,10 @@
-import { encodeOuter, type Endpoint, type HostRoute, type OuterFrame, type OwnerRoute } from '@pi-deck/protocol/outer';
+import { encodeOuter, type Endpoint, type HostRoute, type OuterFrame, type OwnerRoute } from '@pi-air/protocol/outer';
+import { readFileSync } from 'node:fs';
 import type WebSocket from 'ws';
 import { Pairing } from './pairing.js';
 import type { TransportPool } from './transport.js';
+
+const { version }: { version: string } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
 export type Peer = { socket: WebSocket; id: string; role: 'host' | 'owner'; disconnect: () => void };
 type HostFrame<T> = Extract<OuterFrame<'hostToRelay'>, { type: T }>;
@@ -40,7 +43,7 @@ export class PeerRegistry {
   ready(peer: Peer): void {
     if (peer.role === 'owner') {
       this.owners.set(peer.socket, { peer, subscriptions: new Set(), visible: new Map() });
-      this.toOwner(peer, { type: 'relay_info', version: '0.1.0' });
+      this.toOwner(peer, { type: 'relay_info', version });
     }
   }
 

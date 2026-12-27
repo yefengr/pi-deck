@@ -1,4 +1,4 @@
-import { SESSION_STATUS_LEASE_MS, type ClientFrame, type ServerFrame } from "@pi-deck/protocol/session";
+import { SESSION_STATUS_LEASE_MS, type ClientFrame, type ServerFrame } from "@pi-air/protocol/session";
 import type { StatusSnapshot } from "./session-status-data.js";
 
 type Subscribe = Extract<ClientFrame, { type: "session_status_subscribe" }>;

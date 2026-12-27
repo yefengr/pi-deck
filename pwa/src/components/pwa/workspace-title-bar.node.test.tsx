@@ -8,10 +8,10 @@ function render(props: Partial<Parameters<typeof WorkspaceTitleBar>[0]> = {}): s
 }
 
 test("renders the session title, project line and navigation entry without an app refresh action", () => {
-  const html = render({ prefix: "pi-deck", status: <span className="probe-status">Connected</span> });
+  const html = render({ prefix: "pi-air", status: <span className="probe-status">Connected</span> });
   // 会话名是唯一的 h1，title 只含会话名；项目名是它后面的普通文本行。
   expect(html).toMatch(/<h1 class="pwa-title-bar-name" tabindex="-1" title="Release check">Release check<\/h1>/);
-  expect(html).toMatch(/<div class="pwa-title-bar-project" title="pi-deck">pi-deck<\/div>/);
+  expect(html).toMatch(/<div class="pwa-title-bar-project" title="pi-air">pi-air<\/div>/);
   expect(html).not.toContain("·");
   expect(html.indexOf("pwa-title-bar-name")).toBeLessThan(html.indexOf("pwa-title-bar-project"));
   expect(html.match(/<h1/g) ?? []).toHaveLength(1);
@@ -31,7 +31,7 @@ test("keeps the project line out when there is no prefix", () => {
 });
 
 test("hides the desktop title without a session and marks background completions", () => {
-  const idle = render({ showTitle: false, title: "Studio Mac", prefix: "pi-deck", navigationNotice: true });
+  const idle = render({ showTitle: false, title: "Studio Mac", prefix: "pi-air", navigationNotice: true });
   expect(idle).not.toContain("pwa-title-bar-name");
   expect(idle).not.toContain("pwa-title-bar-project");
   expect(idle).toContain("Studio Mac");

@@ -7,6 +7,7 @@ import {
   FILE_MAX_BYTES,
   FILE_MAX_IMAGE_PIXELS,
   PUBLISHED_FILE_TYPE,
+  canonicalBase64ByteLength,
   decodeClientFrameV2,
   decodeServerFrameV2,
   encodeClientFrameTextV2,
@@ -49,7 +50,7 @@ function expectCode(action: () => unknown, code: DecodeError["code"]): void {
 
 describe("published file metadata", () => {
   test("pins the shared file limits and custom type", () => {
-    expect(PUBLISHED_FILE_TYPE).toBe("pi-deck:published-file-v1");
+    expect(PUBLISHED_FILE_TYPE).toBe("pi-air:published-file-v1");
     expect(FILE_MAX_BYTES).toBe(50 * 1024 * 1024);
     expect(FILE_CHUNK_BYTES).toBe(64 * 1024);
     expect(FILE_AUTO_IMAGE_BYTES).toBe(10 * 1024 * 1024);
@@ -87,7 +88,7 @@ describe("published file metadata", () => {
     const payload = { custom_type: PUBLISHED_FILE_TYPE, data: metadata };
     expect(publishedFilePayloadSchema.parse(payload)).toEqual(payload);
     expect(publishedFilePayloadSchema.safeParse({ custom_type: PUBLISHED_FILE_TYPE, data: { ...metadata, source_path: "/tmp/report.txt" } }).success).toBe(false);
-    for (const custom_type of ["pi-deck:other-v1", "pi-reach:published-file-v1"]) {
+    for (const custom_type of ["pi-air:other-v1", "pi-deck:published-file-v1", "pi-reach:published-file-v1"]) {
       expect(publishedFilePayloadSchema.safeParse({ custom_type, data: metadata }).success).toBe(false);
     }
     expect(publishedFilePayloadSchema.safeParse({ custom_type: PUBLISHED_FILE_TYPE }).success).toBe(false);
@@ -252,6 +253,15 @@ describe("published file frames", () => {
 describe("published file read chunks", () => {
   const base = { ...version, ...direct, in_reply_to: "read-1", session_id: "session-1", type: "file_chunk" as const, transfer_id: "transfer-1" };
   const chunk = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({ ...base, offset: 0, data_base64: "aGk=", final: false, ...overrides });
+
+  test("counts binary bytes and rejects non-zero padding bits with either padding length", () => {
+    expect(canonicalBase64ByteLength("")).toBe(0);
+    expect(canonicalBase64ByteLength("/w==")).toBe(1);
+    expect(canonicalBase64ByteLength("/x==")).toBeNull();
+    expect(canonicalBase64ByteLength("//8=")).toBe(2);
+    expect(canonicalBase64ByteLength("//9=")).toBeNull();
+    expect(canonicalBase64ByteLength("AP+A")).toBe(3);
+  });
 
   test("accepts 1..64 KiB non-final chunks and canonical Base64 only", () => {
     const oneByte = chunk({ data_base64: base64OfBytes(1) });

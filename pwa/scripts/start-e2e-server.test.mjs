@@ -7,11 +7,11 @@ import test from "node:test";
 import { startStaticPreview } from "./start-e2e-server.mjs";
 
 async function createBuildFixture() {
-  const root = await mkdtemp(join(tmpdir(), "pi-deck-vite-preview-"));
+  const root = await mkdtemp(join(tmpdir(), "pi-air-vite-preview-"));
   const dist = join(root, "dist");
   await mkdir(join(dist, "assets"), { recursive: true });
   await Promise.all([
-    writeFile(join(dist, "index.html"), "<!doctype html><title>Pi Deck preview</title>"),
+    writeFile(join(dist, "index.html"), "<!doctype html><title>Pi Air preview</title>"),
     writeFile(join(dist, "assets", "app-D34DB33F.js"), "console.log('preview');"),
     writeFile(join(dist, "sw.js"), "self.addEventListener('fetch', () => {});"),
     writeFile(join(dist, "manifest.webmanifest"), "{}"),
@@ -51,7 +51,7 @@ test("starts and closes a Vite MPA preview for a built PWA", async () => {
     const app = await fetch(`${baseUrl}/app?pair=fixture`, { redirect: "manual" });
     assert.equal(app.status, 200);
     assert.equal(app.headers.get("cache-control"), "no-cache");
-    assert.match(await app.text(), /Pi Deck preview/);
+    assert.match(await app.text(), /Pi Air preview/);
 
     const trailingSlash = await fetch(`${baseUrl}/app/?pair=fixture`, { redirect: "manual" });
     assert.equal(trailingSlash.status, 308);
@@ -122,7 +122,7 @@ test("rejects invalid preview ports before startup", async () => {
 });
 
 test("requires dist/index.html before starting preview", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pi-deck-vite-preview-missing-"));
+  const root = await mkdtemp(join(tmpdir(), "pi-air-vite-preview-missing-"));
 
   try {
     await assert.rejects(

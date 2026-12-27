@@ -20,15 +20,20 @@ reuse=${REUSE_STAGING_IMAGES-0}
 case $reuse in 0) ;; 1) [[ $environment == production ]] || usage ;; *) usage ;; esac
 
 root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-config=${DEPLOY_CONFIG-"$root/deploy.$environment.env"}
-if [[ -z ${DEPLOY_CONFIG+x} && ! -e "$config" ]]; then config=$root/deploy.env; fi
+config=$root/deploy.air.$environment.env
+if [[ $prepared == 1 ]]; then
+    [[ ${DEPLOY_CONFIG-} == /* && ${DEPLOY_CONFIG##*/} == "$environment.env" ]] || fail 'invalid prepared deployment config snapshot'
+    config=$DEPLOY_CONFIG
+elif [[ -n ${DEPLOY_CONFIG+x} ]]; then
+    fail 'DEPLOY_CONFIG is only for prepared deployment snapshots'
+fi
 parser=$root/scripts/lib/deploy-self-hosted-config.mjs
 remote_script=$root/scripts/lib/deploy-self-hosted-remote.sh
 compose=$root/docker-compose.yml
 if [[ $environment == staging ]]; then compose=$root/docker/staging/compose.yml; fi
 
 for tool in node docker ssh scp gzip; do command -v "$tool" >/dev/null || fail 'missing a required local tool'; done
-scratch=$(mktemp -d "${TMPDIR:-/tmp}/pi-deck-deploy.XXXXXXXX" 2>/dev/null) || fail 'cannot create private local workspace'
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/pi-air-deploy.XXXXXXXX" 2>/dev/null) || fail 'cannot create private local workspace'
 job=${scratch##*/}
 locked=
 built=
@@ -55,7 +60,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-node "$parser" config "$config" > "$scratch/config" || exit 1
+node "$parser" config "$config" "$environment" > "$scratch/config" || exit 1
 {
     IFS= read -r alias; IFS= read -r user; IFS= read -r remote_dir; IFS= read -r namespace
     IFS= read -r relay_version; IFS= read -r pwa_version; IFS= read -r default_relay
@@ -71,18 +76,18 @@ case $architecture in x86_64) platform=linux/amd64 ;; aarch64|arm64) platform=li
 image_id() { docker image inspect --format '{{.Id}}' "$1" 2>/dev/null; }
 prepare_image() {
     local service=$1 version=$2 ref origin existing id os_arch
-    ref=$namespace/pi-deck-$service-$environment:$version
+    ref=$namespace/pi-air-$service-$environment:$version
     if [[ $prepared == 1 ]]; then
         if [[ $service == pwa ]]; then origin=${RELEASE_PWA_ID-}; else origin=${RELEASE_RELAY_ID-}; fi
         [[ $origin =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'missing release image ID'
         os_arch=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$origin" 2>/dev/null) || fail 'release image unavailable'
         [[ $os_arch == "$platform" ]] || fail 'release image platform mismatch'
     elif [[ $reuse == 1 ]]; then
-        origin=$namespace/pi-deck-$service-staging:$version
+        origin=$namespace/pi-air-$service-staging:$version
         os_arch=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$origin" 2>/dev/null) || fail 'staging image is not available locally'
         [[ $os_arch == "$platform" ]] || fail 'staging image platform does not match the production server'
     else
-        built=$namespace/pi-deck-$service-$environment:$job
+        built=$namespace/pi-air-$service-$environment:$job
         quiet docker buildx build --platform "$platform" --load -f "$root/$service/Dockerfile" -t "$built" "$root" || fail "build $service image"
         origin=$built
     fi
@@ -108,7 +113,7 @@ pwa_id=-
 for service in "${services[@]}"; do
     IFS= read -r id < "$scratch/$service.id"
     if [[ $service == relay ]]; then relay_id=$id; else pwa_id=$id; fi
-    ref=$namespace/pi-deck-$service-$environment:$(version_for "$service")
+    ref=$namespace/pi-air-$service-$environment:$(version_for "$service")
     if ! { docker save "$ref" | gzip -c | ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes "$target" \
         "umask 077; cat > $remote_dir/.deploy-lock/$job/$service.tar.gz"; } >/dev/null 2>&1; then
         fail "transfer $service image"

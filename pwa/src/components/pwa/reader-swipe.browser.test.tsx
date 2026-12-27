@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { Modal } from "@mantine/core";
-import { PUBLISHED_FILE_TYPE, type PublishedFileDescriptor } from "@pi-deck/protocol/session";
+import { PUBLISHED_FILE_TYPE, type PublishedFileDescriptor } from "@pi-air/protocol/session";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { renderPwa } from "@/test/browser/render";
 import { enableTouch, pointer, resetTouch, syntheticCapture, syntheticSwipe, touch, touchDrag, touchOrigin } from "@/test/browser/swipe";
@@ -34,7 +34,7 @@ afterEach(async () => {
   await resetTouch();
   await mounted?.unmount();
   mounted = undefined;
-  await expect.poll(() => window.history.state?.piDeckToolReader ?? window.history.state?.piDeckFileReader).toBeUndefined();
+  await expect.poll(() => window.history.state?.piAirToolReader ?? window.history.state?.piAirFileReader).toBeUndefined();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   urls.forEach(url => URL.revokeObjectURL(url));
@@ -60,7 +60,7 @@ async function toolHarness(synthetic = true) {
   }
   const screen = await renderPwa(<Harness />);
   mounted = screen;
-  await expect.poll(() => window.history.state?.piDeckToolReader).toBe(true);
+  await expect.poll(() => window.history.state?.piAirToolReader).toBe(true);
   await expect.poll(() => Math.round(element(".pwa-tool-reader").getBoundingClientRect().right)).toBe(window.innerWidth);
   const surface = element(".pwa-tool-reader");
   const scroll = element(".pwa-tool-reader-scroll");
@@ -95,7 +95,7 @@ async function fileHarness({ text = longText, markdown = false, image = false, s
   mounted = screen;
   const trigger = screen.getByRole("button", { name: image ? "View image" : "View", exact: true });
   await trigger.click();
-  await expect.poll(() => window.history.state?.piDeckFileReader).toBeTruthy();
+  await expect.poll(() => window.history.state?.piAirFileReader).toBeTruthy();
   await expect.poll(() => Math.round(element(".pwa-file-reader").getBoundingClientRect().right)).toBe(window.innerWidth);
   // 覆盖层到位和正文解析分属两次提交；手势必须等实际内容挂载。
   await expect.poll(() => document.querySelector(image ? ".pwa-file-image-stage img" : markdown ? ".pwa-file-markdown" : ".pwa-file-plain")).not.toBeNull();
@@ -104,12 +104,12 @@ async function fileHarness({ text = longText, markdown = false, image = false, s
   return { screen, surface, trigger, pin, unpin, reading, cancel, modal, updateText };
 }
 async function toolClosed(h: Awaited<ReturnType<typeof toolHarness>>) {
-  await expect.poll(() => window.history.state?.piDeckToolReader).toBeUndefined();
+  await expect.poll(() => window.history.state?.piAirToolReader).toBeUndefined();
   await expect.poll(() => document.querySelector(".pwa-tool-reader")).toBeNull();
   expect(h.close).toHaveBeenCalledExactlyOnceWith();
 }
 async function fileClosed(h: Awaited<ReturnType<typeof fileHarness>>) {
-  await expect.poll(() => window.history.state?.piDeckFileReader).toBeUndefined();
+  await expect.poll(() => window.history.state?.piAirFileReader).toBeUndefined();
   await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
   await expect.poll(() => h.unpin.mock.calls.length).toBe(1);
   expect(h.pin).toHaveBeenCalledExactlyOnceWith(descriptor.publication_id);
@@ -138,7 +138,7 @@ test("G4 top modal blocks a right swipe", async () => {
   await expect.element(h.screen.getByRole("heading", { name: "Top confirmation" })).toBeVisible();
   syntheticSwipe(h.child);
   expect(h.close).not.toHaveBeenCalled();
-  expect(window.history.state?.piDeckToolReader).toBe(true);
+  expect(window.history.state?.piAirToolReader).toBe(true);
 });
 test("G4 CDP output child transfers capture and closes", async () => {
   const h = await toolHarness(false);
@@ -167,7 +167,7 @@ test("G5 desktop swipe is disabled", async () => {
   await page.viewport(1280, 900);
   const h = await fileHarness();
   syntheticSwipe(element(".pwa-file-plain"));
-  expect(window.history.state?.piDeckFileReader).toBeTruthy();
+  expect(window.history.state?.piAirFileReader).toBeTruthy();
   expect(h.reading).toHaveBeenLastCalledWith(true);
   expect(h.unpin).not.toHaveBeenCalled();
   expect(getComputedStyle(element(".pwa-file-reader-scroll")).touchAction).toBe("auto");
@@ -177,7 +177,7 @@ test("G5 top modal blocks a right swipe", async () => {
   h.modal(true);
   await expect.element(h.screen.getByRole("heading", { name: "Top confirmation" })).toBeVisible();
   syntheticSwipe(element(".pwa-file-plain"));
-  expect(window.history.state?.piDeckFileReader).toBeTruthy();
+  expect(window.history.state?.piAirFileReader).toBeTruthy();
   expect(h.unpin).not.toHaveBeenCalled();
 });
 test("G5 real Markdown table stays independently horizontal and excluded", async () => {
@@ -189,7 +189,7 @@ test("G5 real Markdown table stays independently horizontal and excluded", async
   expect(getComputedStyle(table).touchAction).toBe("auto");
   expect(getComputedStyle(scroll).touchAction).toBe("pan-y");
   syntheticSwipe(element(".pwa-markdown-table td"));
-  expect(window.history.state?.piDeckFileReader).toBeTruthy();
+  expect(window.history.state?.piAirFileReader).toBeTruthy();
   expect(h.unpin).not.toHaveBeenCalled();
 });
 test("G5 wide fenced code scrolls inside its block and leaves the body swipeable", async () => {
@@ -203,7 +203,7 @@ test("G5 wide fenced code scrolls inside its block and leaves the body swipeable
   expect(getComputedStyle(pre).touchAction).toBe("auto");
   // 从代码块内起手属于它自己的横滚，不关闭；从正文其他位置起手可以关闭。
   syntheticSwipe(pre);
-  expect(window.history.state?.piDeckFileReader).toBeTruthy();
+  expect(window.history.state?.piAirFileReader).toBeTruthy();
   expect(h.unpin).not.toHaveBeenCalled();
   syntheticSwipe(element(".pwa-file-markdown strong"));
   await fileClosed(h);
@@ -219,7 +219,7 @@ test("G5 content that still overflows the body keeps the outer horizontal except
   await expect.poll(() => getComputedStyle(scroll).touchAction).toBe("auto");
   expect(scroll.hasAttribute("data-swipe-horizontal")).toBe(true);
   syntheticSwipe(element(".pwa-file-markdown strong"));
-  expect(window.history.state?.piDeckFileReader).toBeTruthy();
+  expect(window.history.state?.piAirFileReader).toBeTruthy();
   wide.remove();
   await expect.poll(() => getComputedStyle(scroll).touchAction).toBe("pan-y");
   expect(h.unpin).not.toHaveBeenCalled();
@@ -245,7 +245,7 @@ test("G5 image single pan and two-finger pinch do not close", async () => {
     pointer(stage, "pointerup", 10, 10);
     pointer(stage, "pointerup", 50, 10, { pointerId: 2, isPrimary: false });
   });
-  expect(window.history.state?.piDeckFileReader).toBeTruthy();
+  expect(window.history.state?.piAirFileReader).toBeTruthy();
   expect(h.unpin).not.toHaveBeenCalled();
 });
 test("swiping the loading file link reader closed cancels the read and restores the link", async () => {
@@ -285,7 +285,7 @@ test("G5 CDP plain text vertical drag scrolls without closing", async () => {
   expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight);
   await touchDrag(touchOrigin(scroll, 100, 350), 0, -180);
   await expect.poll(() => scroll.scrollTop).toBeGreaterThan(20);
-  expect(window.history.state?.piDeckFileReader).toBeTruthy();
+  expect(window.history.state?.piAirFileReader).toBeTruthy();
   expect(h.reading).toHaveBeenLastCalledWith(true);
 }, 15000);
 test("G5 CDP real Markdown table scrolls horizontally without closing", async () => {
@@ -293,7 +293,7 @@ test("G5 CDP real Markdown table scrolls horizontally without closing", async ()
   const table = element(".pwa-markdown-table");
   await touchDrag(touchOrigin(element(".pwa-markdown-table td"), 40), -130, 0);
   await expect.poll(() => table.scrollLeft).toBeGreaterThan(20);
-  expect(window.history.state?.piDeckFileReader).toBeTruthy();
+  expect(window.history.state?.piAirFileReader).toBeTruthy();
   expect(h.unpin).not.toHaveBeenCalled();
 }, 15000);
 test("G5 CDP fenced code scrolls horizontally inside its block without closing", async () => {
@@ -301,7 +301,7 @@ test("G5 CDP fenced code scrolls horizontally inside its block without closing",
   const pre = element(".pwa-file-markdown pre");
   await touchDrag(touchOrigin(pre, 180), -130, 0);
   await expect.poll(() => pre.scrollLeft).toBeGreaterThan(20);
-  expect(window.history.state?.piDeckFileReader).toBeTruthy();
+  expect(window.history.state?.piAirFileReader).toBeTruthy();
 }, 15000);
 test("G5 CDP body text next to a fenced code block still closes on right swipe", async () => {
   const h = await fileHarness({ text: codeText, markdown: true, synthetic: false });
@@ -322,6 +322,6 @@ test("G5 CDP native image capture handles pan and pinch without closing", async 
   await touch("touchMove", [first, { ...second, x: second.x + 40 }]);
   await touch("touchEnd", []);
   await expect.poll(() => stage.querySelector("img")?.style.transform).toContain("scale(3)");
-  expect(window.history.state?.piDeckFileReader).toBeTruthy();
+  expect(window.history.state?.piAirFileReader).toBeTruthy();
   expect(h.unpin).not.toHaveBeenCalled();
 }, 15000);

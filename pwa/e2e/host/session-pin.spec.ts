@@ -26,7 +26,7 @@ test("两名 Owner 在桌面与窄屏同步置顶，离线实例不启动，刷�
     await pairPage(phone, world, other);
     const openDrawer = () => phone.getByRole("button", { name: "打开导航" }).click();
     await openDrawer();
-    const drawer = phone.getByRole("dialog", { name: /Pi Deck.*工作区/ });
+    const drawer = phone.getByRole("dialog", { name: /Pi Air.*工作区/ });
     await expect(sessionRows(drawer, "stopped")).toBeVisible();
     const pinGroup = { name: "置顶", exact: true };
     const pinned = nav.getByRole("region", pinGroup);

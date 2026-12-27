@@ -83,7 +83,7 @@ sceneTest("mobile", "移动设置：深色首屏、键盘与 Relay、浏览器�
   await scrollSettingsSection("mobile", "关于");
   await captureScene("mobile-diagnostics-and-about");
   await screen.getByRole("button", { name: "清除本地数据", exact: true }).click();
-  await expect.element(screen.getByRole("dialog", { name: "清除此浏览器中的 Pi Deck 身份、配对和历史？" })).toBeVisible();
+  await expect.element(screen.getByRole("dialog", { name: "清除此浏览器中的 Pi Air 身份、配对和历史？" })).toBeVisible();
   await captureScene("mobile-clear-browser-data-confirm");
 });
 

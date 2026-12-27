@@ -1,4 +1,4 @@
-import { DeckError, type Slot, type Store } from './store.js';
+import { AirError, type Slot, type Store } from './store.js';
 import type { Workspace } from './store-types.js';
 import { LIVE_STATES, type SlotJournal } from './supervisor-journal.js';
 import type { WorkerIdle } from './worker-idle.js';
@@ -17,7 +17,7 @@ export class WorktreeHandoff {
 
   async run<T>(treeId: string | undefined, operation: (occupant?: Occupant) => Promise<T>, except?: string): Promise<T> {
     if (!treeId) return operation();
-    if (this.pending.has(treeId)) throw new DeckError('slot_active');
+    if (this.pending.has(treeId)) throw new AirError('slot_active');
     this.pending.add(treeId);
     try {
       const slot = this.store.state.slots.find(item => item.slot_id !== except && item.workspace?.worktreeId === treeId &&
@@ -28,23 +28,23 @@ export class WorktreeHandoff {
       return await operation({ slot, release: async (projectId, workspace, authorized) => {
         const guard = () => {
           const current = this.journal.requireSlot(slot.slot_id);
-          if (slot.state === 'unknown' || current.state === 'unknown') throw new DeckError('slot_unknown');
+          if (slot.state === 'unknown' || current.state === 'unknown') throw new AirError('slot_unknown');
           if (workspace.kind !== 'worktree' || workspace.worktreeId !== treeId || current.workspace?.root !== workspace.root ||
               current.workspace.worktreeId !== treeId || current.project_id !== projectId || current.session_id !== slot.session_id ||
               current.runtime_instance_id !== slot.runtime_instance_id || current.state !== 'ready' || current.workspaceLease ||
               slot.state !== 'ready' || slot.workspaceLease || !token || idle?.token !== token || this.idle(current) !== idle) {
-            throw new DeckError('slot_active');
+            throw new AirError('slot_active');
           }
           const other = this.journal.occupancy(workspace.root, slot.slot_id);
-          if (other) throw new DeckError(other);
+          if (other) throw new AirError(other);
         };
         guard();
-        if (!await idle?.acquire(() => { guard(); authorized(); })) throw new DeckError('slot_active');
+        if (!await idle?.acquire(() => { guard(); authorized(); })) throw new AirError('slot_active');
         const stopped = this.journal.requireSlot(slot.slot_id);
         if (stopped.state !== 'stopped' || stopped.runtime_instance_id || stopped.workspaceLease || !stopped.stopRequested ||
-            stopped.session_id !== slot.session_id) throw new DeckError('slot_unknown');
+            stopped.session_id !== slot.session_id) throw new AirError('slot_unknown');
         const occupied = this.journal.occupancy(workspace.root);
-        if (occupied) throw new DeckError(occupied);
+        if (occupied) throw new AirError(occupied);
       } });
     } finally { this.pending.delete(treeId); }
   }
