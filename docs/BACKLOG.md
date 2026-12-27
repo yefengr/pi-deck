@@ -2,7 +2,7 @@
 
 本文保存**尚未确认排期**的候选事项与明确的**产品边界（不做项）**，不维护进行中状态。已确认的收敛期收口事项见 [ROADMAP](ROADMAP.md#已确认尚未完成的事项)。
 
-> **Pi Air 收敛原则**：Pi Air 是基于 Pi 的简洁、可控、跨电脑 Agent 主力图形端（桌面支持独立应用形态，平等接入本机与远程电脑，兼容手机）。只做人与 Agent 交互本身，不再追平 Pi TUI 全功能，也不对标 Codex 扩张成全能 IDE。新增事项前先用一句话过滤：**它是否属于简洁 Agent 交互的必要能力，还是会把 Pi Deck 拉回臃肿工作台？**
+> **Pi Air 收敛原则**：Pi Air 是基于 Pi 的简洁、可控、跨电脑 Agent 主力图形端（桌面支持独立应用形态，平等接入本机与远程电脑，兼容手机）。只做人与 Agent 交互本身，不再追平 Pi TUI 全功能，也不对标 Codex 扩张成全能 IDE。新增事项前先用一句话过滤：**它是否属于简洁 Agent 交互的必要能力，还是会把 Pi Air 拉回臃肿工作台？**
 
 ## 已确认排期的品牌重构（入口）
 
@@ -16,7 +16,7 @@
 
 ## 暂缓事项（非当前 Pi Air 收口范围）
 
-- **GitHub Actions 托管审批演练启用**：在确认托管平台与审批策略后，按 [DEPLOYMENT](DEPLOYMENT.md#github-actions-审批演练) 配置 `pi-deck-staging` / `pi-deck-production` Environments。发布与部署提速另见[路线图 M7](ROADMAP.md#已确认尚未完成的事项)。
+- **GitHub Actions 托管审批演练启用**：在确认托管平台与审批策略后，按 [DEPLOYMENT](DEPLOYMENT.md#github-actions-审批演练) 配置 `pi-air-staging` / `pi-air-production` Environments。发布与部署提速另见[路线图 M7](ROADMAP.md#已确认尚未完成的事项)。
 - **Pi Reach 跨项目备忘**：
   - 精简 Pi Reach 的产品定位，明确核心使用场景，梳理需要保留和精简的功能。
   - 优化 Pi Reach 前端并修复缺陷，复用 Pi Air 现有的界面样式，排查并修复影响核心流程的问题。
@@ -32,7 +32,7 @@
 - **已取消的 Pi TUI 对齐项**（详见 [ROADMAP 已取消事项](ROADMAP.md#已取消事项)）：
   - 非阻塞扩展反馈（`B1`）、阻塞式扩展交互弹窗（`B2`）、会话树查看与分支/分叉界面（`C1`）、终端 Pi 会话扫描与接管（`C2b`）。
   - 快捷 `!` / `!!` 用户 Shell 命令、`/export` 会话导出。
-- **安全边界与终端专属能力**（继续由本机终端 `pi` / `pi-deck` CLI 承担）：
+- **安全边界与终端专属能力**（继续由本机终端 `pi` / `pi-air` CLI 承担）：
   - **通用登录与目录授权**：`/login`、`/logout`、`/trust`、远程新增或修改项目目录授权。[供应商管理](ARCHITECTURE.md#34-供应商与会话分组)的远程凭据例外仅限在授权范围内提交新 API Key 或发起 Codex 设备码授权。
   - **终端 TUI 专属能力**：终端主题（`/theme`）、终端键位（`/hotkeys`）、`$EDITOR` 外部编辑器、`/quit`、自定义 TUI Footer/Header/Editor 渲染器。
   - **低频外发**：`/share`（Gist/Radius 分享）、`/bug`（提交 Pi 官方问题报告）。
