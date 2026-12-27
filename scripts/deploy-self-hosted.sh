@@ -18,6 +18,13 @@ case $environment in staging|production) ;; *) usage ;; esac
 case ${2-both} in relay) services=(relay) ;; pwa) services=(pwa) ;; both) services=(relay pwa) ;; *) usage ;; esac
 reuse=${REUSE_STAGING_IMAGES-0}
 case $reuse in 0) ;; 1) [[ $environment == production ]] || usage ;; *) usage ;; esac
+rc_previous=${RELEASE_RC_PREVIOUS-}
+rc_tag='^1\.0\.0-rc\.([1-9][0-9]{0,15})-[0-9a-f]{40}$'
+if [[ -n $rc_previous ]]; then
+    [[ $prepared == 1 && $environment == production && ${2-} == both ]] || usage
+    [[ $rc_previous =~ $rc_tag ]] || fail 'invalid previous RC tag'
+    rc_previous_number=${BASH_REMATCH[1]}
+fi
 
 root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 config=$root/deploy.air.$environment.env
@@ -67,6 +74,11 @@ node "$parser" config "$config" "$environment" > "$scratch/config" || exit 1
     IFS= read -r relay_url; IFS= read -r pwa_url; IFS= read -r keep_archive; IFS= read -r keep_versions
 } < "$scratch/config"
 rm -f -- "$scratch/config"
+if [[ -n $rc_previous ]]; then
+    [[ $relay_version == "$pwa_version" && $relay_version =~ $rc_tag ]] || fail 'invalid candidate RC tag'
+    rc_next_number=${BASH_REMATCH[1]}
+    (( rc_next_number <= 9007199254740991 && rc_next_number == rc_previous_number + 1 && keep_versions >= 2 )) || fail 'invalid RC upgrade sequence or retention'
+fi
 if [[ -n $relay_url || -n $pwa_url ]]; then command -v curl >/dev/null || fail 'missing local curl'; fi
 
 target=$user@$alias
@@ -102,17 +114,25 @@ prepare_image() {
 }
 
 version_for() { if [[ $1 == relay ]]; then printf '%s' "$relay_version"; else printf '%s' "$pwa_version"; fi; }
-for service in "${services[@]}"; do prepare_image "$service" "$(version_for "$service")"; done
-
-# 锁覆盖上传、切换、探活及清理，避免并发发布混用版本或删除候选镜像。
-locked=1
-quiet remote prepare || fail 'prepare remote workspace (check directory permissions or another deployment)'
-quiet scp -q -o BatchMode=yes -o StrictHostKeyChecking=yes -- "$compose" "$target:$remote_dir/.deploy-lock/$job/docker-compose.yml" || fail 'upload Compose file'
 relay_id=-
 pwa_id=-
 for service in "${services[@]}"; do
+    prepare_image "$service" "$(version_for "$service")"
     IFS= read -r id < "$scratch/$service.id"
     if [[ $service == relay ]]; then relay_id=$id; else pwa_id=$id; fi
+done
+selection=("$environment" "$namespace" "$relay_version" "$pwa_version" "$default_relay" "$relay_id" "$pwa_id")
+prepare_selection=(prepare)
+if [[ -n $rc_previous ]]; then
+    selection+=("$rc_previous")
+    prepare_selection+=("${selection[@]}")
+fi
+
+# 锁覆盖上传、切换、探活及清理，避免并发发布混用版本或删除候选镜像。
+locked=1
+quiet remote "${prepare_selection[@]}" || fail 'prepare remote workspace (check directory permissions or another deployment)'
+quiet scp -q -o BatchMode=yes -o StrictHostKeyChecking=yes -- "$compose" "$target:$remote_dir/.deploy-lock/$job/docker-compose.yml" || fail 'upload Compose file'
+for service in "${services[@]}"; do
     ref=$namespace/pi-air-$service-$environment:$(version_for "$service")
     if ! { docker save "$ref" | gzip -c | ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes "$target" \
         "umask 077; cat > $remote_dir/.deploy-lock/$job/$service.tar.gz"; } >/dev/null 2>&1; then
@@ -120,7 +140,6 @@ for service in "${services[@]}"; do
     fi
 done
 
-selection=("$environment" "$namespace" "$relay_version" "$pwa_version" "$default_relay" "$relay_id" "$pwa_id")
 if [[ $prepared == 1 ]]; then
     quiet remote preload "${selection[@]}" || fail 'preload release images'
     printf '%s\n' 'release-ready'

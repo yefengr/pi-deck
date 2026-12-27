@@ -5,12 +5,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { withPreparedServer } from '../lib/release-deploy.mjs';
 
 const repo = fileURLToPath(new URL('../..', import.meta.url));
 const production = join(repo, 'docker-compose.yml');
 const staging = join(repo, 'docker/staging/compose.yml');
 const previewRelay = 'wss://air-relay-stg.example.com';
 const mainRelay = 'wss://air-relay.example.com';
+const previousRc = `1.0.0-rc.1-${'1'.repeat(40)}`;
+const nextSha = '2'.repeat(40);
+const nextRc = `1.0.0-rc.2-${nextSha}`;
 const image = (digit, platform = 'linux/amd64') => ({ id: `sha256:${digit.repeat(64)}`, platform });
 const imageRepo = (service, env = 'staging') => `pi-air-local/pi-air-${service}-${env}`;
 
@@ -34,7 +38,7 @@ function fixture(t) {
   symlinkSync(process.execPath, join(bin, 'node'));
   const calls = join(root, 'calls');
   function run({ args = ['staging', 'both'], values, extra = '', raw, mock, env = 'staging',
-    configName = `deploy.air.${env}.env`, configMode = 0o600, input } = {}) {
+    configName = `deploy.air.${env}.env`, configMode = 0o600, input, entry = [join(root, 'scripts/deploy-self-hosted.sh'), ...args] } = {}) {
     writeFileSync(calls, '');
     const config = join(root, configName);
     writeFileSync(config, raw ?? Object.entries({
@@ -44,7 +48,7 @@ function fixture(t) {
       PWA_URL: env === 'staging' ? 'https://air-stg.example.com/app' : 'https://air.example.com/app', ...values,
     }).map(([key, value]) => `${key}=${value}`).join('\n') + '\n' + extra, { mode: 0o600 });
     chmodSync(config, configMode);
-    const result = spawnSync(join(root, 'scripts/deploy-self-hosted.sh'), args, {
+    const result = spawnSync(entry[0], entry.slice(1), {
       cwd: root, encoding: 'utf8', timeout: 30000, input,
       env: {
         PATH: `${bin}:/usr/bin:/bin`, HOME: root, TMPDIR: root,
@@ -57,16 +61,37 @@ function fixture(t) {
     assert.doesNotMatch(output, /your-ssh-alias|deploy-example|example\.com|mock private target diagnostics|air-deploy-test\./);
     return { ...result, output, commands: readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) };
   }
-  function prepared(service = 'both', { activate = true, values, mock } = {}) {
+  function prepared(service = 'both', { activate = true, values, mock, env = 'staging', entry } = {}) {
     const relay = image('a'), pwa = image('b');
     for (const candidate of [relay, pwa]) writeFileSync(join(root, candidate.id), JSON.stringify(candidate));
-    const configName = 'staging.env';
-    return run({ args: ['staging', service, '--prepared'], configName, input: activate ? 'activate\n' : '', values, mock: {
+    const configName = `${env}.env`;
+    return run({ args: [env, service, '--prepared'], env, configName, input: activate ? 'activate\n' : '', values, entry, mock: {
       DEPLOY_CONFIG: join(root, configName), RELEASE_RELAY_ID: relay.id, RELEASE_PWA_ID: pwa.id, ...mock,
     } });
   }
+  function rc({ tag = nextRc, previous = previousRc, values, mock, ...opts } = {}) {
+    return prepared('both', { env: 'production', ...opts, values: { RELAY_VERSION: tag, PWA_VERSION: tag, ...values },
+      mock: { RELEASE_RC_PREVIOUS: previous, MOCK_META: mainRelay, ...mock } });
+  }
+  function seedRc(change = () => {}) {
+    const site = remote('production');
+    mkdirSync(site, { recursive: true });
+    cpSync(production, join(site, 'docker-compose.yml'));
+    writeFileSync(join(site, '.env'), ['DEPLOY_ENVIRONMENT=production', 'IMAGE_NAMESPACE=pi-air-local',
+      `RELAY_VERSION=${previousRc}`, `PWA_VERSION=${previousRc}`, `PI_AIR_DEFAULT_RELAY_URL=${mainRelay}`, ''].join('\n'));
+    const images = {}, containers = {};
+    for (const [service, digit, port] of [['relay', 'c', '13200'], ['pwa', 'd', '13201']]) {
+      const old = image(digit);
+      images[`${imageRepo(service, 'production')}:${previousRc}`] = old;
+      const portBindings = { '3000/tcp': [{ HostIp: '127.0.0.1', HostPort: port }] };
+      containers[`pi-air-${service}`] = { project: 'pi-air', service, image: old.id, portBindings,
+        ports: { ...structuredClone(portBindings), ...(service === 'pwa' ? { '8080/tcp': null } : {}) } };
+    }
+    change(containers, images);
+    seed('remote', images, containers);
+  }
   return {
-    root, run, prepared, seed, remote, db: (side) => JSON.parse(readFileSync(files[side], 'utf8')),
+    root, run, prepared, rc, seedRc, seed, remote, db: (side) => JSON.parse(readFileSync(files[side], 'utf8')),
     state: (env = 'staging') => readFileSync(join(remote(env), '.env'), 'utf8'),
   };
 }
@@ -381,4 +406,144 @@ test('prepared first deployment preloads both images and rechecks the target on 
   assert.equal(applied.status, 0, applied.output);
   assert.deepEqual(selected(applied.commands), ['relay', 'pwa']);
   assert.equal(applied.commands.filter(({ args }) => args[0] === 'load').length, 0, 'reuse the exact preloaded images');
+});
+
+test('RC mode requires explicit prepared production both and consecutive valid RC versions', async (t) => {
+  const f = fixture(t);
+  const context = { pwa: true, relay: true, sha: nextSha, versions: { pwa: '1.0.0-rc.2', relay: '1.0.0-rc.2' } };
+  for (const [overrides, env = 'production'] of [
+    [{ rcPrevious: '' }], [{ rcPrevious: false }], [{ rcPrevious: previousRc }, 'staging'],
+    [{ rcPrevious: previousRc, relay: false }], [{ rcPrevious: previousRc, sha: 'invalid' }],
+    [{ rcPrevious: previousRc, versions: { ...context.versions, pwa: '1.0.0-rc.3' } }],
+  ]) {
+    await assert.rejects(withPreparedServer({ ...context, ...overrides }, env, () => assert.fail('switched')), /连续的完整 RC 版本/);
+  }
+  for (const attempt of [
+    () => f.run({ args: ['production'], env: 'production', mock: { RELEASE_RC_PREVIOUS: previousRc } }),
+    () => f.prepared('both', { mock: { RELEASE_RC_PREVIOUS: previousRc } }),
+    () => f.prepared('pwa', { env: 'production', mock: { RELEASE_RC_PREVIOUS: previousRc } }),
+    () => f.rc({ previous: "v1';false" }),
+    () => f.rc({ tag: previousRc }), () => f.rc({ tag: nextRc.replace('rc.2', 'rc.3') }),
+    () => f.rc({ tag: nextRc.replace('rc.2', 'rc.02') }),
+    () => f.rc({ previous: previousRc.replace('rc.1', 'rc.9007199254740991'), tag: nextRc.replace('rc.2', 'rc.9007199254740992') }),
+    () => f.rc({ values: { PWA_VERSION: previousRc } }), () => f.rc({ values: { KEEP_IMAGE_VERSIONS: '1' } }),
+  ]) {
+    const result = attempt();
+    assert.notEqual(result.status, 0, result.output);
+    assert.deepEqual(result.commands, []);
+  }
+});
+
+test('RC prepare does not create or claim a missing site, symlink or unrelated Compose project', (t) => {
+  const f = fixture(t);
+  const dir = f.remote('production');
+  const compose = join(dir, 'docker-compose.yml');
+  const env = join(dir, '.env');
+  const aliases = f.remote('alias');
+  function rejected(options) {
+    const result = f.rc(options);
+    assert.match(result.output, /prepare remote workspace/);
+    assert.ok(!result.commands.some(({ tool, args }) => tool === 'scp' || args[0] === 'load' || args.includes('up')));
+    assert.equal(existsSync(join(dir, '.deploy-lock')), false);
+  }
+  rejected();
+  assert.equal(existsSync(dir), false);
+  mkdirSync(dir, { recursive: true });
+  rejected();
+  assert.deepEqual(readdirSync(dir), []);
+  f.seedRc();
+  symlinkSync(dir, aliases);
+  rejected({ values: { REMOTE_DIR: aliases } });
+  const state = readFileSync(env, 'utf8');
+  for (const [file, content] of [[env, state], [compose, readFileSync(production, 'utf8')]]) {
+    rmSync(file);
+    symlinkSync(production, file);
+    rejected();
+    rmSync(file);
+    writeFileSync(file, content);
+  }
+  writeFileSync(compose, 'name: unrelated\n');
+  rejected();
+  assert.equal(readFileSync(compose, 'utf8'), 'name: unrelated\n');
+  assert.equal(f.state('production'), state);
+});
+
+test('RC preflight refuses wrong state, unhealthy or foreign containers, image drift and unsafe port mappings', (t) => {
+  const f = fixture(t);
+  const mapped = { HostIp: '127.0.0.1', HostPort: '13201' };
+  for (const patch of [
+    { status: 'exited', running: false }, { health: 'unhealthy' }, { project: 'unrelated' }, { service: 'relay' },
+    { image: image('f').id }, { ports: {} }, { ports: { '3000/tcp': [{ ...mapped, HostIp: '0.0.0.0' }] } },
+    { ports: { '3000/tcp': [mapped], '8080/tcp': [mapped] } }, { ports: { '3000/tcp': [mapped, mapped] } },
+    { portBindings: { '3000/tcp': [{ ...mapped, HostPort: '13200' }] } },
+  ]) {
+    f.seedRc(containers => Object.assign(containers['pi-air-pwa'], patch));
+    const result = f.rc();
+    assert.match(result.output, /prepare remote workspace/);
+    assert.ok(!result.commands.some(({ tool, args }) => tool === 'scp' || args[0] === 'load' || args.includes('up')));
+  }
+  for (const [from, to] of [
+    ['DEPLOY_ENVIRONMENT=production', 'DEPLOY_ENVIRONMENT=staging'], ['IMAGE_NAMESPACE=pi-air-local', 'IMAGE_NAMESPACE=unrelated'],
+    [`PWA_VERSION=${previousRc}`, `PWA_VERSION=${nextRc}`], [mainRelay, previewRelay],
+    [`RELAY_VERSION=${previousRc}`, `RELAY_VERSION=${nextRc}\nRELAY_VERSION=${previousRc}`],
+  ]) {
+    f.seedRc();
+    writeFileSync(join(f.remote('production'), '.env'), f.state('production').replace(from, to));
+    const result = f.rc();
+    assert.match(result.output, /prepare remote workspace/);
+    assert.ok(!result.commands.some(({ tool }) => tool === 'scp'));
+  }
+});
+
+test('RC preload and activation recheck baseline drift under the lock; failed post-check skips retention', (t) => {
+  const f = fixture(t);
+  for (const [phase, message] of [['preload', /preload release images/], ['apply', /apply selected services/]]) {
+    f.seedRc();
+    const result = f.rc({ mock: { MOCK_RC_DRIFT_PHASE: phase } });
+    assert.match(result.output, message);
+    assert.equal(result.stdout.includes('release-ready'), phase === 'apply');
+    assert.ok(!result.commands.some(({ args }) => args.includes('up')));
+    assert.equal(result.commands.filter(({ args }) => args[0] === 'load').length, phase === 'apply' ? 2 : 0);
+    assert.equal(existsSync(join(f.remote('production'), '.deploy-lock')), false);
+  }
+  f.seedRc();
+  const failed = f.rc({ mock: { MOCK_RC_NEW_DRIFT: 'pwa' } });
+  assert.match(failed.stderr, /apply selected services/);
+  assert.deepEqual(selected(failed.commands), ['relay', 'pwa']);
+  assert.ok(!failed.commands.some(({ tool, args }) => tool === 'curl' || (args[0] === 'image' && args[1] === 'ls')));
+  assert.ok(f.db('remote').images[`${imageRepo('pwa', 'production')}:${previousRc}`]);
+});
+
+test('RC upgrades a healthy site, tolerates unbound image EXPOSE, retains previous RC and rejects reentry', (t) => {
+  const f = fixture(t);
+  const relay = imageRepo('relay', 'production'), pwa = imageRepo('pwa', 'production');
+  f.seedRc((_, images) => { images[`${relay}:unrelated`] = image('e'); });
+  writeFileSync(join(f.remote('production'), '.relay-versions'), 'unrelated\n');
+  const deployLibrary = new URL('../lib/release-deploy.mjs', import.meta.url).href;
+  const sandbox = `
+    import { withPreparedServer } from ${JSON.stringify(deployLibrary)};
+    import { readConfig } from ${JSON.stringify(new URL('../lib/deploy-self-hosted-config.mjs', import.meta.url).href)};
+    import { mkdtempSync } from 'node:fs';
+    import { join } from 'node:path';
+    const { DEPLOY_CONFIG, RELEASE_RELAY_ID, RELEASE_PWA_ID } = process.env;
+    const [rcPrevious, sha] = process.argv.slice(1);
+    const cwd = process.cwd();
+    const production = readConfig(DEPLOY_CONFIG, 'production');
+    await withPreparedServer({ cwd, scratch: mkdtempSync(join(cwd, 'release.')), rcPrevious, sha,
+      targets: { production }, versions: { relay: '1.0.0-rc.2', pwa: '1.0.0-rc.2' },
+      relay: true, pwa: true, relayId: RELEASE_RELAY_ID, pwaId: RELEASE_PWA_ID }, 'production', activate => activate());
+  `;
+  // 故意给父环境传不同的值：SSH 必须只收到 context.rcPrevious。
+  const applied = f.rc({ previous: 'ignored-parent-env', values: { KEEP_IMAGE_VERSIONS: '2' },
+    entry: [process.execPath, '--input-type=module', '-e', sandbox, previousRc, nextSha] });
+  assert.equal(applied.status, 0, applied.output);
+  assert.deepEqual(selected(applied.commands), ['relay', 'pwa']);
+  assert.ok(f.state('production').includes(`RELAY_VERSION=${nextRc}\nPWA_VERSION=${nextRc}\n`));
+  const db = f.db('remote');
+  assert.deepEqual(Object.keys(db.images).sort(), [`${relay}:${previousRc}`, `${relay}:${nextRc}`, `${pwa}:${previousRc}`, `${pwa}:${nextRc}`].sort());
+  assert.equal(db.containers['pi-air-pwa'].ports['8080/tcp'], null);
+  const repeated = f.rc();
+  assert.match(repeated.output, /prepare remote workspace/);
+  assert.ok(!repeated.commands.some(({ tool, args }) => tool === 'scp' || args[0] === 'load' || args.includes('up')));
+  assert.deepEqual(f.db('remote'), db);
 });

@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
-import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm } from 'node:fs/promises';
 import { userInfo } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual, promisify } from 'node:util';
 
@@ -13,6 +13,8 @@ const PACKAGE = '@yefengr/pi-air';
 const ENTRY = 'dist/packed/cli/main.js';
 const SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
 const VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
+const RC_VERSION = /^1\.0\.0-rc\.([1-9]\d*)$/;
+const RC_RELAY = 'wss://air-relay.yefengr.cn';
 const INACTIVE = new Set(['stopped', 'failed', 'crashed']);
 const WAIT_POLLS = 60;
 const EXPECT_IDLE = '自动切换只接受零在线 Worker；请暂停新操作，等待回收，或在独立终端确认空闲后正常执行 pi-air service stop';
@@ -73,7 +75,12 @@ export function historyContext(runtime = runtimeDefaults()) {
   return context(INSTALLED_RELAY, runtime);
 }
 
-async function context(relay, runtime) {
+function rcNumber(version) {
+  const number = typeof version === 'string' && Number(RC_VERSION.exec(version)?.[1]);
+  return Number.isSafeInteger(number) ? number : 0;
+}
+
+async function context(relay, runtime, rc = false) {
   requireHost(runtime.platform === 'darwin' && runtime.uid > 0 && !hasManagedEnvironment(runtime.env),
     '仅支持 Mac 独立终端中的默认用户 LaunchAgent');
   const home = runtime.home();
@@ -113,13 +120,21 @@ async function context(relay, runtime) {
   requireHost(await realpath(node) === node && await realpath(pkg) === pkg && await realpath(entry) === entry &&
     await realpath(join(bin, 'pi-air')) === entry && await realpath(npm) === join(prefix, 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js') &&
     (await lstat(home)).dev === (await lstat(dirname(pkg))).dev, '已有 npm 全局安装无法安全换包');
-  const manifest = JSON.parse(await readFile(join(pkg, 'package.json'), 'utf8'));
-  requireHost(manifest.name === PACKAGE && VERSION.test(manifest.version), '现有安装不是正式 Host 包');
+  const manifestPath = join(pkg, 'package.json');
+  if (rc) requireHost((await stat(manifestPath))?.isFile() && (await stat(entry))?.isFile(), '现有 RC 包清单或入口无效');
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+  requireHost(manifest.name === PACKAGE && (rc ? rcNumber(manifest.version) : VERSION.test(manifest.version)),
+    rc ? '现有安装不是同线 RC Host 包' : '现有安装不是正式 Host 包');
+  const installation = rc && await Promise.all([node, npm, join(bin, 'pi-air'), pkg, manifestPath, entry].map(async (path) => {
+    const { dev, ino, mode, ctimeMs } = await lstat(path);
+    return [dev, ino, mode, ctimeMs];
+  }));
   // service stop 包含 70 秒正常停机、bootout 观测和 CLI/launchctl 回包余量。
   const cli = async (dir, ...args) => JSON.parse(await run(node, ['--no-warnings', join(dir, ENTRY), ...args], {
     timeout: args[0] === 'service' && args[1] === 'stop' ? 90_000 : 30_000,
   }));
-  return { runtime, home, root, agent, sessions, plist, node, bin, npm, pkg, run, cli, relay: url.href, version: manifest.version };
+  return { runtime, home, root, agent, sessions, plist, node, bin, npm, pkg, run, cli, relay: url.href, version: manifest.version,
+    ...(rc ? { installation } : {}) };
 }
 
 function validPid(pid) {
@@ -127,6 +142,14 @@ function validPid(pid) {
 }
 
 export async function noOtherWriter(ctx, hostPid) {
+  return scanWriters(ctx, hostPid);
+}
+
+export async function noOtherRcWriter(ctx) {
+  return scanWriters(ctx, undefined, true);
+}
+
+async function scanWriters(ctx, hostPid, rc = false) {
   const rows = (await ctx.run('/bin/ps', ['-axww', '-o', 'pid=,ppid=,command='])).trim().split('\n').map((line) => {
     const row = /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(line);
     requireHost(row, '无法核对本机进程归属');
@@ -141,7 +164,8 @@ export async function noOtherWriter(ctx, hostPid) {
   if (hostPid) requireHost(rows.some((row) => row.pid === hostPid &&
     row.command.startsWith(`${ctx.node} --no-warnings ${join(ctx.pkg, ENTRY)} run `)), '运行中的 Host 进程不是预期全局安装');
   for (const row of rows) {
-    if (row.pid === hostPid) continue;
+    // 解压目录可能叫 pi-air 2；只在 RC 安装事务中排除安装器自身，不排除其祖先。
+    if (row.pid === hostPid || (rc && row.pid === ctx.runtime.pid)) continue;
     requireHost(!(hostPid && row.parent === hostPid) &&
       !/(?:^|\s)(?:\S*\/)?(?:pi|pi-air|pi-deck)(?=\s|$)|\/(?:pi-air|pi-deck|pi-coding-agent)\/dist\//.test(row.command),
     '发现其他 Pi、Air、旧 Deck 或 Host 子进程，无法排除并发写入');
@@ -209,7 +233,7 @@ export async function backupAnchor(ctx) {
   };
 }
 
-async function inspect(ctx, packageDir = ctx.pkg, stoppedPid) {
+async function inspect(ctx, packageDir = ctx.pkg, stoppedPid, rc = false) {
   const job = await ctx.cli(packageDir, 'service', 'status');
   requireHost(job.installed === true && typeof job.loaded === 'boolean' && (job.loaded ? validPid(job.pid) : job.pid === undefined),
     '无法确认自有 LaunchAgent 状态');
@@ -228,7 +252,7 @@ async function inspect(ctx, packageDir = ctx.pkg, stoppedPid) {
   requireHost(status.active_workers === 0 && current.state.slots.every((slot) =>
     INACTIVE.has(slot.state) && !slot.workerGroup && !slot.runtime_instance_id), EXPECT_IDLE);
   requireSettled(current.state);
-  await noOtherWriter(ctx, job.pid);
+  await scanWriters(ctx, job.pid, rc);
   await noUploads(ctx);
   requireHost((await readState(ctx)).bytes === current.bytes, '检查期间 Host 登记已变化');
   return { ...current, job, ...await backupAnchor(ctx) };
@@ -264,6 +288,50 @@ async function prepare(ctx, folder, archive, version) {
     await realpath(join(stage, 'bin', 'pi-air')) === join(candidate, ENTRY), '候选包不能独立移入正式安装');
   await ctx.run(ctx.node, ['--no-warnings', join(candidate, ENTRY), '--help']);
   return { stage, candidate };
+}
+
+async function rcCandidateDigest(ctx, folder, prepared, version) {
+  const stage = join(folder, 'stage');
+  const modules = join(stage, 'lib', 'node_modules');
+  const candidate = join(modules, PACKAGE);
+  const folderStat = await stat(folder);
+  const uid = ctx.runtime.uid;
+  requireHost(prepared?.stage === stage && prepared.candidate === candidate && folderStat?.isDirectory() &&
+    folderStat.uid === uid && (folderStat.mode & 0o7777) === 0o700 && await realpath(folder) === folder &&
+    folderStat.dev === (await lstat(dirname(ctx.pkg))).dev, 'RC 准备目录或候选位置不符');
+
+  const digest = createHash('sha256');
+  digest.update(JSON.stringify([folderStat.dev, folderStat.ino]));
+  async function visit(path) {
+    const entry = await lstat(path);
+    requireHost(entry.uid === uid && entry.dev === folderStat.dev, 'RC 候选文件的属主或卷不符');
+    const key = relative(stage, path);
+    if (entry.isDirectory()) {
+      requireHost(await realpath(path) === path, 'RC 候选目录不是规范路径');
+      digest.update(JSON.stringify([key, entry.mode]));
+      for (const name of (await readdir(path)).sort()) await visit(join(path, name));
+    } else if (entry.isSymbolicLink()) {
+      digest.update(JSON.stringify([key, entry.mode, await readlink(path)]));
+    } else {
+      requireHost(entry.isFile(), 'RC 候选包含非普通文件');
+      digest.update(JSON.stringify([key, entry.mode, await hash(path)]));
+    }
+  }
+  // 先核对阶段树，确保下面读取的固定路径不会经过任何目录链接。
+  for (const dir of [stage, dirname(modules), modules, dirname(candidate), candidate, dirname(join(candidate, ENTRY)), join(stage, 'bin')]) {
+    await defaultDirectory(dir);
+  }
+  const manifestPath = join(candidate, 'package.json');
+  const bin = join(stage, 'bin', 'pi-air');
+  requireHost((await stat(manifestPath))?.isFile() && (await stat(join(candidate, ENTRY)))?.isFile() &&
+    (await stat(bin))?.isSymbolicLink() && resolve(dirname(bin), await readlink(bin)) === join(candidate, ENTRY) &&
+    (await readdir(modules)).join(',') === '@yefengr' && (await readdir(dirname(candidate))).join(',') === 'pi-air',
+  'RC 候选不能独立移入全局安装');
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+  requireHost(manifest.name === PACKAGE && manifest.version === version && manifest.bin?.['pi-air'] === `./${ENTRY}`,
+    '候选 RC 包名称、版本或入口不符');
+  await visit(stage);
+  return digest.digest('hex');
 }
 
 export async function backup(ctx, folder, anchor) {
@@ -309,42 +377,103 @@ async function start(ctx, anchor) {
   throw new HostReleaseError('未确认 Host 服务及生产 Relay 恢复');
 }
 
+async function restorePackage(ctx, folder, saved, swapped, expectedPlistHash) {
+  const savedPlist = join(folder, basename(ctx.plist));
+  if (expectedPlistHash) requireHost(await hash(savedPlist) === expectedPlistHash, '原 LaunchAgent 备份已变化');
+  if (swapped) await rename(ctx.pkg, join(folder, 'failed-package'));
+  await rename(saved, ctx.pkg);
+  // 旧 CLI 严格认领旧格式，只还原已核验的服务配置，不写回会话数据。
+  await copyFile(savedPlist, ctx.plist);
+}
+
 export async function switchHost({ archive, version, relay, activate }, runtime = runtimeDefaults()) {
+  return switchInstalledHost({ archive, version, relay, activate }, runtime);
+}
+
+export async function switchRcHost({ archive, version, relay, node, currentVersion, prepare: prepareOnline, confirmOfflineWindow },
+  runtime = runtimeDefaults()) {
+  requireHost(relay === RC_RELAY && typeof node === 'string' && isAbsolute(node) && rcNumber(currentVersion) > 0 &&
+    rcNumber(version) > rcNumber(currentVersion) && typeof prepareOnline === 'function' && typeof confirmOfflineWindow === 'function',
+  '仅允许固定 Relay 上合法同线 RC 升级；Node、版本或维护窗口参数无效');
+  return switchInstalledHost({ archive, version, relay, rc: { node, currentVersion, prepareOnline, confirmOfflineWindow } }, runtime);
+}
+
+async function switchInstalledHost({ archive, version, relay, activate, rc }, runtime) {
   let ctx, anchor, folder, saved;
   let phase = '检查现有 Host';
   let teardown = false, offline = false, moved = false, swapped = false, activating = false, starting = false;
-  async function confirmOffline(pkg = ctx.pkg) {
-    const current = await inspect(ctx, pkg, anchor.job.pid);
+  let backingUp = false, backedUp = false;
+  const rcMode = Boolean(rc);
+  async function confirmOffline(pkg = ctx.pkg, exactPlist = false) {
+    const current = await inspect(ctx, pkg, anchor.job.pid, rcMode);
     requireHost(!current.job.loaded && current.bytes === anchor.bytes && current.config === anchor.config &&
+      (!exactPlist || current.plistHash === anchor.plistHash) &&
       isDeepStrictEqual(current.agentHashes, anchor.agentHashes), '未确认完整停机，或身份、授权、配置和状态发生变化');
   }
+  async function latestInstallation() {
+    const latest = await context(relay, runtime, rcMode);
+    requireHost(latest.pkg === ctx.pkg && latest.version === ctx.version &&
+      (!rc || (latest.node === rc.node && isDeepStrictEqual(latest.installation, ctx.installation))),
+      rc ? '现有 RC 安装或 Node 已变化' : '准备期间正式安装发生变化');
+    return latest;
+  }
+  async function recover() {
+    try {
+      await confirmOffline(swapped || !moved ? ctx.pkg : saved);
+      if (moved) {
+        await restorePackage(ctx, folder, saved, swapped, rc ? anchor.plistHash : undefined);
+        await confirmOffline();
+      }
+      // RC 维护窗口中不论远端是否切换过都不允许重启旧版。
+      if (!rc && anchor.job.loaded) await start(ctx, anchor);
+      return true;
+    } catch { return false; }
+  }
   try {
-    ctx = await context(relay, runtime);
-    anchor = await inspect(ctx);
+    ctx = await context(relay, runtime, rcMode);
+    if (rc) requireHost(rc.node === ctx.node && rc.currentVersion === ctx.version, '检测到的 RC 版本或 Node 与现有安装不符');
+    anchor = await inspect(ctx, ctx.pkg, undefined, rcMode);
     requireHost(typeof archive === 'string' && isAbsolute(archive) && archive.endsWith('.tgz') && (await stat(archive))?.isFile() &&
-      typeof version === 'string' && VERSION.test(version) && version !== ctx.version && typeof activate === 'function', 'Host 候选包或版本无效');
+      (rcMode || (typeof version === 'string' && VERSION.test(version) && version !== ctx.version && typeof activate === 'function')),
+    'Host 候选包或版本无效');
     phase = '准备候选 Host';
     folder = await mkdtemp(join(ctx.home, '.pi-air-release-'));
     saved = join(folder, 'package');
-    const { stage, candidate } = await prepare(ctx, folder, archive, version);
+    const prepared = rc ? await rc.prepareOnline(folder) : await prepare(ctx, folder, archive, version);
+    const digest = rc && await rcCandidateDigest(ctx, folder, prepared, version);
+    const { stage, candidate } = prepared;
+    async function recheckRcOffline() {
+      requireHost(await rcCandidateDigest(ctx, folder, { stage, candidate }, version) === digest, 'RC 候选内容已变化');
+      await latestInstallation();
+      await confirmOffline(ctx.pkg, true);
+    }
 
     phase = '切换前复查';
     // 预备依赖可能耗时；重新确认同一全局安装、状态与 LaunchAgent 后才能停机。
-    const latest = await context(relay, runtime);
-    requireHost(latest.pkg === ctx.pkg && latest.version === ctx.version, '准备期间正式安装发生变化');
-    const current = await inspect(latest);
-    requireHost(current.bytes === anchor.bytes && current.config === anchor.config &&
+    const current = await inspect(await latestInstallation(), ctx.pkg, undefined, rcMode);
+    requireHost(current.bytes === anchor.bytes && current.config === anchor.config && (!rc || current.plistHash === anchor.plistHash) &&
       isDeepStrictEqual(current.agentHashes, anchor.agentHashes) && current.job.loaded === anchor.job.loaded &&
       current.job.pid === anchor.job.pid, '准备期间服务、配置或登记发生变化，请重新确认空闲');
     phase = '正常停机';
     teardown = true;
     if (anchor.job.loaded) await ctx.cli(ctx.pkg, 'service', 'stop');
-    await confirmOffline();
+    await confirmOffline(ctx.pkg, rcMode);
     offline = true;
 
+    if (rc) {
+      phase = '维护窗口确认';
+      requireHost(await rc.confirmOfflineWindow() === true, '未明确确认继续，升级已取消');
+      phase = '离线备份前复查';
+      await recheckRcOffline();
+    }
     phase = '离线备份';
+    backingUp = true;
     await backup(ctx, folder, anchor);
-    await confirmOffline();
+    backedUp = true;
+    if (rc) {
+      phase = '换包前复查';
+      await recheckRcOffline();
+    } else await confirmOffline();
     phase = '安装新版';
     await rename(ctx.pkg, saved);
     moved = true;
@@ -353,13 +482,18 @@ export async function switchHost({ archive, version, relay, activate }, runtime 
     const doctor = await ctx.cli(ctx.pkg, 'doctor');
     requireHost(['identity_ok', 'node_ok', 'node_path_ok', 'sdk_ok', 'git_ok', 'sh_ok'].every((key) => doctor[key] === true), '新版 Host doctor 未通过');
     requireHost((await ctx.cli(ctx.pkg, 'service', 'install', '--relay', ctx.relay)).installed === true, '新版 LaunchAgent 安装未通过');
+    if (rc) offline = false;
     await confirmOffline();
+    offline = true;
 
-    phase = '切换生产服务';
-    activating = true;
-    await activate();
+    if (!rc) {
+      phase = '切换生产服务';
+      activating = true;
+      await activate();
+      phase = '启动新版';
+      await confirmOffline();
+    }
     phase = '启动新版';
-    await confirmOffline();
     starting = true;
     await start(ctx, anchor);
     await rm(stage, { recursive: true, force: true }).catch(() => {});
@@ -370,26 +504,24 @@ export async function switchHost({ archive, version, relay, activate }, runtime 
       if (folder) await rm(folder, { recursive: true, force: true }).catch(() => {});
       throw new HostReleaseError(`${phase}失败${detail}；未停机`);
     }
+    if (rc) {
+      let retained = '未执行备份';
+      if (!backingUp) {
+        try { await rm(folder, { recursive: true, force: true }); }
+        catch { retained += `；准备目录：~/${basename(folder)}`; }
+      } else {
+        retained = `${backedUp ? '离线备份' : '未核验的备份目录'}：~/${basename(folder)}；不要覆盖最新状态`;
+      }
+      const recovered = !starting && offline && moved && await recover();
+      const outcome = starting ? '已尝试启动新版，请人工核实，不自动回退' :
+        `${recovered ? '已恢复旧包和 LaunchAgent；' : ''}未启动 Host，请人工核实服务状态`;
+      throw new HostReleaseError(`${phase}失败${detail}；${outcome}；${retained}`);
+    }
     const retained = `备份或准备目录：~/${basename(folder)}；不要覆盖最新状态`;
     if (activating) {
       throw new HostReleaseError(`${phase}失败${detail}；${starting ? '已尝试启动新版' : '未启动 Host'}，远端可能已切换，请人工核实两端版本；${retained}`);
     }
-    let recovered = false;
-    if (offline) {
-      try {
-        await confirmOffline(swapped || !moved ? ctx.pkg : saved);
-        if (swapped) await rename(ctx.pkg, join(folder, 'failed-package'));
-        if (moved) {
-          await rename(saved, ctx.pkg);
-          // 旧 CLI 严格认领旧格式，回退安装时一并还原已核验的服务配置，不写回会话数据。
-          await copyFile(join(folder, basename(ctx.plist)), ctx.plist);
-          await confirmOffline();
-        }
-        // 切换前原已停机则保留停机，不主动恢复旧服务或写回备份。
-        if (anchor.job.loaded) await start(ctx, anchor);
-        recovered = true;
-      } catch { /* 未能安全恢复时保留现状与备份，等待人工核实。 */ }
-    }
+    const recovered = offline && await recover();
     throw new HostReleaseError(`${phase}失败${detail}；未切换远端，${recovered ? (anchor.job.loaded ? '已恢复旧 Host' : '保留旧 Host 停机') : '未确认旧 Host 恢复，请人工核实后操作'}；${retained}`);
   }
 }

@@ -19,9 +19,13 @@ function ssh() {
   if (command === 'uname -m') return out(process.env.MOCK_ARCH ?? 'x86_64');
   assert.ok(command.startsWith('bash -s -- ') || command.startsWith('umask 077; cat > '));
   assert.ok(command.includes(`${root}/remote`));
-  if (command.startsWith("bash -s -- 'apply' ") && process.env.MOCK_APPLY_CONFLICT) {
-    const dir = /^bash -s -- 'apply' '([^']+)' /.exec(command)[1];
-    writeFileSync(join(dir, '.pwa-versions'), 'unclaimed\n');
+  const phase = /^bash -s -- '(preload|apply)' '([^']+)' /.exec(command);
+  if (phase?.[1] === 'apply' && process.env.MOCK_APPLY_CONFLICT) {
+    writeFileSync(join(phase[2], '.pwa-versions'), 'unclaimed\n');
+  }
+  if (phase && phase[1] === process.env.MOCK_RC_DRIFT_PHASE) {
+    const state = join(phase[2], '.env');
+    writeFileSync(state, readFileSync(state, 'utf8').replace(/^PWA_VERSION=.*/m, 'PWA_VERSION=drift'));
   }
   const result = spawnSync('/bin/bash', ['-c', command], {
     stdio: 'inherit', env: { ...process.env, MOCK_SIDE: 'remote' },
@@ -107,7 +111,16 @@ function docker() {
   if (group === 'container' && action === 'inspect') {
     const container = db.containers[ref];
     if (!container) return error();
-    return out(option('--format') === '{{.Image}}' ? container.image : (process.env.MOCK_HEALTH ?? 'healthy'));
+    const format = option('--format');
+    const health = process.env.MOCK_HEALTH ?? container.health ?? 'healthy';
+    if (format === '{{.Image}}') return out(container.image);
+    if (format === '{{if .State.Health}}{{.State.Health.Status}}{{end}}') return out(health);
+    assert.match(format, /\.State\.Status.*\.State\.Running.*\.Image.*com\.docker\.compose\.project.*com\.docker\.compose\.service/);
+    assert.match(format, /\.NetworkSettings\.Ports.*\.HostConfig\.PortBindings/);
+    const bindings = (map, rejectEmpty) => Object.entries(map ?? {}).flatMap(([port, entries]) =>
+      entries?.length ? entries.map(entry => `${port} ${JSON.stringify(entry)}`) : (rejectEmpty ? [port] : []));
+    return out([`${container.status ?? 'running'} ${container.running ?? true} ${health} ${container.image} ${container.project} ${container.service}`,
+      ...bindings(container.ports, false), '--', ...bindings(container.portBindings, true)].join('\n'));
   }
   if (group === 'compose') {
     assert.equal(side, 'remote');
@@ -121,13 +134,19 @@ function docker() {
     assert.equal(process.env.PI_AIR_DEFAULT_RELAY_URL, undefined, 'inherited env must not override Compose env file');
     assert.match(readFileSync(option('--file'), 'utf8'), new RegExp(`^name: ${project}\n`));
     if (args.includes('config')) return;
+    const ports = [...readFileSync(option('--file'), 'utf8').matchAll(/"(127\.0\.0\.1):(\d+):3000"/g)];
     for (const flag of ['-d', '--no-deps', '--pull', '--wait']) assert.ok(args.includes(flag));
     assert.equal(option('--pull'), 'never');
     for (const service of args.slice(args.indexOf('--wait-timeout') + 2)) {
       const version = config[`${service.toUpperCase()}_VERSION`];
       const name = `${config.IMAGE_NAMESPACE}/pi-air-${service}-${config.DEPLOY_ENVIRONMENT}:${version}`;
       assert.ok(db.images[name]);
-      db.containers[`${project}-${service}`] = { project, image: db.images[name].id };
+      const [, HostIp, HostPort] = ports[service === 'relay' ? 0 : 1];
+      const portBindings = { '3000/tcp': [{ HostIp, HostPort }] };
+      const container = { project, service, image: db.images[name].id, portBindings,
+        ports: service === 'pwa' ? { ...portBindings, '8080/tcp': null } : portBindings };
+      if (process.env.MOCK_RC_NEW_DRIFT === service) container.service = 'wrong-service';
+      db.containers[`${project}-${service}`] = container;
     }
     return sync();
   }
