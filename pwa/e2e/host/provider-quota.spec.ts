@@ -7,6 +7,7 @@ import { createServer as createHttpsServer } from "node:https";
 import { connect, type Socket } from "node:net";
 import { join } from "node:path";
 import { expect, test } from "playwright/test";
+import { providerOperationSchema, providerQuotaEventSchema } from "@pi-air/protocol/control";
 import { composer, inner, observeWire, pairPage, prepareContext, startLiveSession, startWorld, type World } from "./fixture";
 
 const LOOPBACK = "127.0.0.1";
@@ -150,6 +151,7 @@ Socket.prototype.connect = function (...args) {
 };
 `);
   Object.assign(world.world, { NODE_EXTRA_CA_CERTS: fixture.cert, NODE_OPTIONS: `--import=${guard}` });
+  return { groupId, fastId, slowId };
 }
 
 for (const width of [1440, 390]) {
@@ -161,7 +163,7 @@ for (const width of [1440, 390]) {
       isMobile: width === 390, serviceWorkers: "block", reducedMotion: "no-preference",
       recordVideo: { dir: testInfo.outputDir, size: { width, height } } });
     try {
-      configureProviders(world, network);
+      const { groupId, fastId, slowId } = configureProviders(world, network);
       await world.cli("project", "add", world.project);
       await world.host();
       await world.online();
@@ -182,6 +184,35 @@ for (const width of [1440, 390]) {
       const region = page.getByRole("region", { name: "供应商额度", exact: true });
       const fast = region.locator(".pwa-provider-quota-item").filter({ hasText: FAST_NAME });
       const slow = region.locator(".pwa-provider-quota-item").filter({ hasText: SLOW_NAME });
+      const refresh = region.getByRole("button", { name: "刷新额度", exact: true });
+      const subscriptions = () => wire.sent.map(inner).flatMap(frame => {
+        if (frame?.type !== "provider_manage") return [];
+        const { data: operation } = providerOperationSchema.safeParse(frame.operation);
+        return operation?.kind === "quotas" && operation.action === "subscribe" && operation.groupId === groupId
+          ? [{ subscriptionId: operation.subscriptionId, channel: frame.channel_id }] : [];
+      });
+      const expectReplayedQuotas = async (previous: ReturnType<typeof subscriptions>) => {
+        await expect.poll(() => subscriptions().length).toBeGreaterThan(previous.length);
+        const current = subscriptions()[previous.length];
+        expect(previous).not.toContainEqual(current);
+        // 重连可能重放同一订阅；只看新通道最新一次 reset 之后的实际余额和错误。
+        await expect.poll(() => {
+          const updates = wire.received.map(inner).flatMap(frame => frame?.type === "provider_quota" &&
+            frame.target_channel_id === current.channel && frame.subscription_id === current.subscriptionId && frame.group_id === groupId
+            ? [providerQuotaEventSchema.parse(frame).update] : []);
+          const batch = updates.slice(updates.findLastIndex(event => event.kind === "reset"));
+          return [batch[0], ...[fastId, slowId].map(id => batch.findLast(event => event.kind === "item" && event.entry.id === id))];
+        }).toMatchObject([
+          { kind: "reset", ids: [fastId, slowId] },
+          { kind: "item", entry: { id: fastId, value: { kind: "failed", reason: "rate_limited" } }, refreshing: false },
+          { kind: "item", entry: { id: slowId, value: { kind: "sub2api", balance: 20 } }, refreshing: false },
+        ]);
+        await expect(fast.getByText("查询过于频繁", { exact: true })).toBeVisible();
+        await expect(fast).not.toContainText("21.50 USD");
+        await expect(slow).toContainText("20.00 USD");
+        await expect(refresh).toBeEnabled();
+        expect(network.requests).toHaveLength(4);
+      };
       await expect(fast).toContainText("21.50 USD");
       await expect(slow).toContainText("正在查询…");
       expect(network.requests).toHaveLength(2);
@@ -192,34 +223,30 @@ for (const width of [1440, 390]) {
       await expect(region.locator(".pwa-spin")).toHaveCount(0);
 
       network.beginRefresh();
-      await region.getByRole("button", { name: "刷新额度", exact: true }).click();
+      if (width === 390) await refresh.tap();
+      else await refresh.click();
       await expect.poll(() => network.requests.length).toBe(4);
       await expect(slow).toContainText("20.00 USD");
       await expect(fast).toContainText("21.50 USD");
+      await expect(refresh).toBeDisabled();
       await page.screenshot({ path: testInfo.outputPath("quota-refreshing.png") });
       network.releaseFast();
-      await expect(fast).toContainText("查询过于频繁");
-      await expect(fast).not.toContainText("21.50 USD");
+      // 同批失败保留最后成功金额，同时单独展示失败原因。
+      await expect(fast.getByText("查询过于频繁", { exact: true })).toBeVisible();
+      await expect(fast.locator(".pwa-provider-quota-summary")).toContainText("21.50 USD");
       await expect(slow).toContainText("20.00 USD");
       await expect(region.locator(".pwa-spin")).toHaveCount(0);
       await page.screenshot({ path: testInfo.outputPath("quota-failed.png") });
       if (width === 390) {
+        const beforeReopen = subscriptions();
         await page.keyboard.press("Escape");
         await expect(region).toBeHidden();
         await openStatus();
-        await expect(fast).toContainText("查询过于频繁");
-        expect(network.requests).toHaveLength(4);
+        await expectReplayedQuotas(beforeReopen);
       }
-      const beforeReconnect = wire.sent.map(inner).filter((frame) => frame?.type === "provider_manage" &&
-        (frame.operation as { kind?: string; action?: string })?.kind === "quotas" &&
-        (frame.operation as { action?: string }).action === "subscribe").length;
+      const beforeReconnect = subscriptions();
       wire.disconnect();
-      await expect.poll(() => wire.sent.map(inner).filter((frame) => frame?.type === "provider_manage" &&
-        (frame.operation as { kind?: string; action?: string })?.kind === "quotas" &&
-        (frame.operation as { action?: string }).action === "subscribe").length).toBeGreaterThan(beforeReconnect);
-      await expect(fast).toContainText("查询过于频繁");
-      await expect(slow).toContainText("20.00 USD");
-      expect(network.requests).toHaveLength(4);
+      await expectReplayedQuotas(beforeReconnect);
       if (width === 390) await page.keyboard.press("Escape");
       await expect(composer(page)).toBeEditable();
       expect(network.connects.every((target) => target.startsWith(`${QUOTA_IP}:`) || target === network.modelDestination)).toBe(true);
