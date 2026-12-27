@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { SDK_VERSION } from '../../dist/daemon/environment.js';
@@ -121,12 +121,14 @@ test('packed host runs cold launch queries and a real SDK session outside the re
   t.diagnostic(`tarball: ${archive}`);
 
   const extract = (member) => run('tar', ['-xOzf', archive, `package/${member}`]);
+  const chapters = readdirSync(join(ROOT, 'host/docs')).filter(name => name.endsWith('.md')).sort();
   const members = run('tar', ['-tzf', archive]).trim().split('\n').sort();
   assert.deepEqual(members, [
     'package/LICENSE',
     'package/README.md',
     'package/dist/packed/cli/main.js',
     'package/dist/packed/worker/main.js',
+    ...chapters.map(name => `package/docs/${name}`),
     'package/package.json',
   ]);
 
@@ -144,9 +146,11 @@ test('packed host runs cold launch queries and a real SDK session outside the re
   assert.equal(manifest.repository?.directory, 'host');
   assert.ok(manifest.description && manifest.homepage, 'published manifest needs discovery metadata');
   assert.deepEqual(manifest.engines, rootManifest.engines);
-  assert.match(extract('README.md'), /^# @yefengr\/pi-air\n/, 'packed README documents the published name');
+  const readme = extract('README.md');
+  assert.match(readme, /^# @yefengr\/pi-air\n/, 'packed README documents the published name');
   assert.deepEqual(manifest.bin, { 'pi-air': './dist/packed/cli/main.js' });
-  assert.deepEqual(manifest.files, ['dist/packed/cli/main.js', 'dist/packed/worker/main.js']);
+  assert.deepEqual(manifest.files, ['dist/packed/cli/main.js', 'dist/packed/worker/main.js', 'docs/*.md']);
+  for (const name of chapters) assert.ok(readme.includes(`](docs/${name})`), `missing manual entry: ${name}`);
 
   const dependencies = manifest.dependencies ?? {};
   assert.equal(hostManifest.dependencies['@earendil-works/pi-coding-agent'], SDK_VERSION);
@@ -180,7 +184,7 @@ test('packed host runs cold launch queries and a real SDK session outside the re
   assert.match(worker, /\bimport\(\s*["']@earendil-works\/pi-coding-agent["']\s*\)/);
   assert.match(worker, /from "typebox"/);
 
-  const consumer = prepareConsumer(join(scratch, 'consumer'), archive);
+  const consumer = prepareConsumer(join(scratch, 'Air consumer'), archive);
   if (options.prefetch) {
     // 只在单独种子目录解析并缓存 registry 依赖；目标 consumer 从未联网安装。
     const seed = prepareConsumer(join(scratch, 'seed'), archive);
@@ -208,7 +212,20 @@ test('packed host runs cold launch queries and a real SDK session outside the re
   assert.equal(installedSdk.version, SDK_VERSION);
   assert.ok(existsSync(join(sdkDirectory, 'schemas', 'settings.schema.json')));
   assert.ok(existsSync(join(sdkDirectory, 'dist', 'modes', 'interactive', 'theme', 'dark.json')));
-  const f = await fixture(t, { bin });
+  // 从真实安装的 Worker 发出的提示中找入口，交给 SDK read，不能误读授权项目的同名文件。
+  const packageDir = realpathSync(join(consumer, 'node_modules', '@yefengr', 'pi-air'));
+  const manual = join('~', relative(scratch, packageDir), 'README.md');
+  const f = await fixture(t, { bin, modelToolCall(body, count) {
+    if (count === 1 && body.messages[0].content.includes(`Pi Air manual: "${manual}"`)) {
+      return { name: 'read', args: { path: manual, limit: 20 } };
+    }
+    if (count === 2 && body.messages.at(-1).content.includes('](docs/files.md)')) {
+      return { name: 'read', args: { path: join(dirname(manual), 'docs/files.md') } };
+    }
+  } });
+  // 让真实 read 处理主目录缩写和含空格的安装路径。Air 配置仍由 fixture 的 PI_AIR_HOME 指定。
+  f.world.HOME = scratch;
+  writeFileSync(join(f.project, 'README.md'), 'project, not the Pi Air manual');
   const checkSentinels = poisonInheritedPaths(f.world);
   const help = await f.cliText('--help');
   assert.match(help, /pi-air \[--data-dir PATH\]/);
@@ -226,7 +243,7 @@ test('packed host runs cold launch queries and a real SDK session outside the re
   mkdirSync(prompts, { recursive: true });
   writeFileSync(join(prompts, 'packed-launch.md'), 'private fixture body');
   await f.host();
-  const talk = await pairAndTalk(f, f.server.port, { beforeStart: async (request) => {
+  const talk = await pairAndTalk(f, f.server.port, { expectedRequests: 3, beforeStart: async (request) => {
     const [launch, models, commands] = await Promise.all([
       request('inspect_project_launch'), request('list_project_models'), request('list_project_commands'),
     ]);
@@ -239,7 +256,7 @@ test('packed host runs cold launch queries and a real SDK session outside the re
     assert.equal(f.inputs.length, 0, 'cold query must not contact the model');
   } });
   assert.ok(talk.slot.runtime_instance_id, 'a real SDK Worker must start');
-  assert.equal(f.inputs.length, 1, 'the fixture model must receive exactly one turn');
+  assert.match(f.inputs[2].text, /# 附件与文件/);
   const sessionPath = f.state().slots.find((slot) => slot.slot_id === talk.slot.slot_id)?.sessionPath;
   assert.ok(sessionPath?.startsWith(`${join(f.agentDir, 'sessions')}${sep}`), 'Worker writes into the selected Air profile');
   checkSentinels();

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { decodeServerFrameV2 } from '@pi-air/protocol/session';
 import { Client, control, eventually, pair, session, sessionFrame, subscribe } from '../fixture.mjs';
 
-export async function pairAndTalk(f, port, { beforeStart } = {}) {
+export async function pairAndTalk(f, port, { beforeStart, expectedRequests = 1 } = {}) {
   await eventually(async () => (await f.cli('status')).relay_online, 15_000);
   const project = await f.cli('project', 'add', f.project);
   const owner = await Client.connect(port, 'owner');
@@ -18,7 +18,7 @@ export async function pairAndTalk(f, port, { beforeStart } = {}) {
     const { slot } = await request('start_slot');
     assert.ok(slot?.runtime_instance_id, 'real SDK Worker must start');
     await talkOnSlot(owner, f, slot);
-    assert.equal(f.inputs.length, 1);
+    assert.equal(f.inputs.length, expectedRequests);
     return { who: owner.who, generation, slot };
   } finally { await owner.close(); }
 }
@@ -34,8 +34,10 @@ export async function talkOnSlot(owner, f, slot) {
   const committed = await nextSession(owner, (frame) => frame.type === 'user_message_status' &&
     frame.client_request_id === requestId && frame.status !== 'received');
   assert.equal(committed.status, 'committed');
-  const reply = await nextSession(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'assistant');
-  assert.ok(JSON.stringify(reply.event).includes('local fixture'), 'assistant must return the loopback model response');
+  // 工具调用也会产生没有正文的 assistant 事件，等到实际文本回复。
+  const reply = await nextSession(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'assistant' &&
+    frame.event.blocks.some(block => block.type === 'text'));
+  assert.ok(reply.event.blocks.some(block => block.text === 'local fixture'), 'assistant must return the loopback model response');
   await nextSession(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end');
 }
 

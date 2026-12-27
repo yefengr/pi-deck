@@ -59,7 +59,8 @@
 | [docs/ROADMAP.md](docs/ROADMAP.md) | 已确认开发事项的唯一项目级状态（`待开始`、`进行中`、`阻塞`、`已完成`、`已取消`） |
 | [docs/BACKLOG.md](docs/BACKLOG.md) | 尚未确认排期的候选事项（不维护进行中状态） |
 | `docs/plans/active/` | 进行中事项的详细实施方案（命名 `YYYYMMDD-<主题>.md`，不独立维护项目级状态） |
-| [host/README.md](host/README.md) / [pwa/README.md](pwa/README.md) | 与消费包共址的包级使用与运行说明 |
+| [host/README.md](host/README.md) 与 [host/docs/](host/docs/) | 随 Host 安装的中文操作手册。用户可感知的 Pi Air 功能或操作变化须同步更新对应章节和入口；只写 Air 特有行为及差异，原生能力查 Pi 自带文档。手册链接须在安装包内可用。 |
+| [pwa/README.md](pwa/README.md) | PWA 包级使用与运行说明 |
 
 ### 全局参考例外说明
 

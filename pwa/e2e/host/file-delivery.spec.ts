@@ -42,7 +42,7 @@ test("同轮真实发布、原件下载、续聊和停止后的历史回查", as
     const names = cards.locator(".pwa-published-name");
     const reader = page.locator(".pwa-file-reader");
     await expect.poll(() => typeof world.inputs[calls.length]?.release).toBe("function");
-    expect(description).toContain("主动逐件调用 publish_file");
+    expect(description).toContain("proactively call publish_file once per file");
     await expect(names).toHaveText([...originals.keys()]);
     await expect(page.locator(".pwa-turn-meta")).toHaveCount(0);
     await expect(cards.first().getByRole("img")).toBeVisible();
