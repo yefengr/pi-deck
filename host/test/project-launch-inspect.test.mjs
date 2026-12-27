@@ -423,10 +423,13 @@ for (const action of ['timeout', 'close', 'remove', 'rebind']) {
     const f = setup(t);
     const workerEntry = join(f.home, 'wait.mjs');
     const pidPath = join(f.home, 'child.pid');
-    fs.writeFileSync(workerEntry, `import { writeFileSync } from 'node:fs';
+    fs.writeFileSync(workerEntry, `import { renameSync, writeFileSync } from 'node:fs';
       process.once('message', () => {
         process.send(${JSON.stringify(empty())});
-        writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));
+        // 父进程用文件出现作为就绪信号，不能让它读到刚创建但尚未写入的空文件。
+        const path = ${JSON.stringify(pidPath)};
+        writeFileSync(path + '.tmp', String(process.pid));
+        renameSync(path + '.tmp', path);
         setInterval(() => {}, 1000);
       });`);
     const inspector = f.create({ workerEntry, timeoutMs: action === 'timeout' ? 1200 : 10_000 });
@@ -437,6 +440,7 @@ for (const action of ['timeout', 'close', 'remove', 'rebind']) {
     const deadline = Date.now() + 1000;
     while (!fs.existsSync(pidPath) && Date.now() < deadline) await delay(10);
     const pid = Number(fs.readFileSync(pidPath, 'utf8'));
+    assert.ok(Number.isInteger(pid) && pid > 1, `无效的测试子进程 PID：${pid}`);
     assert.ok(groupAlive(pid));
     if (action === 'close') await inspector.close();
     if (action === 'remove') f.store.update((draft) => { draft.projects = []; });
