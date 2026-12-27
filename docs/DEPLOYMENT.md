@@ -33,7 +33,7 @@ node pwa/scripts/smoke-containers.mjs pi-air-relay:local pi-air-pwa:local
 
 本轮只准备一套独立的 Pi Air 服务及 `deploy.air.production.env`，不申请预发域名、不部署 staging、不执行预发晋升。Pi Deck 服务与数据原样保留，既不充当预发，也不与 Air 共用站点 origin、部署目录、Compose 项目、回环端口、Host 身份或 Pi 用户配置。新服务试用是对外启用入口，须另获授权并实查 DNS、TLS、SSH 目标、路径、端口和资源；冲突即停。
 
-- **锁定候选。** Host、PWA、Relay 和协议包使用同一 `1.0.0-rc.N`（从 `1.0.0-rc.1` 起）。只认改名前的原仓同仓 PR：开放、非草稿、非 Fast、目标是最新 `main`，以完整 head SHA 为准。要求该 PR 同一次 `verify.yml` 运行的同一轮执行中 `Verify plan`、`Verify required`、Core 与五组 Browser（`e2e-preview`、`e2e-host`、`app`、`layout`、`remaining`）均成功，缺失、跳过或其他来源的同名结果不算。另跑完整本机 macOS 验证、隔离安装与容器冒烟。RC 不合入原仓 `main`，不走 `pnpm release`、npm publish/stage 或公开 GitHub Release，不放宽正式主干或版本门禁。
+- **锁定候选。** Host、PWA、Relay 和协议包使用同一 `1.0.0-rc.N`（从 `1.0.0-rc.1` 起）。只认改名前的原仓同仓 PR：开放、非草稿、非 Fast、目标是最新 `main`，以完整 head SHA 为准。要求该 PR 同一次 `verify.yml` 运行的同一轮执行中 `Verify plan`、`Verify required`、Core 与五组 Browser（`e2e-preview`、`e2e-host`、`app`、`layout`、`remaining`）均成功，缺失、跳过或其他来源的同名结果不算。另跑完整本机 macOS 验证、隔离安装与容器冒烟。除 [#125 单次例外](#rc1-开发基线例外)外，RC 不合入原仓 `main`。RC 不走 `pnpm release`、npm publish/stage 或公开 GitHub Release，不放宽正式主干或版本门禁。
 - **固定产物后才可激活。** 绑定批准的完整 SHA、干净检出、Host tarball 摘要和两张镜像 ID，记录版本与 SHA；构建时和每次激活前复核远端 PR head、基线、批准项及产物，变化即停。生产试用获准后，只预装载并激活本轮已验收的配套镜像，首次必须同时部署 Relay 和 PWA。确认实际镜像、TLS、`/health`、WSS 长连接、两条 PWA 路由与静态资源摘要，以及浏览器实际连接的 Relay。修复后递增 RC 号并重新验收。改仓库名后不再使用原仓的 RC 校验入口。
 - **RC.1 由用户在独立 Mac 终端新装。** 交付已验收的 tarball、摘要和对应安装命令；用户用默认 nvm/npm 全局路径从本地 tarball 以 `--ignore-scripts` 安装，核对 `pi-air` bin 链接、依赖及原生模块。已有目录、安装或 label 来历不明时停止；不走正式升级器，不覆盖或停用 Pi Deck，也不复制旧配置和数据。按[本机使用说明](../host/README.md#首次配置)新建 Air 身份、授权项目并配置模型，再验证 Mac/iPhone 安装、配对与跨端会话。真机结果单独记录，不以浏览器窄屏替代。
 - **切换边界。** 后续 RC 或 RC 到正式版不直接走仅支持正式版的常规 Host 升级器。受控维护须在独立终端核对当前安装与目标 tarball，排空会话、队列、后台任务及传输，确认无未知写入者后停机备份。保留 Air 的 Store、用户配置、授权和原生会话，不回退到旧产品数据；并发写入保护阻塞时另约获准窗口，不为升级自动停用备用服务。RC 试用通过也不自动授权仓库改名、正式切换或公开发包。
@@ -42,9 +42,15 @@ RC.1 初装固定 `REMOTE_DIR=/home/<DEPLOY_USER>/pi-air`（替换为部署账�
 
 首次试用专用命令：在原仓已审 SHA 的干净检出根目录完成冻结安装、全量验证，并准备独立的 `deploy.air.production.env` 后，执行 `node scripts/air-rc.mjs <PR编号> <40位head-SHA> --first-install`。该命令会实际部署，仅限已授权的新站初装。候选记录和安装包保存在 `.pi/tmp/rc/`。若预装载或激活中断，先核实远端状态，不要重复执行初装。初装要求目标目录不存在，即使预装载取消后只留下空目录也会拒绝重试。仅在核实本次任务已结束、没有部署状态、作业锁、容器或端口占用后，由管理员确认并用 `rmdir` 移除本次新建的空目录，再重新验收；非空或来源不明时停止。
 
+### RC.1 开发基线例外
+
+2026-12-27，用户授权仅将原仓 `yefengr/pi-deck` 的 [#125](https://github.com/yefengr/pi-deck/pull/125)（四包 `1.0.0-rc.1`）合入 `main` 作为后续开发基线，无需本次 Host 的 npm 公开发布授权。使用原普通 PR，不走 Fast；合并前核对自动发包保护仍生效、最新基线、最终 head 的本机 macOS 完整验证和同轮八项 Verify，按已核对的 head 合并并比对代码树。
+
+此次只合并代码，继续真机试用。保持仓库名、发布开关、现有部署和本机 Host 不变，不发布 npm、不建标签或 Release、不停用 Pi Deck。合并不改变下方初装产物，也不授权后续 RC 或正式版升版合入。
+
 ### 首次试用部署记录
 
-2026-12-27，`1.0.0-rc.1` 已在 [Pi Air](https://air.yefengr.cn/app) 独立上线。**新站初装已完成，不要再次执行 `--first-install`。** [开发 PR #125](https://github.com/yefengr/pi-deck/pull/125) 保持开放，未合入 `main`，未公开发包。部署绑定下列产物，不随分支后续提交变化：
+2026-12-27，`1.0.0-rc.1` 已在 [Pi Air](https://air.yefengr.cn/app) 独立上线。**新站初装已完成，不要再次执行 `--first-install`。** 初装时 [开发 PR #125](https://github.com/yefengr/pi-deck/pull/125) 尚未合入 `main`，未公开发包。部署绑定下列产物，不随分支后续提交变化：
 
 | 核对项 | RC.1 验收值 |
 | --- | --- |
@@ -170,7 +176,7 @@ REUSE_STAGING_IMAGES=1 ./scripts/deploy-self-hosted.sh production both
 
 ## 个人上线的执行边界
 
-**默认 Fast；明确常规或完整验证才走 Standard。** 只授权提交并合并时用 `pnpm merge -m '提交标题'`（已提交则省略 `-m`），完整验证后合并用 `pnpm merge:standard`。两者沿用下方同一套基线和 PR 门禁，不接受组件或预发参数，不读部署配置，确认合入代码树后即结束。**仅合并不部署服务。Host 升版合入 `main` 前仍须确认 npm 发布授权；当前原仓的[自动公开发包](#host-npm-发布与-github-release)已关闭，只在未来新仓满足发布门禁后恢复。**
+**默认 Fast；明确常规或完整验证才走 Standard。** 只授权提交并合并时用 `pnpm merge -m '提交标题'`（已提交则省略 `-m`），完整验证后合并用 `pnpm merge:standard`。两者沿用下方同一套基线和 PR 门禁，不接受组件或预发参数，不读部署配置，确认合入代码树后即结束。**仅合并不部署服务。除 [#125 单次例外](#rc1-开发基线例外)外，Host 升版合入 `main` 前仍须确认 npm 发布授权；当前原仓的[自动公开发包](#host-npm-发布与-github-release)已关闭，只在未来新仓满足发布门禁后恢复。**
 
 以下入口用于正式维护流程，从开发分支发起发布。内部 RC 和首次由 RC 转正式版不走这些入口。命令会推送、开 PR、合并及部署，只有这些步骤都获授权才运行。只授权开发、普通 PR 或单独一个环节时不要运行整条命令。指定 `--host` 意味着升级本机，必须明确授权；PWA 或 Relay 部署不隐含本机操作。遇到范围扩大、数据迁移、活跃任务或必要检查失败时停止。
 
