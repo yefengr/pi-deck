@@ -2,14 +2,16 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import test from 'node:test';
 import WebSocket from 'ws';
+import { PROTOCOL_VERSION } from '@pi-air/protocol/outer';
 import { startRelay } from '../dist/server.js';
 import { Client, identity, withLimit } from './client.mjs';
 
-test('认证入口拒绝 v2、重复键、指数表示和可能舍入为 3 的数字', async (t) => {
+test('认证入口拒绝 Outer 3、重复键、指数表示和可能舍入为 Outer 4 的数字', async (t) => {
   const relay = await startRelay({ port: 0 });
   t.after(() => relay.close());
   const { id } = identity();
-  for (const encoded of ['2', '3.0', '3e0', '3.00000000000000001', '3,"protocol_version":3']) {
+  const v = PROTOCOL_VERSION;
+  for (const encoded of ['3', `${v}.0`, `${v}e0`, `${v}.00000000000000001`, `${v},"protocol_version":${v}`]) {
     const ws = new WebSocket(`ws://127.0.0.1:${relay.port}`);
     ws.on('error', () => undefined);
     const closed = once(ws, 'close');

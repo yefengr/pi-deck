@@ -60,8 +60,8 @@ function challenge(): string {
   return JSON.stringify({ type: "challenge", nonce: encodeBase64(new Uint8Array(32)) });
 }
 
-function relayInfo(version = "1.2.3"): string {
-  return JSON.stringify({ type: "relay_info", version });
+function relayInfo(version = "1.2.3", relayBuild = 0): string {
+  return JSON.stringify({ type: "relay_info", version, relay_build: relayBuild });
 }
 
 async function confirmAuthentication(socket: FakeWebSocket, version?: string): Promise<void> {
@@ -98,7 +98,7 @@ function sentFrames(socket: FakeWebSocket): Array<Record<string, unknown>> {
   return socket.sent.map((frame) => JSON.parse(frame) as Record<string, unknown>);
 }
 
-test("hello is a strict Protocol v3 Owner frame and authentication stays pending until relay_info", async () => {
+test("hello is a strict Outer 4 Owner frame and authentication stays pending until relay_info", async () => {
   const socket = new FakeWebSocket();
   const client = await createClient(socket);
   vi.useFakeTimers();
@@ -344,7 +344,7 @@ test.each(["1.2.3", "development build"])("confirms registration with version %s
     await Promise.all([first, second]);
     expect(client.state).toBe("open");
     expect(authenticated).toHaveBeenCalledTimes(1);
-    expect(control).toHaveBeenCalledExactlyOnceWith({ type: "relay_info", version });
+    expect(control).toHaveBeenCalledExactlyOnceWith({ type: "relay_info", version, relay_build: 0 });
     expect(vi.getTimerCount()).toBe(0);
     expect(client.sendControl({ type: "subscribe_devices", device_ids: [deviceId] })).toBe(true);
     const route = downRoute(client);
@@ -363,10 +363,12 @@ test.each(["1.2.3", "development build"])("confirms registration with version %s
 
 test.each([
   "not json",
-  JSON.stringify({ type: "relay_info", version: "" }),
-  JSON.stringify({ type: "relay_info", version: "v".repeat(257) }),
-  JSON.stringify({ type: "relay_info", version: 123 }),
-  JSON.stringify({ type: "relay_info", version: "valid", extra: true }),
+  relayInfo(""),
+  relayInfo("v".repeat(257)),
+  relayInfo("1.2.3", -1),
+  JSON.stringify({ type: "relay_info", version: 123, relay_build: 0 }),
+  JSON.stringify({ type: "relay_info", version: "valid" }),
+  JSON.stringify({ type: "relay_info", version: "valid", relay_build: 0, extra: true }),
   JSON.stringify({ type: "subscribe_devices", device_ids: [] }),
   JSON.stringify({ type: "route_credit", delivery_id: "delivery-1" }),
   challenge(),
@@ -394,6 +396,46 @@ test.each([
     expect(control).not.toHaveBeenCalled();
     expect(socket.sent.filter((frame) => JSON.parse(frame).type === "auth")).toHaveLength(1);
   } finally { client.close(); vi.useRealTimers(); }
+});
+
+test.each([0, 12, 13])("managed Relay only opens for its advertised build (received %i)", async (receivedBuild) => {
+  vi.stubGlobal("location", { origin: "https://air.example.test" });
+  const socket = new FakeWebSocket();
+  const factory = vi.fn(() => socket);
+  const identity = await generateOwnerKeyPair();
+  const client = new RelayClient({ relayUrl: "wss://air.example.test/relay/12/", expectedRelayBuild: 12, identity, webSocketFactory: factory });
+  const authenticated = vi.fn();
+  client.on("authenticated", authenticated);
+  try {
+    const connection = client.connect();
+    const result = receivedBuild === 12 ? connection : expect(connection).rejects.toThrow("Unexpected Relay build");
+    expect(factory).toHaveBeenCalledExactlyOnceWith("wss://air.example.test/relay/12/");
+    socket.open(); socket.message(challenge()); await socket.authSent;
+    socket.message(relayInfo("irrelevant-version", receivedBuild));
+    await result;
+    expect(client.state).toBe(receivedBuild === 12 ? "open" : "closed");
+    expect(authenticated).toHaveBeenCalledTimes(receivedBuild === 12 ? 1 : 0);
+    expect(client.subscribeDevices([deviceId])).toBe(receivedBuild === 12);
+    if (receivedBuild === 12) {
+      socket.message(relayInfo("still-irrelevant", 13));
+      await Promise.resolve();
+      expect(client.state).toBe("closed");
+    }
+  } finally { client.close(); vi.unstubAllGlobals(); }
+});
+
+test("invalid managed and empty Relay URLs do not open sockets", async () => {
+  vi.stubGlobal("location", { origin: "https://air.example.test" });
+  try {
+    const identity = await generateOwnerKeyPair();
+    const factory = vi.fn(() => new FakeWebSocket());
+    for (const options of [{ relayUrl: "" }, { relayUrl: "wss://other.example.test/relay/12/", expectedRelayBuild: 12 }]) {
+      const client = new RelayClient({ ...options, identity, webSocketFactory: factory });
+      await expect(client.connect()).rejects.toThrow();
+      expect(client.state).toBe("closed");
+    }
+    expect(factory).not.toHaveBeenCalled();
+  } finally { vi.unstubAllGlobals(); }
 });
 
 test("rejects relay_info before any challenge", async () => {
@@ -511,6 +553,44 @@ test("emits downlink routes and returns credit exactly once, even without listen
         { type: "route_credit", delivery_id: "delivery-3" },
       ]);
     } finally { noListenerClient.close(); }
+  } finally { client.close(); }
+});
+
+test.each([[2, 2], [1, 3]])("blocks business routes and endpoint updates for Control %i / Session %i mismatch while still returning credit", async (control, session) => {
+  const socket = new FakeWebSocket();
+  const client = await createClient(socket);
+  const routed = vi.fn();
+  const discovery = vi.fn();
+  client.on("route", routed);
+  client.on("control", discovery);
+  const oldRuntime = "33333333-3333-4333-8333-333333333333";
+  const currentRuntime = "44444444-4444-4444-8444-444444444444";
+  const online = { type: "device_state", device_id: deviceId, online: true, control_version: 1, session_version: 2, host_build: 0, endpoints: [] };
+  const update = { type: "endpoint_upserted", device_id: deviceId, control_runtime_id: currentRuntime,
+    endpoint: { endpoint_id: endpointId, runtime_instance_id: runtimeInstanceId, metadata: { name: "ignored" } } };
+  const deliver = (frame: Record<string, unknown>) => socket.message(JSON.stringify(frame));
+  try {
+    await connectClient(client, socket);
+    expect(client.subscribeDevices([deviceId])).toBe(true);
+    deliver({ ...online, control_runtime_id: oldRuntime });
+    await Promise.resolve();
+    expect(client.sendRoute(ownerRoute())).toBe(true);
+    deliver({ ...online, control_runtime_id: currentRuntime, control_version: control, session_version: session });
+    deliver({ ...online, control_runtime_id: oldRuntime });
+    deliver(update);
+    deliver(downRoute(client));
+    await Promise.resolve();
+    expect(client.sendRoute(ownerRoute())).toBe(false);
+    expect(sentFrames(socket).filter(({ type }) => type === "route")).toHaveLength(1);
+    expect(discovery).not.toHaveBeenCalledWith(update);
+    expect(routed).not.toHaveBeenCalled();
+    expect(sentFrames(socket).filter(({ type }) => type === "route_credit")).toEqual([{ type: "route_credit", delivery_id: "delivery-1" }]);
+    deliver({ ...online, control_runtime_id: currentRuntime });
+    const route = downRoute(client, { delivery_id: "delivery-2" });
+    deliver(route);
+    await Promise.resolve();
+    expect(client.sendRoute(ownerRoute())).toBe(true);
+    expect(routed).toHaveBeenCalledExactlyOnceWith(route);
   } finally { client.close(); }
 });
 

@@ -114,6 +114,7 @@ vi.mock("@/lib/pi-air/relay-client", () => ({
       this.controls.push(frame);
       if (frame.type === "resolve_pairing_code") queueMicrotask(() => this.emit("control", {
         type: "pairing_target", in_reply_to: frame.request_id, device_id: DEVICE, control_runtime_id: CONTROL, pair_attempt_id: "attempt_1",
+        control_version: 1, session_version: 2,
       }));
       return true;
     }
@@ -220,7 +221,7 @@ beforeEach(async () => {
 afterEach(() => { metadata.remove(); });
 
 function discovery(endpoints = false, control = CONTROL) {
-  return { type: "device_state", device_id: DEVICE, online: true, control_runtime_id: control,
+  return { type: "device_state", device_id: DEVICE, online: true, control_runtime_id: control, control_version: 1, session_version: 2, host_build: 0,
     endpoints: endpoints ? [{ endpoint_id: SLOT, runtime_instance_id: RUNTIME, metadata: { name: "Test session" } }] : [] };
 }
 async function discoverDevice(endpoints: boolean) {

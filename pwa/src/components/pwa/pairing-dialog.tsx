@@ -47,7 +47,7 @@ function formatCodeInput(value: string): string {
  * 输满 8 位有效字符自动提交；连接中输入与按钮暂不可用；失败原因显示在输入框下方并保留已输入内容。
  */
 export function PairingDialog({ opened, connecting, error, onSubmit, onClearError, onClose, focusOrigin = null, focusFallbackSelectors = [], withinPortal = true, codeOnly = false }: PairingDialogProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const p = t.pairing;
   const [mode, setMode] = useState<PairingMode>(() => codeOnly ? "code" : defaultMode());
   const [value, setValue] = useState("");
@@ -114,7 +114,9 @@ export function PairingDialog({ opened, connecting, error, onSubmit, onClearErro
     window.setTimeout(() => requestAnimationFrame(restore), FOCUS_RESTORE_DELAY_MS);
   };
 
-  const errorText = error ? p.errors[error] : null;
+  const errorText = error === "protocol_mismatch"
+    ? locale === "zh-CN" ? "这台电脑的 Host 协议不兼容。请更新 Host，或切换到与它兼容的应用版本。" : "This computer’s Host protocol is incompatible. Update the Host or switch to a compatible app version."
+    : error ? p.errors[error] : null;
   const scanning = !codeOnly && opened && mode === "scan" && !connecting;
   // 摄像头不可用时输入码模式没有可切换的方式，整组不渲染以免留下空白间距。
   const methodButton = codeOnly ? null : mode === "code"

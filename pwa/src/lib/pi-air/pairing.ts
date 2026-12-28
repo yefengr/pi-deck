@@ -1,4 +1,4 @@
-import type { PairRequest } from "@pi-air/protocol/control";
+import { CONTROL_VERSION, type PairRequest } from "@pi-air/protocol/control";
 import { normalizeDeviceId } from "./encoding";
 
 const PAIR_CODE_PATTERN = /^[0-9A-HJKMNP-TV-Z]{8}$/;
@@ -9,10 +9,10 @@ export function normalizePairCode(raw: string): string | undefined {
   return PAIR_CODE_PATTERN.test(normalized) ? normalized : undefined;
 }
 
-/** Builds the Protocol v3 control-domain pair request carried inside a pairing route. */
+/** Builds the control-domain request carried inside a pairing route. */
 export function createPairRequest(code: string, requestId: string): PairRequest {
   if (!code || !requestId) throw new Error("Pair request requires code and request id");
-  return { type: "pair_request", control_version: 1, request_id: requestId, code };
+  return { type: "pair_request", control_version: CONTROL_VERSION, request_id: requestId, code };
 }
 
 export function normalizePairDeviceId(deviceId: string): string {

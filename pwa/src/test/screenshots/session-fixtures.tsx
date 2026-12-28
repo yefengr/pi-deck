@@ -533,7 +533,7 @@ export async function mountSessionWorkspace(layout: SceneLayout, options: Sessio
 
 export function emitDiscovery(relay: DemoRelay) {
   const shop = harness.shopRuntimeId ? { ...SHOP, runtime_instance_id: harness.shopRuntimeId } : SHOP;
-  const frame: ControlFrame = { type: "device_state", device_id: DEVICE, control_runtime_id: CONTROL, online: true, endpoints: [shop, API] };
+  const frame: ControlFrame = { type: "device_state", device_id: DEVICE, control_runtime_id: CONTROL, online: true, control_version: 1, session_version: 2, host_build: 0, endpoints: [shop, API] };
   relay.emit("control", frame);
 }
 

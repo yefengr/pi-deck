@@ -193,6 +193,7 @@ async function capture(lang: Lang, width: number, height: number, appearance: Ap
     device_id: DEVICE,
     online: true,
     control_runtime_id: "11111111-1111-4111-8111-111111111111",
+    control_version: 1, session_version: 2, host_build: 0,
     endpoints: [
       { endpoint_id: SHOP, runtime_instance_id: "runtime-shop", metadata: { name: copy[lang].shopName, working: false } },
       { endpoint_id: API, runtime_instance_id: "runtime-api", metadata: { name: copy[lang].apiName, working: true } },

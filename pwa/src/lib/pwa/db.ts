@@ -8,6 +8,8 @@ import type { PwaOriginalBlobRecord, PwaOriginalRecord } from "./original-cache"
 import type { TimelineEvent } from "../pi-air/protocol-v2/schema";
 import { ACTIVE_DEVICE_SETTING, ACTIVE_ENDPOINT_SETTING_PREFIX } from "./active-selection-keys";
 
+import { installSelectionGuard } from "../../release/store-guard";
+
 export const RELAY_SETTING = "relay_url";
 export const PROJECT_MODEL_PREFIX = "project-model:";
 
@@ -29,6 +31,7 @@ export class PwaDatabaseError extends Error {
 /** A pairing is device-scoped. Endpoint selection is intentionally separate. */
 export type PwaDeviceRecord = {
   id: string;
+  lastProtocol?: { control: number; session: number; build: number };
   deviceId: string;
   relayUrl: string;
   pairedAt: string;
@@ -328,6 +331,7 @@ export class PwaDatabase extends Dexie {
     this.version(15).stores({ cacheGuards: "pageId" });
     this.version(16).stores({ originals: "id, deviceId, usedAt", originalBlobs: "id, deviceId" });
     this.version(17).stores({}).upgrade(removeLegacyProviderErrors);
+    installSelectionGuard(this);
   }
 
   onOpenFailure(listener: (error: PwaDatabaseError) => void): () => void {

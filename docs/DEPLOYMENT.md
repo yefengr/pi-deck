@@ -4,6 +4,57 @@ Pi Air 由两张独立镜像和一台用户电脑上的 Host 组成。首次须�
 
 常规正式发布从[统一入口](#个人上线的执行边界)开始。默认 Fast 直发，Standard 才需要 staging。下面的常规手工命令用于首次配置、独立排查或分步操作，不是 Fast 的前置步骤；本轮 [RC.1](#内部-rc-试用) 不走正式入口、不设预发。
 
+## 多版本发布预演（开发中）
+
+[M7 方案](plans/active/20261228-air-release-channels.md)的 `pnpm release:plan` 只在本机构建共享解析器、读取本地 `origin/main` 的提交树和给定的 JSON，输出候选，不读取部署凭据、不推送、不分配正式编号。它不使用未提交的代码，也不代替来源、审批或线上产物核验。实际内部 RC 操作仍按下文执行。
+
+```sh
+# 首次从 RC.2 起算的示例；这三个非空标识仅用于本地演示，不能当作发布证明。
+mkdir -p .pi/tmp/m7-demo
+printf '%s\n' '{"pwa":"vite-demo","relay":"linux-demo","host":"mac-demo"}' > .pi/tmp/m7-demo/inputs.json
+pnpm release:plan --bootstrap-rc2 --parameters .pi/tmp/m7-demo/inputs.json
+```
+
+已有站点快照时将 `--bootstrap-rc2` 换为 `--state <私有状态 JSON 路径>`。状态须含 `catalog`、按组件记录的编号上界 `highWater` 和规范目录摘要 `digest`。`--parameters` 是三组件各自的构建上下文标识，覆盖工具链、架构、运行时及注入配置，不能含密钥。默认 Preview；正式版加 `--channel stable`，可再用 `--promote 1.0.0-rc.3` 选择目录中已记录的历史来源。`--bump minor|major` 与历史晋升互斥，`--force pwa|relay|host` 明确重建指定组件。输出 `keep` 是保持本渠道构建，`reuse` 是复用保留的其他构建，`build` 是需要新构建，`wrapHost` 表示还需制作该渠道的外层包。`changed: false` 时不创建产品版本。
+
+### 渠道发布与回执
+
+以下是本分支的**待切换入口**。生产仍是 [RC.2](#更新已有试用站)，不得混用。切换需要单独授权并核实试用站回退条件。合并、发布、打 Tag、公开分发、升级本机 Host 的授权相互独立。此入口不会自动提交、合并、创建 Tag、上传 npm 或修改运行中的本机 Host。
+
+- `pnpm release:channel verify --sha <提交> --base <该渠道上次已发布的提交>`：在独立检出按累计变化做开发期验证。首次基线为 RC.2 合入 SHA `d81c75a6c8862fe669f1743c696a8cdbc56ac005`。预备锁定的 Node、pnpm、Playwright Chromium 和可用的 OpenSSL 3。私有证明写入 `.pi/tmp/channel-proof/`，绑定源码树、依赖锁、基线、环境、命令、结果与日志摘要。允许同树的 PR head 和实际合入提交复用。失败或改变任一输入须重验。`--stable` 使用完整 `verify:macos`，不能用 Preview 证据替代。
+- 发布操作在独立 Mac 终端的干净、已验证 `main` 检出执行。原仓 `yefengr/pi-deck` 仅可 Preview。后续 `yefengr/pi-air` 可明确指定 `--stable`，并在单独获准后将正式 Tag 指向验证过的来源。原仓的自动发包、GitHub Release 及 finalize 门禁不变。普通 PR 不转轻量模式；仅同仓维护者的 `release/fast-<head>` 代码 PR 首轮允许轻门禁。完整 Verify 也可作为 Preview 的 CI 证据。
+- 为指定历史 Preview 补验时，在可信 `main` 手动触发 Verify，填入完整 `source_sha`，核实 `Verify source <sha>` 的来源检出、workflow SHA、所有作业、run ID 和 attempt。发布时用 `--stable --promote <已成功的预发代次>`，`--sha`、PR 和 head 仍指历史发布来源；`--main` 指当前可信控制端。拒绝目标渠道源码倒退和已曝光正式版本号覆盖。直接发布时 `--sha` 必须等于 `--main`。
+
+授权上线前须准备：
+
+1. 本人持有的 `0600 deploy.air.channels.env` 仅三行：`DEPLOY_USER=deploy`、`DEPLOY_SSH=<已固定主机密钥的 SSH 别名>`、`PWA_URL=https://air.yefengr.cn`。核实远端 Linux、Node 24、Docker 与 Compose、`zip`/`unzip`，专属目录 `/home/deploy/pi-air-channels` 归 deploy、权限 0700。公网 TLS 反代将网站完整路径（含 WebSocket Upgrade）送到回环 13201，不缓存目录，不改写版本路径；保留旧 Relay 的 13200 及原域名。
+2. 从核对过的 RC.2 前序冻结实际 `/app` HTML（不含凭据），后续继续使用相同文件。核实原项目 `pi-air` 的 RC.2 镜像、监听、可恢复性，以及临时站点端口 13202 可用。准备两架构运行时目录，文件名 `arm64.tar.xz` 和 `x64.tar.xz`，见下节。第一次仅允许 Preview，额外加 `--initialize`。按目标渠道基线重新计算输入，`--force` 只在明确要求时使用。
+3. 下列只展示命令契约，**真实发布前必须取得授权**。`--base` 在 publish 中指原 PR 的合并基线（squash 唯一父提交），与 verify 所需的上次发布基线不同。CI 轮次及 SHA 不能从示例推断。
+
+```sh
+pnpm release:channel publish --authorize --repo "$REPO" --main "$MAIN_SHA" \
+  --sha "$SOURCE_SHA" --pr "$PR" --head "$PR_HEAD" --base "$PR_BASE" \
+  --run "$VERIFY_RUN" --attempt "$ATTEMPT" --legacy "$LEGACY_HTML" --runtime "$NODE_ARCHIVES"
+pnpm release:channel receipt --generation "$GENERATION"
+```
+
+`unchanged` 不分配版本。`dispatched` **只表示已调度**，不要重复提交。独立查询并核对 generation、版本、渠道、SHA 和 `status: success` 后才可宣布成功；`cleanup: pending` 需核对回收。连接丢失时按原代次和私有任务记录核实。`failed`、`unknown`、`unconfirmed` 或遗留锁须人工对账，禁止强夺锁。已可见的失败尝试以更高代次恢复，回执为 `rolled-back`，失败版本和构建号不复用。首次接管仅交接旧 PWA 端口，失败恢复旧 PWA；不对原项目执行 `down`，不清旧 Relay 或迁移资产。站点成功后各机自行选择安装时间。
+
+开发期可在临时库和假远端运行 `node --test scripts/test/channel-*.test.mjs`；`node scripts/test/channel-nginx-smoke.mjs` 使用本地 Docker 缓存镜像和隔离网络。生产构建的 SW 与无 SW 场景见 [PWA 验收](../pwa/README.md#多版本模式)。本地成功不等同于真实 GitHub 门禁、生产回执或系统授权。
+
+### 多版本 Mac 离线包隔离验收
+
+在已登录图形会话的 Mac 上使用冻结安装的工作区，准备 [Node 24.22.3 官方发行目录](https://nodejs.org/dist/v24.22.3/) 中对应芯片的 `.tar.xz`。构建器按固定摘要核验，只取 Node 与许可，不使用全局 npm 安装。以下命令只生成并清理临时测试包，使用临时 HOME、专用测试标签、回环站点、真实 Relay 和模型替身，**不执行真实安装、不更新默认服务**。
+
+```sh
+pnpm --filter @yefengr/pi-air prepack
+pnpm --filter @pi-air/relay build
+node scripts/test/channel-mac-smoke.mjs arm64 /path/to/node-v24.22.3-darwin-arm64.tar.xz
+node scripts/test/channel-mac-smoke.mjs x64 /path/to/node-v24.22.3-darwin-x64.tar.xz
+```
+
+每种架构独立执行，需要本机能运行目标程序。Apple 芯片上用 Rosetta 跑 x64 不算原生 Intel 验收。自动验证覆盖 ZIP、原生模块、配对、SDK 对话和停服，不模拟用户在系统设置中点按授权。安装事务可用 `node --test scripts/test/channel-mac-*.test.mjs` 做故障演练。真实浏览器下载包、系统隔离与手动授权另验，参见[随包说明](../scripts/channel-install.md)。试用站点切换前，禁止把测试产物用于 RC.2 升级。
+
 ## 先在本机验收
 
 用 `.node-version` 指定的 Node 和根 `package.json` 锁定的 pnpm，从仓库根执行：

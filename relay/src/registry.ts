@@ -18,11 +18,13 @@ type Device = {
   revision: number;
   owners: Set<string>;
   endpoints: Map<string, Endpoint>;
+  metadata: Pick<HostFrame<'device_snapshot'>, 'control_version' | 'session_version' | 'host_build'>;
 };
 type Owner = { peer: Peer; subscriptions: Set<string>; visible: Map<string, string> };
 
 function stateFrame(device: Device): Extract<Discovery, { type: 'device_state' }> {
-  return { type: 'device_state', device_id: device.id, online: true, control_runtime_id: device.control, endpoints: [...device.endpoints.values()] };
+  return { type: 'device_state', device_id: device.id, online: true, control_runtime_id: device.control,
+    ...device.metadata, endpoints: [...device.endpoints.values()] };
 }
 
 function compareAcl(device: Device, revision: number, owners: Set<string>): 'stale' | 'conflict' | undefined {
@@ -36,23 +38,25 @@ export class PeerRegistry {
   private readonly owners = new Map<WebSocket, Owner>();
   private readonly pairing: Pairing;
 
-  constructor(private readonly transport: TransportPool, private readonly maxDeviceRecords: number, now = Date.now) {
+  constructor(private readonly transport: TransportPool, private readonly maxDeviceRecords: number, private readonly relayBuild: number, now = Date.now) {
     this.pairing = new Pairing(now);
   }
 
   ready(peer: Peer): void {
     if (peer.role === 'owner') {
       this.owners.set(peer.socket, { peer, subscriptions: new Set(), visible: new Map() });
-      this.toOwner(peer, { type: 'relay_info', version });
+      this.toOwner(peer, { type: 'relay_info', version, relay_build: this.relayBuild });
     }
   }
 
   snapshot(peer: Peer, frame: HostFrame<'device_snapshot'>): boolean {
     const old = this.devices.get(peer.id);
     const owners = new Set(frame.authorized_owner_ids);
+    const { control_version, session_version, host_build } = frame;
     const replacement: Device = {
       id: peer.id, peer, control: frame.control_runtime_id, revision: frame.acl_revision, owners,
       endpoints: new Map(frame.endpoints.map((ep) => [ep.endpoint_id, ep])),
+      metadata: { control_version, session_version, host_build },
     };
     const limit = !old && this.devices.size >= this.maxDeviceRecords;
     let reason = limit ? 'limit' as const : old && compareAcl(old, replacement.revision, owners);
@@ -127,8 +131,14 @@ export class PeerRegistry {
     if (!this.owners.has(peer.socket)) return;
     const result = this.pairing.resolve(peer.socket, peer.id, frame.code, frame.request_id);
     const base = { type: 'pairing_target' as const, in_reply_to: frame.request_id };
-    if (result) this.toOwner(peer, { ...base, device_id: result.device, control_runtime_id: result.control, pair_attempt_id: result.id });
-    else this.toOwner(peer, { ...base, found: false });
+    const device = result && this.devices.get(result.device);
+    if (!result || device?.peer?.socket !== result.host || device.control !== result.control) {
+      this.toOwner(peer, { ...base, found: false });
+      return;
+    }
+    const { control_version, session_version } = device.metadata;
+    this.toOwner(peer, { ...base, device_id: device.id, control_runtime_id: device.control, pair_attempt_id: result.id,
+      control_version, session_version });
   }
 
   routeOwner(peer: Peer, frame: OwnerRoute): Outcome {

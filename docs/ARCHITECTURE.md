@@ -1,6 +1,6 @@
 # Pi Air 系统架构
 
-本文描述 Pi Air 当前的总体架构、模块边界、核心数据流与安全模型。线上帧格式与字节预算见 [Protocol v3](reference/protocol-v3.md)，容器部署与发版见 [独立部署](DEPLOYMENT.md)。
+本文描述 Pi Air 当前的总体架构、模块边界、核心数据流与安全模型。线上帧格式与字节预算见 [Outer v4](reference/protocol-v3.md)，容器部署与发版见 [独立部署](DEPLOYMENT.md)。
 
 ---
 
@@ -9,7 +9,7 @@
 Pi Air 由三个运行组件组成，PWA 与 Relay 可独立部署升级，Host 与 Pi 原生会话始终留在用户电脑上：
 
 ```text
-Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无状态转发)
+Browser / iOS PWA  <-- WSS (v4 outer + v1 control / v2 session) -->  Relay (无状态转发)
                                                                           ^
                                                                           | 单条认证 WSS
                                                                           v
@@ -28,7 +28,7 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 
 | 目录 | 包名 | 职责边界 |
 | --- | --- | --- |
-| `packages/protocol/` | `@pi-air/protocol` | 浏览器与 Node 共用的协议编解码与 Zod 严格校验：`./outer`（Relay v3 信封）、`./control`（v1 配对与设备控制）、`./session`（v2 会话时间线、排队、附件、文件、工具详情、状态）。 |
+| `packages/protocol/` | `@pi-air/protocol` | 浏览器与 Node 共用的协议编解码与 Zod 严格校验：`./outer`（Relay v4 信封）、`./control`（v1 配对与设备控制）、`./session`（v2 会话时间线、排队、附件、文件、工具详情、状态）。 |
 | `relay/` | `@pi-air/relay` | Ed25519 challenge-response 认证、Host 设备快照与在线端点发现、按 `purpose/target` 透明路由 `ct`、逐连接 credit 背压与端点公平调度。不解码、不记录、不持久化会话内容。 |
 | `host/` | `@yefengr/pi-air` | 本地设备身份与状态持久层（`~/.pi-air/host/`）、授权项目 allowlist、Owner ACL、私有控制 socket、macOS LaunchAgent 管理、Worker 生命周期监督，以及独立的 Pi SDK 1.10.0 Worker 进程。 |
 | `pwa/` | `pwa` | React 19 + Vite + Mantine + Dexie + Serwist 前端：设备配对与管理、跨电脑会话导航与显式目标选择、隔离的本地 IndexedDB（`pi-air`）历史缓存、实时流式时间线、排队管理、附件上传、文件阅读器与工具详情按需拉取。 |
@@ -40,6 +40,14 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 `~/.pi-air/` 是 `0700` 的产品根；`host/`（Store）、`agent/`（Pi 用户配置及原生会话）、`worktrees/` 并列。CLI 从 `PI_AIR_HOME` 派生默认目录，显式覆盖 Store 与 agent 时必须成对；工作树取 agent 父目录下的 `worktrees/`。三者的原始与规范路径不得重叠，也不使用旧 Pi Deck 或终端 Pi 目录作为配置来源。正式 LaunchAgent 的 `com.pi-air.host` label 固定到系统账户 HOME 下的默认目录；测试服务必须指定独立 label 与两个路径。用法见 [Host 目录与隔离](../host/README.md#目录与隔离)。
 
 CLI 在加载 Pi SDK 和依赖它的扩展前绑定 Air 的 `PI_CODING_AGENT_DIR`；会话 Worker、冷查询与额度线程使用同一 agent 目录。会话目录和 SDK 装配不依赖继承的路径覆盖，`PI_AIR_DATA_ROOT` 和附件根从实际 Store 派生。本机扩展管理在打开 Store 或 socket 前分发给锁定版 SDK，只允许操作 Air 的个人资源。会话仍按授权与 Pi 原生路径加载项目资源、通用扩展和共享技能，不把第三方扩展视为受沙箱保护。
+
+### 多版本站点与连接归属
+
+多版本模式使用单一同源入口。站点按代次发布 `/releases/catalog.json`，记录渠道产品版本与各组件构建的对应关系。`@pi-air/protocol/release` 负责目录校验和选路。站点不保存电脑配对信息，不按渠道复制设备注册表。相同 Relay 构建复用同一个实例；不同构建之间不转发。RC.2 的根地址服务在迁移时独立保留，协议不混用。
+
+受管 Host 和 PWA 分别在本渠道查找最新兼容 Outer 的 Relay，候选健康后重连 `/relay/<构建号>/`。连接换代不重放写操作。自定义地址保持直连。发现时只对授权方公布当前端到端协议和 Host 构建号；上次记录不能作为在线或授权证明。实时 Control 或 Session 不匹配时阻止业务连接。
+
+稳定壳与产品版本分开更新。选择器验证资源索引和内容、暂存完整资源，再取得独占切换锁，按缓存格式在 `pi-air` v17 同一事务中更新选择并按需清理业务表。旧页面写入需复核选择代次。身份、配对与个人设置不随业务缓存清除。旧站迁移需用户确认，切换壳本身不代表同意迁移。
 
 ## 3. 核心数据流与生命周期
 

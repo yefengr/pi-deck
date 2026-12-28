@@ -1,8 +1,14 @@
 name: Verify
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.source_sha != '' && format('Verify source {0}', inputs.source_sha) || '' }}
 
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      source_sha:
+        description: '在 main 工作流上全量验证指定历史提交（完整小写 SHA，留空保持普通验证）'
+        required: false
+        type: string
 
 concurrency:
   # PR 内复用同一组并取消旧运行；其余事件按 run id 隔离，避免排队运行被 pending 替换。
@@ -19,10 +25,12 @@ jobs:
     timeout-minutes: 3
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
+      source_sha: ${{ steps.plan.outputs.source_sha }}
+      source_proof: ${{ steps.plan.outputs.source_proof }}
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && inputs.source_sha != '' && '0' || '2' }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -31,23 +39,55 @@ jobs:
       - id: plan
         name: Select verification scope and check Fast release
         run: node scripts/lib/verify-plan.mjs
+      - uses: actions/checkout@v7
+        if: github.event_name == 'workflow_dispatch' && inputs.source_sha != '' && steps.plan.outputs.source_sha != ''
+        with:
+          ref: ${{ steps.plan.outputs.source_sha }}
+          path: .verify-source
+          persist-credentials: false
+      - name: Check historical Markdown links with trusted checker
+        if: github.event_name == 'workflow_dispatch' && inputs.source_sha != '' && steps.plan.outputs.source_sha != ''
+        working-directory: .verify-source
+        env:
+          SOURCE_SHA: ${{ steps.plan.outputs.source_sha }}
+        run: |
+          test "$(git --no-replace-objects rev-parse --verify HEAD)" = "$SOURCE_SHA"
+          node "$GITHUB_WORKSPACE/scripts/lib/verify-doc-links.mjs"
       - name: Check local Markdown links
+        if: github.event_name != 'workflow_dispatch' || inputs.source_sha == ''
         run: node scripts/lib/verify-doc-links.mjs
 
   core:
     name: Core (ubuntu-24.04)
     needs: plan
-    # Fast 或纯文档的最简检查失败时由 required 阻止合并。缺少分流结果仍全量。
-    if: ${{ !cancelled() && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.mode != 'fast' }}
+    # 普通路径缺少分流仍全量；历史预检失败不能退回默认检出。
+    if: >-
+      ${{ !cancelled() && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.mode != 'fast' &&
+          (github.event_name != 'workflow_dispatch' || inputs.source_sha == '' ||
+           (needs.plan.result == 'success' && needs.plan.outputs.source_sha != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    outputs:
+      source_proof: ${{ steps.source.outputs.source_proof }}
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.source_sha != '' && needs.plan.outputs.source_sha || '' }}
           persist-credentials: false
+      - id: source
+        name: Confirm historical source checkout
+        if: github.event_name == 'workflow_dispatch' && inputs.source_sha != ''
+        env:
+          SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
+          SOURCE_PROOF: ${{ needs.plan.outputs.source_proof }}
+        run: |
+          test "$(git --no-replace-objects rev-parse --verify HEAD)" = "$SOURCE_SHA"
+          test "$SOURCE_PROOF" = "$SOURCE_SHA:$GITHUB_WORKFLOW_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT"
+          printf 'source_proof=%s\n' "$SOURCE_PROOF" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
+          package-manager-cache: ${{ github.event_name != 'workflow_dispatch' || inputs.source_sha == '' }}
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
       # 类型、构建、Node 测试和仓库外安装不启动浏览器，无需安装 Chromium。
@@ -67,20 +107,42 @@ jobs:
   browser:
     name: Browser (ubuntu-24.04, ${{ matrix.suite }})
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.mode != 'fast' }}
+    if: >-
+      ${{ !cancelled() && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.mode != 'fast' &&
+          (github.event_name != 'workflow_dispatch' || inputs.source_sha == '' ||
+           (needs.plan.result == 'success' && needs.plan.outputs.source_sha != '')) }}
     strategy:
       fail-fast: false
       matrix:
         suite: [e2e-preview, e2e-host, app, layout, remaining]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    # 各组输出独立命名，只由对应的矩阵作业写入非空值。
+    outputs:
+      e2e-preview: ${{ matrix.suite == 'e2e-preview' && steps.source.outputs.source_proof || '' }}
+      e2e-host: ${{ matrix.suite == 'e2e-host' && steps.source.outputs.source_proof || '' }}
+      app: ${{ matrix.suite == 'app' && steps.source.outputs.source_proof || '' }}
+      layout: ${{ matrix.suite == 'layout' && steps.source.outputs.source_proof || '' }}
+      remaining: ${{ matrix.suite == 'remaining' && steps.source.outputs.source_proof || '' }}
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.source_sha != '' && needs.plan.outputs.source_sha || '' }}
           persist-credentials: false
+      - id: source
+        name: Confirm historical source checkout
+        if: github.event_name == 'workflow_dispatch' && inputs.source_sha != ''
+        env:
+          SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
+          SOURCE_PROOF: ${{ needs.plan.outputs.source_proof }}
+        run: |
+          test "$(git --no-replace-objects rev-parse --verify HEAD)" = "$SOURCE_SHA"
+          test "$SOURCE_PROOF" = "$SOURCE_SHA:$GITHUB_WORKFLOW_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT"
+          printf 'source_proof=%s\n' "$SOURCE_PROOF" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
+          package-manager-cache: ${{ github.event_name != 'workflow_dispatch' || inputs.source_sha == '' }}
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
       - name: Install Chromium system dependencies
@@ -114,6 +176,12 @@ jobs:
           docker build -f relay/Dockerfile -t pi-air-relay:ci .
           docker build -f pwa/Dockerfile -t pi-air-pwa:ci .
           node pwa/scripts/smoke-containers.mjs pi-air-relay:ci pi-air-pwa:ci
+          docker build -f scripts/channel-site/Dockerfile -t pi-air-site:ci .
+          docker pull node:24.22.3-alpine
+          node scripts/test/channel-nginx-smoke.mjs pi-air-site:ci
+          printf '%s' '<!doctype html><html><body><div id="rc2-marker">RC.2</div></body></html>' > "$RUNNER_TEMP/rc2.html"
+          node pwa/scripts/channel-build.mjs 1 "$RUNNER_TEMP/site" "$RUNNER_TEMP/rc2.html"
+          node pwa/scripts/channel-smoke.mjs "$RUNNER_TEMP/site"
       - run: git diff --check
 
   required:

@@ -1,4 +1,6 @@
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
+import { parseCatalog } from "@pi-air/protocol/release";
+import type { ReleaseRuntime } from "@/release/runtime";
 import { page, userEvent } from "vitest/browser";
 import { getMessages } from "@/lib/i18n";
 import { TEXT_SIZE_STORAGE_KEY } from "@/lib/ui/text-size";
@@ -38,6 +40,37 @@ async function scrollSettingsSection(layout: SceneLayout, heading: string) {
     const bar = header.getBoundingClientRect();
     return Math.abs(bar.top - viewport.top) <= 1 && top >= bar.bottom - 1 && bottom <= viewport.bottom + 1;
   }).toBe(true);
+}
+
+for (const layout of ["desktop", "mobile"] as const) {
+  sceneTest(layout, "版本与下载：尚未配对时切换渠道及核对 Mac 安装包", async () => {
+    const base = { id: 3, input: "1".repeat(64), outer: 4 };
+    const peer = { ...base, control: 1, session: 2 };
+    const record = { pwa: 3, host: 3, relay: 3, sha: "a".repeat(40) };
+    const stable = { ...record, version: "1.0.0" };
+    const payloads = {
+      arm64: { sha256: "fa42c5de9013786b".repeat(4), bytes: 78_500_000 },
+      x64: { sha256: "d3ba5fd91234e076".repeat(4), bytes: 79_600_000 },
+    };
+    const indexSha256 = "3".repeat(64);
+    const catalog = parseCatalog({ schema: 1, generation: 5,
+      channels: { stable: [stable], preview: [{ ...record, version: "1.0.0-rc.5" }] },
+      builds: { pwa: [{ ...peer, cache: 1, indexSha256 }], relay: [{ ...base, imageSha256: "4".repeat(64) }], host: [{ ...peer, data: 1, payloads }] },
+      downloads: ["preview", "stable"].map(channel => ({ channel, host: 3, ...payloads })),
+    });
+    const runtime: ReleaseRuntime = { catalog, offline: true, check: async () => catalog, select: async () => { throw new Error("仅供展示"); },
+      selection: { ...stable, channel: "stable", cache: 1, generation: 5, cacheName: "demo", indexSha256 } };
+    vi.stubGlobal("__PI_AIR_RELEASE__", runtime);
+    const original = window.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => input === "/relay/3/health" ? Promise.resolve(new Response("OK")) : original(input, init));
+    try {
+      const screen = await openSettings(layout);
+      await expect.element(screen.getByRole("link", { name: "Apple 芯片 · 75 MB" })).toBeVisible();
+      await scrollSettingsSection(layout, "版本与下载");
+      if (layout === "desktop") await captureScene("desktop-channel-release");
+      else await captureScene("mobile-channel-release");
+    } finally { vi.unstubAllGlobals(); }
+  });
 }
 
 async function showAppearanceFocus() {

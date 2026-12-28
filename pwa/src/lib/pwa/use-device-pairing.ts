@@ -2,12 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { decodePairOk, encodePairRequest } from "@pi-air/protocol/control";
 import type { PairingTarget } from "@pi-air/protocol/outer";
 import { RelayClient } from "@/lib/pi-air/relay-client";
-import { normalizePairCode } from "@/lib/pi-air/pairing";
+import { createPairRequest, normalizePairCode } from "@/lib/pi-air/pairing";
+import { matchesHostProtocol } from "@/lib/pi-air/protocol";
 import { makePwaDeviceId, type PwaDeviceRecord } from "@/lib/pwa/db";
 
 const PAIRING_REPLAY_MS = 5_000;
 const PAIRING_TIMEOUT_MS = 15_000;
-export type PairingErrorCode = "invalid_code" | "unknown_code" | "expired_code" | "consumed_code" | "stale_target" | "rate_limited" | "relay_unavailable" | "timed_out" | "failed";
+export type PairingErrorCode = "invalid_code" | "unknown_code" | "expired_code" | "consumed_code" | "stale_target" | "rate_limited" | "relay_unavailable" | "protocol_mismatch" | "timed_out" | "failed";
 type DevicePairingState = "idle" | "scanning" | "pairing";
 export type DevicePairingResult = { device: PwaDeviceRecord };
 export type UseDevicePairingOptions = {
@@ -51,7 +52,7 @@ export function pairDevice(relay: RelayClient, code: string, relayUrl: string, s
         type: "route", purpose: "pairing", device_id: target.device_id,
         target: { kind: "control", control_runtime_id: target.control_runtime_id },
         pair_attempt_id: target.pair_attempt_id, route_id: crypto.randomUUID(), traffic_class: "control",
-        ct: encodePairRequest({ type: "pair_request", control_version: 1, request_id: requestId, code }),
+        ct: encodePairRequest(createPairRequest(code, requestId)),
       }) : relay.sendControl({ type: "resolve_pairing_code", request_id: requestId, code });
       if (!sent) finish("stale_target");
     };
@@ -61,6 +62,7 @@ export function pairDevice(relay: RelayClient, code: string, relayUrl: string, s
       if ("found" in frame) { finish("expired_code"); return; }
       // 重复 resolve 只能确认同一预约，不能替换已经使用的目的控制代次。
       if (target && (target.device_id !== frame.device_id || target.control_runtime_id !== frame.control_runtime_id || target.pair_attempt_id !== frame.pair_attempt_id)) return;
+      if (!matchesHostProtocol(frame.control_version, frame.session_version)) { finish("protocol_mismatch"); return; }
       target = frame;
       send();
     }));
@@ -113,7 +115,8 @@ export function useDevicePairing({ getOwnerRelay, relayUrl, onPaired, onError }:
       if (attempt.current === controller) setState("idle");
     } catch (reason) {
       if (attempt.current !== controller) return;
-      const code: PairingErrorCode = reason instanceof Error && (reason.message === "stale_target" || reason.message === "expired_code" || reason.message === "timed_out") ? reason.message : "failed";
+      const message = reason instanceof Error ? reason.message : undefined;
+      const code: PairingErrorCode = message === "stale_target" || message === "expired_code" || message === "protocol_mismatch" || message === "timed_out" ? message : "failed";
       setError(code); callbacks.current.onError?.(code); setState("scanning");
     } finally { if (attempt.current === controller) attempt.current = null; }
   }, [getOwnerRelay]);

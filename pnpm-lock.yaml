@@ -45,6 +45,9 @@ catalogs:
     vitest:
       specifier: 4.1.12
       version: 4.1.12
+    yaml:
+      specifier: 2.9.0
+      version: 2.9.0
   pwa:
     '@types/node':
       specifier: 20.19.41
@@ -82,6 +85,9 @@ importers:
       typescript-eslint:
         specifier: 8.59.3
         version: 8.59.3(eslint@9.39.4(jiti@2.7.0)(supports-color@7.2.0))(supports-color@7.2.0)(typescript@6.0.3)
+      yaml:
+        specifier: 'catalog:'
+        version: 2.9.0
 
   host:
     dependencies:

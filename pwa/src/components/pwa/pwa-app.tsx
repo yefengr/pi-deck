@@ -67,6 +67,9 @@ import { generateOwnerKeyPair, publicKeyToRelayId } from "@/lib/pi-air/crypto";
 import { assertBrowserCapabilities, fromStoredKey, toStoredKey, type ConnectionContext } from "@/lib/pwa/runtime";
 import { deriveDeviceActivity, derivePairingPresence } from "@/lib/pwa/pwa-view-model";
 import { readDefaultRelayUrl } from "@/lib/pwa/runtime-config";
+import { customRelay, savedRelay } from "@/release/route";
+import { releaseRuntime } from "@/release/runtime";
+import { useReleaseCheck, useReleaseRoute } from "@/release/use-release";
 import { useEndpointRegistry } from "@/lib/pwa/use-endpoint-registry";
 import { useBackgroundCompletionNotices } from "@/lib/pwa/use-background-completion-notices";
 import { useDevicePairing, type DevicePairingResult } from "@/lib/pwa/use-device-pairing";
@@ -206,6 +209,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const [sessionRestartToken, setSessionRestartToken] = useState(0);
   const [defaultRelayUrl, setDefaultRelayUrl] = useState("");
   const [relayUrl, setRelayUrl] = useState("");
+  const [relayBlocked, setRelayBlocked] = useState(false);
   const [restored] = useState(() => readStoredDraftSnapshot());
   const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>(restored.drafts);
   const [draftMetadata, setDraftMetadata] = useState(restored.metadata);
@@ -652,7 +656,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     setError(null);
   }, [clearTimeline, commitModelConfiguration, operationNotifications, resetActions]);
   const reportRegistryFailure = useCallback(() => operationNotifications.show("registry-save"), [operationNotifications]);
-  const { endpoints, onlineDevices, snapshotDeviceIds, pendingDeviceIds, beginRecovery, applyControl, markAllOffline, invalidatePersistence } = useEndpointRegistry({ devices, activeDevice: null, onError: reportRegistryFailure });
+  const { endpoints, onlineDevices, protocolIssues, hostBuilds, snapshotDeviceIds, pendingDeviceIds, beginRecovery, applyControl, markAllOffline, invalidatePersistence } = useEndpointRegistry({ devices, activeDevice: null, onError: reportRegistryFailure });
   const selectedDeviceId = selectedHistory?.deviceId ?? offlineKey?.split("\u0000", 1)[0] ?? liveTarget?.deviceId;
   const activeDevice = devices.find((device) => device.deviceId === selectedDeviceId) ?? null;
   const activeDeviceId = activeDevice?.id ?? null;
@@ -833,6 +837,19 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     clearSessionConnection();
   }, [background, clearSessionConnection, interruptLaunch]);
   const recoverReaders = useRef<() => void>(undefined);
+  const route = useReleaseRoute(startupState === "ready" && !relayBlocked, relayUrl);
+  useReleaseCheck(startupState === "ready", operationNotifications.notify, locale === "en");
+  const issues = devices.flatMap(device => {
+    const issue = protocolIssues.get(device.deviceId);
+    if (!issue) return [];
+    const name = displayDevice(device);
+    return [locale === "en" ? `${name}: ${issue === "last" ? "last seen with an incompatible version" : "incompatible version"}. Update Host or switch Pi Air versions.`
+      : `${name}：${issue === "last" ? "上次连接的版本不匹配" : "当前版本不匹配"}，请更新 Host 或切换 Pi Air 版本。`];
+  });
+  if (route.unsupported) issues.unshift(locale === "en" ? "No compatible Relay. Update Pi Air in Settings." : "当前渠道已不支持此版本，请在设置中更新 Pi Air。");
+  if (relayBlocked) issues.unshift(locale === "en" ? "Your saved Relay address is invalid. Save a new address or leave it blank in Settings." : "原 Relay 地址不可用，请在设置中重新填写或留空并保存。");
+  const firstIssue = issues[0];
+  useEffect(() => { if (firstIssue) operationNotifications.notify(firstIssue, { kind: "info" }); }, [firstIssue, operationNotifications]);
   const {
     relay: controlRelay, retryDiscovery, relayUnavailable,
     relayRef,
@@ -845,7 +862,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   } = useRelayConnection({
     identity,
     ready: startupState === "ready",
-    relayUrl,
+    relayUrl: route.url,
+    expectedRelayBuild: route.expectedRelayBuild,
     devices,
     onControl: handleRelayControl, pendingDeviceIds,
     onRecovery: () => { beginRecovery(); recoverReaders.current?.(); },
@@ -855,6 +873,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     setConnection,
     setConnectionFeedback,
   });
+  const retryRoute = route.retry;
+  useEffect(() => { if (relayUnavailable) retryRoute(); }, [relayUnavailable, retryRoute]);
   const restartSession = useCallback((reason: RestartReason = "other") => {
     setError(null);
     // 分支重握手只撤下投影；首条消息仍由后续握手的完整目标身份与原超时预算把关。
@@ -1670,7 +1690,9 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       setIdentity(nextIdentity);
       setDevices(storedDevices);
       setDefaultRelayUrl(deploymentDefault);
-      setRelayUrl(storedRelay?.value ?? deploymentDefault);
+      const saved = releaseRuntime() ? savedRelay(storedRelay?.value, deploymentDefault, location.origin) : storedRelay?.value ?? deploymentDefault;
+      setRelayBlocked(saved === null);
+      setRelayUrl(saved ?? "");
       setStartupSessionKey(storedActive?.value ?? null);
       setStartupState("ready");
     })().catch((failure: unknown) => { if (!cancelled) { setStartupError(describeStartupFailure(failure)); setStartupState("error"); } });
@@ -2339,14 +2361,21 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     clearFilter();
     sessionPositions.clear();
   }, [clearFilter, invalidatePersistence, invalidateSessionDetails, sessionPositions]);
-  const saveDeviceNickname = useCallback(async (device: PwaDeviceRecord, nickname: string) => { await getPwaDatabase().devices.put({ ...device, nickname }); setDevices(await listPwaDevices()); }, []);
+  const saveDeviceNickname = useCallback(async (device: PwaDeviceRecord, nickname: string) => {
+    await getPwaDatabase().devices.where("id").equals(device.id).and(row => row.pairedAt === device.pairedAt).modify({ nickname });
+    setDevices(await listPwaDevices());
+  }, []);
   const saveRelayUrl = useCallback(async (value: string) => {
-    const normalized = value.trim().replace(/\/$/, "") || defaultRelayUrl;
-    const updated = devices.map((device) => ({ ...device, relayUrl: normalized }));
-    await Promise.all([getPwaDatabase().settings.put({ key: RELAY_SETTING, value: normalized }), getPwaDatabase().devices.bulkPut(updated)]);
-    setRelayUrl(normalized); setDevices(updated);
+    const normalized = releaseRuntime() ? customRelay(value, defaultRelayUrl) : value.trim().replace(/\/$/, "") || defaultRelayUrl;
+    const db = getPwaDatabase();
+    await db.transaction("rw", db.settings, db.devices, async () => {
+      await db.settings.put({ key: RELAY_SETTING, value: normalized });
+      await db.devices.toCollection().modify({ relayUrl: normalized });
+    });
+    setRelayBlocked(false);
+    setRelayUrl(normalized); setDevices(await listPwaDevices());
     operationNotifications.notify(getMessages().settings.saved);
-  }, [defaultRelayUrl, devices, operationNotifications]);
+  }, [defaultRelayUrl, operationNotifications]);
   const { requestConfirmation, isConfirmationOpen, focusAfterConfirmation, closeBackgroundOverlay, finishConfirmationTransition } =
     useConfirmationOverlay(setConfirmAction, setConfirmError, confirmPendingRef);
   const confirmRequestedAction = useCallback(async () => {
@@ -3356,7 +3385,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         if (worktreeChoice?.deviceId === managedDeviceId) selectWorktree({ ...worktreeChoice, rejection: "stale" });
         void refreshSlots(managedDeviceId);
       }} /> : null}
-    <SettingsPage worktreesOpen={settingsRoute.worktrees} onOpenWorktrees={() => { setWorktreeDevice(managedDeviceId); openWorktrees(); }} viewportDiagnostics viewportDiagnosticsOnline={sessionOnline && selectedHistory === null} onShowShortcuts={onShowShortcuts} relayUrl={relayUrl} defaultRelayUrl={defaultRelayUrl} relayVersion={relayVersion} relayStatus={relayStatus} extensionVersion={extensionVersion} extensionStatus={connection} extensionTarget={sessionOnline && activeDevice && activeEndpoint ? `${displayDevice(activeDevice)} · ${displayPi(activeEndpoint)}` : null} onSave={saveRelayUrl} onBack={closeSettings} backLabel={backLabel} titleRef={titleRef} onClearData={() => requestConfirmation({ kind: "clear-local-data" })} onResetSettings={(reset) => requestConfirmation({ kind: "reset-settings", reset: () => { reset(); operationNotifications.notify(getMessages().settings.restoredDefaults); } })} /></>} overlays={<>{pmPage && <ProviderManager key={pmScope} page={pmPage} close={() => setPmPage(undefined)}
+    <SettingsPage issues={issues} hostBuild={activeDevice ? hostBuilds.get(activeDevice.deviceId) : undefined} worktreesOpen={settingsRoute.worktrees} onOpenWorktrees={() => { setWorktreeDevice(managedDeviceId); openWorktrees(); }} viewportDiagnostics viewportDiagnosticsOnline={sessionOnline && selectedHistory === null} onShowShortcuts={onShowShortcuts} relayUrl={relayUrl} defaultRelayUrl={defaultRelayUrl} relayVersion={relayVersion} relayStatus={relayStatus} extensionVersion={extensionVersion} extensionStatus={connection} extensionTarget={sessionOnline && activeDevice && activeEndpoint ? `${displayDevice(activeDevice)} · ${displayPi(activeEndpoint)}` : null} onSave={saveRelayUrl} onBack={closeSettings} backLabel={backLabel} titleRef={titleRef} onClearData={() => requestConfirmation({ kind: "clear-local-data" })} onResetSettings={(reset) => requestConfirmation({ kind: "reset-settings", reset: () => { reset(); operationNotifications.notify(getMessages().settings.restoredDefaults); } })} /></>} overlays={<>{pmPage && <ProviderManager key={pmScope} page={pmPage} close={() => setPmPage(undefined)}
       computer={liveTarget && activeDevice ? displayDevice(activeDevice) : targetDevice ? displayDevice(targetDevice.device) : pm.unavailable}
       binding={pm.binding} model={pmModel} busy={piWorking || configBusy} execute={pm.execute} select={pm.select}
       onChooseModel={() => { setPmPage(undefined); setPmModelRequest(value => value + 1); }} />}{renameDevice ? <RenamePairingDialog device={renameDevice} onSave={(nickname) => saveDeviceNickname(renameDevice, nickname)} onClose={() => setRenameDevice(null)} focusOrigin={renameFocusOrigin} focusFallbackSelectors={[".pwa-session-sheet .pwa-navigation-close", ".pwa-session-trigger"]} /> : null}

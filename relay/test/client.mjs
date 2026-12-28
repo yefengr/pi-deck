@@ -3,7 +3,9 @@ import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import manifest from '../package.json' with { type: 'json' };
 import WebSocket from 'ws';
-import { decodeOuter, encodeOuter } from '@pi-air/protocol/outer';
+import { decodeOuter, encodeOuter, PROTOCOL_VERSION } from '@pi-air/protocol/outer';
+
+export const hostMetadata = { control_version: 1, session_version: 2, host_build: 0 };
 
 export function identity() {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
@@ -36,10 +38,13 @@ export class Client {
     const ws = new WebSocket(`ws://127.0.0.1:${port}`, { handshakeTimeout: 3000, perMessageDeflate: false });
     const self = new Client(ws, role, who, credit);
     await once(ws, 'open');
-    self.send({ type: 'hello', protocol_version: 3, role, pubkey: who.id });
+    self.send({ type: 'hello', protocol_version: PROTOCOL_VERSION, role, pubkey: who.id });
     const { nonce } = await self.next('challenge');
     self.send({ type: 'auth', sig: sign(null, Buffer.from(nonce, 'base64'), who.privateKey).toString('base64') });
-    if (role === 'owner') assert.equal((await self.next('relay_info')).version, manifest.version);
+    if (role === 'owner') {
+      self.relayInfo = await self.next('relay_info');
+      assert.equal(self.relayInfo.version, manifest.version);
+    }
     return self;
   }
   next(expected, timeout = 5000) {
@@ -65,8 +70,8 @@ export class Client {
     this.send({ type: 'route', route_id, ...fields });
     return (await this.next((frame) => frame.type === 'route_ack' && frame.route_id === route_id)).outcome;
   }
-  async snapshot(owners = [], endpoints = [], revision = 0, generation = randomUUID()) {
-    this.send({ type: 'device_snapshot', control_runtime_id: generation, acl_revision: revision, authorized_owner_ids: owners, endpoints });
+  async snapshot(owners = [], endpoints = [], revision = 0, generation = randomUUID(), metadata = hostMetadata) {
+    this.send({ type: 'device_snapshot', control_runtime_id: generation, acl_revision: revision, authorized_owner_ids: owners, ...metadata, endpoints });
     return this.next((frame) => frame.type === 'device_snapshot_ack' && frame.control_runtime_id === generation);
   }
   close() { this.ws.terminate(); return this.closed; }

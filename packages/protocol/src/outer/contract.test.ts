@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { decodeOuter, encodeOuter, LIMITS, type HostRoute, type OwnerRoute } from './index.js';
+import { decodeOuter, encodeOuter, LIMITS, PROTOCOL_VERSION, type HostRoute, type OwnerRoute } from './index.js';
 import { decodeControlRequest, decodePairOk, encodeControlRequest, encodeControlResponse, encodePairOk, MAX_CONTROL_PAGE_ITEMS, matchesControlResponse } from '../control/index.js';
 import { decodeClientFrameV2 } from '../session/index.js';
 
@@ -13,12 +13,48 @@ const start = { type: 'start_slot', control_version: 1, request_id: 'req', chann
 const parse = (direction: Parameters<typeof decodeOuter>[0], frame: unknown) => decodeOuter(direction, JSON.stringify(frame));
 const length = (text: string) => new TextEncoder().encode(text).length;
 
-test('hello rejects v2, unknown role and fields, and noncanonical public key', () => {
-  const hello = { type: 'hello', protocol_version: 3, role: 'owner', pubkey: owner };
-  expect(parse('ownerToRelay', hello)).toEqual(hello);
-  for (const invalid of [{ protocol_version: 2 }, { role: 'worker' }, { endpoint_id: uuid(2) }, { pubkey: `${owner.slice(0, -2)}J=` }]) {
-    expect(() => parse('ownerToRelay', { ...hello, ...invalid })).toThrow();
+test('hello accepts only Outer 4 and rejects unknown role, fields, and noncanonical keys', () => {
+  expect(PROTOCOL_VERSION).toBe(4);
+  for (const [dir, role] of [['ownerToRelay', 'owner'], ['hostToRelay', 'host']] as const) {
+    const hello = { type: 'hello', protocol_version: PROTOCOL_VERSION, role, pubkey: owner };
+    expect(parse(dir, hello)).toEqual(hello);
+    expect(() => parse(dir, { ...hello, protocol_version: 3 })).toThrow(expect.objectContaining({ code: 'version' }));
+    for (const invalid of [{ role: 'worker' }, { endpoint_id: uuid(2) }, { pubkey: `${owner.slice(0, -2)}J=` }]) {
+      expect(() => parse(dir, { ...hello, ...invalid })).toThrow();
+    }
   }
+});
+
+const versions = { control_version: 1, session_version: 2 };
+const discovery = { ...versions, host_build: 0 };
+const offline = { type: 'device_state', device_id: device, online: false };
+const unresolved = { type: 'pairing_target', in_reply_to: 'req', found: false };
+
+test('discovery metadata is mandatory, integer-bounded and limited to visible branches', () => {
+  const snapshot = { type: 'device_snapshot', control_runtime_id: uuid(1), acl_revision: 0, authorized_owner_ids: [owner], endpoints: [] };
+  const online = { ...offline, online: true, control_runtime_id: uuid(1), endpoints: [] };
+  const target = { type: 'pairing_target', in_reply_to: 'req', device_id: device, control_runtime_id: uuid(1), pair_attempt_id: uuid(7) };
+  for (const [dir, base, metadata] of [
+    ['hostToRelay', snapshot, discovery], ['relayToOwner', online, discovery], ['relayToOwner', target, versions],
+    ['relayToOwner', { type: 'relay_info', version: 'dev' }, { relay_build: 0 }],
+  ] as const) {
+    const full = { ...base, ...metadata };
+    expect(parse(dir, full)).toEqual(full);
+    for (const key of Object.keys(metadata)) {
+      const minimum = key.endsWith('_version') ? 1 : 0;
+      expect(parse(dir, { ...full, [key]: Number.MAX_SAFE_INTEGER })).toMatchObject({ [key]: Number.MAX_SAFE_INTEGER });
+      for (const value of [undefined, minimum - 1, 1.5, '1', Number.MAX_SAFE_INTEGER + 1]) {
+        expect(() => parse(dir, { ...full, [key]: value })).toThrow();
+      }
+    }
+  }
+  for (const hidden of [offline, unresolved, { type: 'device_offline', device_id: device, control_runtime_id: uuid(1) }]) {
+    expect(parse('relayToOwner', hidden)).toEqual(hidden);
+    for (const [key, value] of Object.entries(discovery)) {
+      expect(() => parse('relayToOwner', { ...hidden, [key]: value })).toThrow();
+    }
+  }
+  expect(() => parse('relayToOwner', { ...target, ...discovery })).toThrow();
 });
 
 test('authentication preserves canonical nonce/sig, sizes and directions', () => {

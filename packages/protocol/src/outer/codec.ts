@@ -1,7 +1,7 @@
 import type { z } from "zod";
 import { DIRECTIONS, outerSchemas } from "./schema.js";
 import type { Direction, OuterFrame } from "./schema.js";
-import { LIMITS } from "./limits.js";
+import { LIMITS, PROTOCOL_VERSION } from "./limits.js";
 
 export const OUTER_ERROR_CODES = {
   invalid: "invalid",
@@ -118,8 +118,8 @@ export function parseOuter<D extends Direction>(
   if (!allowed.includes(direction)) {
     throw new OuterError("direction", `${type} is not a ${direction} frame`);
   }
-  if (type === "hello" && value.protocol_version !== 3) {
-    throw new OuterError("version", "protocol_version must be 3");
+  if (type === "hello" && value.protocol_version !== PROTOCOL_VERSION) {
+    throw new OuterError("version", `protocol_version must be ${PROTOCOL_VERSION}`);
   }
 
   const inputBytes = encodeJson(value).byteLength;

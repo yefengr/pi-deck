@@ -10,8 +10,8 @@ import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { decodeControlResponse, decodePairOk, encodeControlRequest, encodePairRequest } from '@pi-air/protocol/control';
-import { decodeServerFrameV2, encodeClientFrameV2 } from '@pi-air/protocol/session';
+import { CONTROL_VERSION, decodeControlResponse, decodePairOk, encodeControlRequest, encodePairRequest } from '@pi-air/protocol/control';
+import { decodeServerFrameV2, encodeClientFrameV2, PROTOCOL_VERSION_V2 } from '@pi-air/protocol/session';
 import { startRelay } from '@pi-air/relay';
 import { Client, controlRoute, bulkRoute, withLimit } from '../../relay/test/client.mjs';
 
@@ -215,7 +215,9 @@ export async function pair(f, client, { ttl, resolveId = randomUUID(), requestId
     const target = await client.next('pairing_target');
     return target.found === false ? undefined : target;
   });
-  const packet = { ...controlRoute(f.device, target.control_runtime_id, encodePairRequest({ type: 'pair_request', control_version: 1, request_id: requestId, code })), purpose: 'pairing', pair_attempt_id: target.pair_attempt_id };
+  assert.equal(target.control_version, CONTROL_VERSION);
+  assert.equal(target.session_version, PROTOCOL_VERSION_V2);
+  const packet = { ...controlRoute(f.device, target.control_runtime_id, encodePairRequest({ type: 'pair_request', control_version: CONTROL_VERSION, request_id: requestId, code })), purpose: 'pairing', pair_attempt_id: target.pair_attempt_id };
   assert.equal(await client.route(packet), 'accepted');
   const pf = await client.next((frame) => frame.type === 'route' && frame.purpose === 'pairing');
   const { hostname, ...reply } = decodePairOk(pf.ct);

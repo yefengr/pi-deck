@@ -36,6 +36,7 @@ catalog:
   typescript: 6.0.3
   vitest: 4.1.12
   ws: 8.21.3
+  yaml: 2.9.0
   zod: 4.6.6
 
 # 延续迁入 PWA 已验证的编译器与 DOM 类型基线。

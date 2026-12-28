@@ -13,13 +13,14 @@ const fake = vi.hoisted(() => {
   type Events = { state: RelayClientState; control: ControlFrame; route: undefined };
   const clients: FakeRelay[] = [];
   const order: string[] = [];
+  const disconnects: boolean[] = [];
   class FakeRelay {
     state: RelayClientState = "idle";
     private listeners = new Map<string, Set<(value: never) => void>>();
     private handshake?: { resolve: () => void; reject: (reason: Error) => void };
     subscriptions: string[][] = [];
     connects = 0;
-    constructor() { clients.push(this); }
+    constructor(readonly options: { relayUrl: string; expectedRelayBuild?: number }) { clients.push(this); }
     on<K extends keyof Events>(event: K, listener: (value: Events[K]) => void) {
       const listeners = this.listeners.get(event) ?? new Set();
       this.listeners.set(event, listeners);
@@ -54,7 +55,7 @@ const fake = vi.hoisted(() => {
       return true;
     }
   }
-  return { FakeRelay, clients, order };
+  return { FakeRelay, clients, order, disconnects };
 });
 vi.mock("@/lib/pi-air/relay-client", () => ({ RelayClient: fake.FakeRelay }));
 
@@ -62,21 +63,24 @@ const relayUrl = "ws://127.0.0.1:3000";
 const identity: OwnerKeyPair = { privateKey: new Uint8Array(32), publicKey: new Uint8Array(32) };
 const a: PwaDeviceRecord = { id: "a", deviceId: "a", pairedAt: "2026-12-01", relayUrl };
 const b: PwaDeviceRecord = { ...a, id: "b", deviceId: "b" };
-const onlineB: ControlFrame = { type: "device_state", device_id: b.deviceId, online: true, control_runtime_id: "123e4567-e89b-42d3-a456-426614174003", endpoints: [] };
+const onlineB: ControlFrame = { type: "device_state", device_id: b.deviceId, online: true, control_runtime_id: "123e4567-e89b-42d3-a456-426614174003",
+  control_version: 1, session_version: 2, host_build: 0, endpoints: [] };
 const offlineA: ControlFrame = { type: "device_state", device_id: a.deviceId, online: false };
 const offlineB: ControlFrame = { ...offlineA, device_id: b.deviceId };
 const noop = () => undefined;
 
 type HarnessState = { connection: ReturnType<typeof useRelayConnection>; registry: EndpointRegistry };
-function Harness({ devices, expose }: { devices: readonly PwaDeviceRecord[]; expose: (state: HarnessState) => void }) {
+type Route = { url: string; build?: number };
+function Harness({ devices, route, expose }: { devices: readonly PwaDeviceRecord[]; route?: Route; expose: (state: HarnessState) => void }) {
   const registry = useEndpointRegistry({ devices, activeDevice: null, onError: noop });
   const { beginRecovery } = registry;
   const [, setConnection] = useState<ConnectionViewState>("connecting");
   const [, setConnectionFeedback] = useState<ConnectionIssueKind | null>(null);
   const onRecovery = useCallback(() => { fake.order.push("recovery"); beginRecovery(); }, [beginRecovery]);
+  const onSessionDisconnect = useCallback((retainSnapshot: boolean) => { fake.disconnects.push(retainSnapshot); }, []);
   const connection = useRelayConnection({
-    identity, ready: true, relayUrl, devices, pendingDeviceIds: registry.pendingDeviceIds, onRecovery,
-    onControl: registry.applyControl, onAllEndpointsOffline: registry.markAllOffline, onSessionDisconnect: noop,
+    identity, ready: true, relayUrl: route?.url ?? relayUrl, expectedRelayBuild: route?.build, devices, pendingDeviceIds: registry.pendingDeviceIds, onRecovery,
+    onControl: registry.applyControl, onAllEndpointsOffline: registry.markAllOffline, onSessionDisconnect,
     onRetryFinished: noop, setConnection, setConnectionFeedback,
   });
   useLayoutEffect(() => { expose({ connection, registry }); }, [connection, expose, registry]);
@@ -97,9 +101,11 @@ async function show(state: DocumentVisibilityState) {
 async function setup() {
   let current: HarnessState;
   const expose = (state: HarnessState) => { current = state; };
-  const view = await render(<Harness devices={[a, b]} expose={expose} />);
+  const devices = [a, b];
+  const view = await render(<Harness devices={devices} expose={expose} />);
   const transport = fake.clients[0];
-  return { view, transport, state: () => current, update: (devices: readonly PwaDeviceRecord[]) => view.rerender(<Harness devices={devices} expose={expose} />) };
+  return { view, transport, state: () => current, update: (next: readonly PwaDeviceRecord[]) => view.rerender(<Harness devices={next} expose={expose} />),
+    useRoute: (route: Route) => view.rerender(<Harness devices={devices} route={route} expose={expose} />) };
 }
 
 beforeEach(() => {
@@ -108,8 +114,42 @@ beforeEach(() => {
   vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
   fake.clients.length = 0;
   fake.order.length = 0;
+  fake.disconnects.length = 0;
 });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+test("a changed Relay route discards the old online state; a blank route remains disconnected", async () => {
+  const { view, transport, state, useRoute } = await setup();
+  try {
+    await act(async () => {
+      transport.open();
+      transport.emit("control", { type: "relay_info", version: "custom-version", relay_build: 0 });
+    });
+    await act(async () => { transport.emit("control", onlineB); });
+    expect(state().connection).toMatchObject({ relayVersion: "custom-version", generation: 1 });
+    expect(state().registry.onlineDevices.has(b.deviceId)).toBe(true);
+    await useRoute({ url: "" });
+    expect(fake.clients).toHaveLength(1);
+    expect(state().connection).toMatchObject({ relay: null, relayStatus: "offline", relayVersion: null });
+    expect(state().connection.relayRef.current).toBeNull();
+    expect(state().registry.onlineDevices.size).toBe(0);
+    expect(fake.disconnects).toEqual([false]);
+
+    const route = { url: "ws://127.0.0.1:3000/relay/42/", build: 42 };
+    await useRoute(route);
+    const current = fake.clients[1];
+    expect(current.options).toMatchObject({ relayUrl: route.url, expectedRelayBuild: route.build });
+    await act(async () => {
+      transport.emit("control", onlineB);
+      transport.emit("control", { type: "relay_info", version: "old-version", relay_build: 0 });
+    });
+    expect(state().registry.onlineDevices.size).toBe(0);
+    expect(state().connection.relayVersion).toBeNull();
+    await act(async () => { current.open(); current.emit("control", { type: "relay_info", version: "ignored-version", relay_build: 42 }); });
+    expect(state().connection).toMatchObject({ relayVersion: "#42", relayStatus: "online", generation: 2 });
+    expect(current.subscriptions).toEqual([[a.deviceId, b.deviceId]]);
+  } finally { await view.unmount(); }
+});
 
 test("foreground events share the current discovery round even after route traffic cancels the probe", async () => {
   const { view, state, transport } = await setup();

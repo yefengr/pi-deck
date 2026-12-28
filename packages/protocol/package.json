@@ -9,7 +9,8 @@
   "exports": {
     "./outer": "./dist/outer/index.js",
     "./control": "./dist/control/index.js",
-    "./session": "./dist/session/index.js"
+    "./session": "./dist/session/index.js",
+    "./release": "./dist/release/index.js"
   },
   "scripts": { "build": "tsc", "typecheck": "tsc --noEmit", "test": "vitest run" },
   "dependencies": { "zod": "catalog:" },

@@ -13,7 +13,10 @@ import { useSessionStatusCardPreference } from "@/lib/pwa/session-status-card-pr
 import { refreshPwaApp } from "@/lib/pwa/service-worker-update";
 import type { ConnectionViewState } from "@/components/pwa/workspace-view";
 import { pwaMotionShiftDisabled } from "./use-pwa-motion";
-import { version as pwaVersion } from "../../../package.json";
+import { version as developmentVersion } from "../../../package.json";
+import { releaseRuntime } from "@/release/runtime";
+import { ReleasePanel } from "@/release/release-panel";
+import { customRelay } from "@/release/route";
 
 export type SettingsPagePreferences = {
   appearance?: PwaAppearance;
@@ -31,6 +34,8 @@ export type SettingsPagePreferences = {
 };
 
 type SettingsPageProps = {
+  issues?: string[];
+  hostBuild?: number;
   preferences?: SettingsPagePreferences;
   viewportDiagnostics?: boolean;
   viewportDiagnosticsOnline?: boolean;
@@ -70,7 +75,7 @@ function PersistedSettingsPage(props: Omit<SettingsPageProps, "preferences">) {
   return <SettingsPageContent {...props} preferences={{ language: preference, setLanguage: setLanguagePreference, enterSends, setEnterSends, showSessionStatusCard, setShowSessionStatusCard, textSize, setTextSize, textSizeFollowsSystem: followsSystem }} />;
 }
 
-function SettingsPageContent({ preferences, viewportDiagnostics = false, viewportDiagnosticsOnline = false, relayUrl, defaultRelayUrl, relayVersion, relayStatus, extensionVersion, extensionStatus, extensionTarget, onSave, onBack, onOpenWorktrees, worktreesOpen, backLabel, onClearData, onResetSettings, onRefreshApp = refreshPwaApp, onShowShortcuts, titleRef }: Omit<SettingsPageProps, "preferences"> & { preferences: SettingsPagePreferences }) {
+function SettingsPageContent({ preferences, issues, hostBuild, viewportDiagnostics = false, viewportDiagnosticsOnline = false, relayUrl, defaultRelayUrl, relayVersion, relayStatus, extensionVersion, extensionStatus, extensionTarget, onSave, onBack, onOpenWorktrees, worktreesOpen, backLabel, onClearData, onResetSettings, onRefreshApp = refreshPwaApp, onShowShortcuts, titleRef }: Omit<SettingsPageProps, "preferences"> & { preferences: SettingsPagePreferences }) {
   const pageRef = useRef<HTMLDivElement>(null);
   const [value, setValue] = useState(relayUrl);
   const [saving, setSaving] = useState(false);
@@ -78,7 +83,11 @@ function SettingsPageContent({ preferences, viewportDiagnostics = false, viewpor
   const persistedAppearance = usePwaAppearance();
   const appearance = preferences.appearance ?? persistedAppearance.appearance;
   const setAppearance = preferences.setAppearance ?? persistedAppearance.setAppearance;
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const runtime = releaseRuntime();
+  const pwaVersion = runtime ? `${runtime.selection.version} · #${runtime.selection.pwa}` : developmentVersion;
+  const [invalid, setInvalid] = useState(false);
+  const managed = locale === "en" ? "Automatic" : "自动选择";
   const { enterSends, setEnterSends, showSessionStatusCard, setShowSessionStatusCard, setTextSize, textSizeFollowsSystem = false } = preferences;
   const textSize = preferences.textSize === "system" && !textSizeFollowsSystem ? "standard" : preferences.textSize;
   const s = t.settings;
@@ -104,7 +113,12 @@ function SettingsPageContent({ preferences, viewportDiagnostics = false, viewpor
     savePendingRef.current = true;
     setSaving(true);
     try {
-      await onSave(value);
+      const next = runtime ? customRelay(value, defaultRelayUrl) : value;
+      await onSave(next);
+      if (runtime) setValue(next);
+      setInvalid(false);
+    } catch {
+      setInvalid(true);
     } finally {
       savePendingRef.current = false;
       setSaving(false);
@@ -179,13 +193,15 @@ function SettingsPageContent({ preferences, viewportDiagnostics = false, viewpor
         </div>
         <p className="pwa-settings-section-description pwa-settings-footnote">{s.keyboardHint}</p>
       </section>
+      {runtime && <ReleasePanel runtime={runtime} />}
       <section className="pwa-settings-section" aria-labelledby="pwa-connection-heading">
         <h2 id="pwa-connection-heading" className="pwa-settings-section-title">{s.connection}</h2>
         <form className="pwa-card pwa-settings-group pwa-settings-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-          <TextInput className="pwa-input pwa-field" label={s.relayUrl} value={value} onChange={(event) => setValue(event.target.value)} placeholder={defaultRelayUrl} spellCheck={false} autoCapitalize="none" autoCorrect="off" inputMode="url" />
+          <TextInput className="pwa-input pwa-field" label={s.relayUrl} value={value} onChange={(event) => setValue(event.target.value)} error={invalid ? (locale === "en" ? "Couldn't save this Relay address." : "无法保存，请检查 Relay 地址。") : undefined} placeholder={runtime ? managed : defaultRelayUrl} spellCheck={false} autoCapitalize="none" autoCorrect="off" inputMode="url" />
           <Button type="submit" loading={saving}>{s.save}</Button>
         </form>
-        <p className="pwa-settings-section-description pwa-settings-footnote">{s.relayUrlHint}</p>
+        <p className="pwa-settings-section-description pwa-settings-footnote">{runtime ? (locale === "en" ? "Leave blank to follow the channel. A custom Relay uses a fixed wss:// address." : "留空自动跟随渠道。自定义 Relay 请填写固定的 wss:// 根地址。") : s.relayUrlHint}</p>
+        {issues?.map((issue, index) => <p key={index} className="pwa-settings-section-description pwa-settings-footnote">{issue}</p>)}
       </section>
       <section className="pwa-settings-section" aria-labelledby="pwa-browser-data-heading">
         <h2 id="pwa-browser-data-heading" className="pwa-settings-section-title">{s.browserData}</h2>
@@ -205,6 +221,7 @@ function SettingsPageContent({ preferences, viewportDiagnostics = false, viewpor
         <div className="pwa-card pwa-settings-group">
           <dl className="pwa-settings-versions">
             <div className="pwa-settings-row"><dt>PWA</dt><dd data-version="pwa" data-version-value>{pwaVersion}</dd></div>
+            {runtime && hostBuild !== undefined && <div className="pwa-settings-row"><dt>Host</dt><dd data-version="host" data-version-value>#{hostBuild}</dd></div>}
             <div className="pwa-settings-row"><dt>Relay</dt><dd data-version="relay" data-version-value={relay.isVersion}>{relay.text}</dd></div>
             <div className="pwa-settings-row"><dt>{s.extension}</dt><dd data-version="extension" data-version-value={extension.isVersion}>{extension.text}</dd></div>
           </dl>

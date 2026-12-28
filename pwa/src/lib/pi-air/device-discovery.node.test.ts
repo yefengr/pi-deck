@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Endpoint } from "@pi-air/protocol/outer";
-import { reduceDeviceDiscovery, type DiscoveredDevice, type DiscoveryFrame } from "./device-discovery";
+import { isIncompatibleHost, lastDeviceProtocol, reduceDeviceDiscovery, type DiscoveredDevice, type DiscoveryFrame } from "./device-discovery";
 
 const deviceId = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
 const otherDeviceId = "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=";
@@ -15,8 +15,8 @@ function endpoint(endpointId: string, runtimeInstanceId: string, name = "worker"
   return { endpoint_id: endpointId, runtime_instance_id: runtimeInstanceId, metadata: { name } };
 }
 
-function online(controlRuntimeId: string, endpoints: Endpoint[], id = deviceId): DiscoveryFrame {
-  return { type: "device_state", device_id: id, online: true, control_runtime_id: controlRuntimeId, endpoints };
+function online(controlRuntimeId: string, endpoints: Endpoint[], id = deviceId): Extract<DiscoveryFrame, { type: "device_state"; online: true }> {
+  return { type: "device_state", device_id: id, online: true, control_runtime_id: controlRuntimeId, control_version: 1, session_version: 2, host_build: 0, endpoints };
 }
 
 function offline(id = deviceId, controlRuntimeId = generationA): DiscoveryFrame {
@@ -90,6 +90,24 @@ test("retains at most a bounded retired-generation history and blocks late snaps
 
   devices = reduceDeviceDiscovery(devices, online(generations[8]!, []));
   expect(devices).toEqual(before);
+});
+
+test("incompatible observations suppress endpoints and stale generations never overwrite newer protocol evidence", () => {
+  const worker = endpoint(endpointOne, runtimeOne);
+  let devices = reduceDeviceDiscovery(new Map(), online(generationA, [worker]));
+  devices = reduceDeviceDiscovery(devices, { ...online(generationB, [worker]), session_version: 3, host_build: 56 });
+  expect(devices.get(deviceId)?.endpoints).toEqual([]);
+  expect(lastDeviceProtocol(devices, deviceId)).toEqual({ control: 1, session: 3, build: 56 });
+  expect(isIncompatibleHost(lastDeviceProtocol(devices, deviceId))).toBe(true);
+  devices = reduceDeviceDiscovery(devices, upsert(generationB, worker));
+  expect(devices.get(deviceId)?.endpoints).toEqual([]);
+  devices = reduceDeviceDiscovery(devices, offline(deviceId, generationB));
+  devices = reduceDeviceDiscovery(devices, online(generationA, [worker]));
+  expect(devices.get(deviceId)).toBeUndefined();
+  expect(lastDeviceProtocol(devices, deviceId)?.build).toBe(56);
+  devices = reduceDeviceDiscovery(devices, { ...online(generationB, [worker]), host_build: 57 });
+  expect(devices.get(deviceId)?.endpoints).toEqual([worker]);
+  expect(isIncompatibleHost(lastDeviceProtocol(devices, deviceId))).toBe(false);
 });
 
 test("keeps independent devices and never mutates the input map or endpoints", () => {
