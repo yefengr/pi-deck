@@ -3,7 +3,7 @@ import { chmod, link, mkdir, readFile, readdir, rename, rm, symlink } from 'node
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { cliScript } from '../lib/channel-mac-format.mjs';
-import { assertStopped, inspectTarget } from '../lib/channel-mac-target.mjs';
+import { assertRecoveryIdle, assertStopped, inspectTarget } from '../lib/channel-mac-target.mjs';
 import { HostReleaseError } from '../lib/release-host.mjs';
 
 import { ENTRY, LIVE_PID, PACKAGE, WORKER, fixture, plistText, put } from './channel-mac-fixture.mjs';
@@ -30,9 +30,101 @@ test('新装只读核对固定目录、GUI 服务与写入者，不依赖 Node/n
   assert.deepEqual(await readdir(f.ctx.home), []);
   assert.ok(!calledStatus(f));
   f.extra.push('143 1 143 /outside/pi foo');
+  await assertStopped(f.ctx, target);
+  f.extra.push('144 1 144 /outside/pi-air foo');
   await rejectsSafely(f, assertStopped(f.ctx, target), /并发写入/u);
   await put(join(f.ctx.productRoot, 'leftover'), '既有目录不能进入新装');
   await rejectsSafely(f, inspectTarget(f.ctx), /安装证据/u);
+});
+
+test('外部 Deck CLI、Worker 和终端 Pi 不按名称拦截，但不能指向当前 Air 程序或目录', async t => {
+  const f = await fixture(t, 'managed');
+  const { ctx } = f;
+  const prior = await inspectTarget(ctx);
+  const deck = '/outside/lib/node_modules/@yefengr/pi-deck';
+  const deckRoot = join(ctx.home, '.pi-deck');
+  const unrelated = [
+    `143 1 143 /outside/pi-deck run --data-dir ${deckRoot}`,
+    `144 1 144 /outside/node ${join(deck, ENTRY)} run --data-dir ${deckRoot}`,
+    `145 144 145 /outside/node ${join(deck, WORKER)} --data-dir ${deckRoot}`,
+    '146 1 146 /outside/node /outside/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js',
+    `147 1 147 /outside/pi-air-helper --data-dir ${ctx.productRoot}-other/host`,
+  ];
+  f.extra = unrelated;
+  await assertStopped(ctx, prior);
+  for (const [name, command] of [
+    ['RC.2 Worker 入口', `/outside/node /outside/lib/node_modules/@yefengr/pi-air/${WORKER}`],
+    ['独立 Deck 显式使用 Air 数据目录', `/outside/pi-deck run --data-dir ${ctx.root}`],
+    ['终端 Pi 显式使用 Air agent 目录', `/outside/pi --agent-dir ${ctx.agent}`],
+    ['命令参数恰好为产品根', `/outside/helper --root=${ctx.productRoot}`],
+    ['延迟重定向尚未打开文件', `/bin/sh -c sleep 5; echo x >>${ctx.root}/state.json`],
+    ['重定向路径紧贴操作符', `/bin/sh -c helper 2>${ctx.productRoot}; exit`],
+  ]) {
+    await t.test(name, async () => {
+      f.extra = [...unrelated, `148 1 148 ${command}`];
+      await rejectsSafely(f, assertStopped(ctx, prior), /并发写入/u);
+    });
+  }
+});
+
+test('文件快照仅拦截当前产品根及其下的非只读 REG 或 DIR，恢复也重新核对', async t => {
+  const f = await fixture(t, 'managed');
+  const { ctx } = f;
+  const prior = await inspectTarget(ctx);
+  const db = join(ctx.root, 'secret data.db');
+  const pid = 444;
+  f.extra = [`${pid} 1 ${pid} unrelated-editor`];
+  f.openFiles = [
+    { pid, mode: 'r', type: 'REG', path: db },
+    { pid, mode: 'r', type: 'DIR', path: ctx.productRoot },
+    { pid, mode: 'u', type: 'unix', path: join(ctx.root, 'socket with spaces.sock') },
+    { pid, mode: 'w', type: 'REG', path: `${ctx.productRoot}-other/host/data.db` },
+    { pid: ctx.runtime.pid, mode: 'u', type: 'REG', path: db },
+  ];
+  await assertStopped(ctx, prior);
+  await assertRecoveryIdle(ctx);
+  const allowed = [...f.openFiles];
+  for (const [name, mode, type, path] of [
+    ['文件写入', 'w', 'REG', db],
+    ['文件读写', 'u', 'REG', db],
+    ['模式字段为空格', ' ', 'REG', db],
+    ['模式字段缺失', undefined, 'REG', db],
+    ['目录路径恰好为产品根', 'u', 'DIR', ctx.productRoot],
+  ]) {
+    await t.test(name, async () => {
+      f.openFiles = [...allowed, { pid, mode, type, path }];
+      await rejectsSafely(f, assertStopped(ctx, prior), /并发写入/u);
+    });
+  }
+  await rejectsSafely(f, assertRecoveryIdle(ctx), /并发写入/u);
+});
+
+test('无法核实文件快照时安全失败，不泄露输出且不执行离线 CLI', async t => {
+  const f = await fixture(t, 'managed');
+  const prior = await inspectTarget(f.ctx);
+  const validSelf = 'p42\0\nf0\0au\0tCHR\0n/dev/ttys001\0\n';
+  for (const [name, output] of [
+    ['空快照', ''],
+    ['无安装器 PID', validSelf.replace('p42', 'p43')],
+    ['文件记录未完整结束', `${validSelf}p43\0\nf3\0aw\0tREG\0n${f.ctx.root}/secret`],
+  ]) {
+    await t.test(name, async () => {
+      f.lsofOutput = output;
+      await rejectsSafely(f, assertStopped(f.ctx, prior), /文件占用|进程归属/u);
+    });
+  }
+  f.lsofOutput = validSelf;
+  for (const [name, failure] of [
+    ['命令失败', { code: 1 }],
+    ['命令超时', { code: null, killed: true, signal: 'SIGTERM' }],
+    ['命令超过输出上限', { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }],
+  ]) {
+    await t.test(name, async () => {
+      f.lsofError = Object.assign(new Error(`${f.ctx.root}/secret`), { stdout: validSelf, ...failure });
+      await rejectsSafely(f, assertStopped(f.ctx, prior), /文件占用|进程归属/u);
+    });
+  }
+  assert.ok(!calledStatus(f));
 });
 
 test('仅识别并交接固定 RC.2 npm 链接，停服前不检查在途 Worker、残留 socket 或 Store', async t => {
@@ -64,13 +156,20 @@ test('仅识别并交接固定 RC.2 npm 链接，停服前不检查在途 Worker
   assert.equal(await readFile(f.lockPath, 'utf8'), '');
 });
 
-test('受管安装读取固定清单、入口与 LaunchAgent；允许 loaded 但暂时无 PID', async t => {
+test('受管安装支持 loaded 但暂无 PID；未核实 Host PID 不豁免任何进程', async t => {
   const f = await fixture(t, 'managed');
   const installation = { kind: 'managed', manifest: f.manifest, node: f.node, entry: f.entry, command: f.command };
   assert.deepEqual(await inspectTarget(f.ctx), { ...installation, loaded: false });
   f.running = true;
   f.noPid = true;
-  assert.deepEqual(await inspectTarget(f.ctx), { ...installation, loaded: true });
+  assert.deepEqual(await inspectTarget(f.ctx, { beforeStop: true }), { ...installation, loaded: true });
+  f.extra = [`${LIVE_PID} 1 ${LIVE_PID} unverified-host`, `322 ${LIVE_PID} 322 unverified-worker`];
+  f.openFiles = [{ pid: 322, mode: 'w', type: 'REG', path: f.lockPath }];
+  await rejectsSafely(f, inspectTarget(f.ctx, { beforeStop: true }), /并发写入/u);
+  f.extra = [`322 ${LIVE_PID} 322 /outside/pi-air run`];
+  f.openFiles = [];
+  await rejectsSafely(f, inspectTarget(f.ctx, { beforeStop: true }), /并发写入/u);
+  f.extra = [];
   f.noPid = false;
   const target = await inspectTarget(f.ctx);
   assert.deepEqual(target, { ...installation, loaded: true, pid: LIVE_PID });
@@ -157,6 +256,12 @@ test('拒绝替换当前上级 Host、错误 Host PID 和受管运行时本身',
   f.parent = LIVE_PID;
   await rejectsSafely(f, inspectTarget(f.ctx), /上级服务/u);
   f.parent = 41;
+  for (const command of ['/outside/pi', '/outside/pi-deck',
+    '/outside/node /outside/lib/node_modules/@yefengr/pi-deck/dist/packed/worker/main.js']) {
+    f.shellCommand = command;
+    await rejectsSafely(f, inspectTarget(f.ctx), /受管 Pi、Air 或 Deck 会话/u);
+  }
+  f.shellCommand = undefined;
   f.hostCommand = 'unrelated process';
   await rejectsSafely(f, inspectTarget(f.ctx), /LaunchAgent/u);
   f.hostCommand = undefined;
@@ -200,7 +305,6 @@ test('允许普通 stopped 槽位、未结算请求和旧上传预约，但预�
   f.running = true;
   f.shellCommand = `/bin/zsh -c ${join(f.ctx.home, 'bundle/pi-air 2/install.command')} ; exit;`;
   const prior = await inspectTarget(f.ctx);
-  f.running = false;
   f.state.slots = [{ state: 'stopped', stopRequested: true, workspace: { kind: 'worktree' } }];
   f.state.operations = [{ status: 'intent' }];
   await f.saveState();
@@ -209,11 +313,15 @@ test('允许普通 stopped 槽位、未结算请求和旧上传预约，但预�
   const res = join(base, '12345678-1234-1234-1234-123456789abc.json');
   await put(res, record);
   await link(res, join(base, 'fedcba98-1234-1234-1234-123456789abc.pending'));
+  f.extra = ['444 1 444 writer-with-unknown-command'];
+  assert.deepEqual(await inspectTarget(f.ctx, { beforeStop: true }), prior);
+  f.running = false;
+  await rejectsSafely(f, assertStopped(f.ctx, prior), /并发写入/u);
+  assert.ok(!calledStatus(f));
+  f.extra = [];
   await assertStopped(f.ctx, prior);
   assert.ok(calledStatus(f));
   assert.deepEqual(JSON.parse(await readFile(res, 'utf8')), record);
-  f.extra = ['444 1 444 writer-with-unknown-command'];
-  await rejectsSafely(f, assertStopped(f.ctx, prior), /并发写入/u);
 });
 
 test('离线 status 必须匹配登记并且不能在检查期间变化或重新加载服务', async t => {
@@ -238,6 +346,9 @@ test('离线 status 必须匹配登记并且不能在检查期间变化或重新
   f.onStatus = async () => { f.state.slots.push({ state: 'stopped' }); await f.saveState(); };
   await rejectsSafely(f, assertStopped(f.ctx, prior), /已变化/u);
   f.status = {};
+  f.onStatus = () => { f.openFiles = [{ pid: 444, mode: 'w', type: 'REG', path: f.lockPath }]; };
+  await rejectsSafely(f, assertStopped(f.ctx, prior), /并发写入/u);
+  f.openFiles = [];
   f.onStatus = () => { f.running = true; f.noPid = true; };
   await rejectsSafely(f, assertStopped(f.ctx, prior), /未确认旧 Host 已停稳/u);
   assert.ok(calledStatus(f));
