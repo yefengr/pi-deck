@@ -244,10 +244,6 @@ async function nativeArch(path, arch) {
   }
 }
 
-function tuiNative(arch) {
-  return `native/darwin/prebuilds/darwin-${arch}/darwin-platform.node`;
-}
-
 async function copyPayload({ source, destination, name, arch }, rel, walkDirectories = true) {
   const path = join(source, rel);
   const stat = await lstat(path);
@@ -308,18 +304,9 @@ async function copyPackage(pkg, destination, arch, hostLicense) {
     if (!selected.has('LICENSE')) await copyRegular(hostLicense, join(destination, 'LICENSE'), await lstat(hostLicense));
   }
   for (const rel of selected) {
+    // Host 的 SDK Worker 不需要 TUI 的可选原生组件，仍保留 TUI 的 JS。
     if (name === TUI && rel === 'native') continue;
     await copyPayload(context, rel, !HOST_PACKED.includes(rel));
-  }
-  if (name === TUI) {
-    const path = tuiNative(arch);
-    let dir = source;
-    for (const part of path.split('/').slice(0, -1)) {
-      dir = join(dir, part);
-      if (!(await present(dir))?.isDirectory()) fail(`${TUI} 缺少 darwin-${arch} 原生模块目录或目录含链接`);
-    }
-    if (!(await present(join(source, path)))?.isFile()) fail(`${TUI} 缺少 darwin-${arch} 原生模块或模块含链接`);
-    await copyPayload(context, path, false);
   }
 }
 

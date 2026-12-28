@@ -181,35 +181,43 @@ test('按已安装快照保留 peer、optional、共享实例与嵌套冲突，�
   assert.equal(lstatSync(join(f.target, CLI)).mode & 0o777, 0o755);
 });
 
-for (const arch of ['arm64', 'x64']) {
-  test(`仅保留 Pi TUI 的 darwin-${arch} 原生模块，并跳过不匹配的可选包`, async (t) => {
+for (const arch of ['arm64', 'x64']) for (const hasNative of [true, false]) {
+  test(`darwin-${arch}：来源${hasNative ? '有' : '无'} TUI native 均只保留 TUI JS 等其余内容，并过滤不匹配的可选包`, async (t) => {
     const f = fixture(t, { [TUI]: '1.10.0', sdk: '1.10.0' });
     const tui = f.snapshot(TUI, '1.10.0');
     const sdk = f.snapshot('sdk', '1.10.0', { optionalDependencies: { linux: '1.0.0' } });
     sdk.link('linux', f.snapshot('linux', '1.0.0', { os: ['linux'] }));
     f.link('sdk', sdk);
     f.link(TUI, tui);
-    for (const candidate of ['arm64', 'x64']) f.write(join(tui.path, nativePath(candidate)), thin(candidate));
-    f.write(join(tui.path, 'native/linux/irrelevant.node'), 'ELF');
+    f.write(join(tui.path, 'LICENSE'), 'Pi TUI license\n');
+    if (hasNative) {
+      for (const candidate of ['arm64', 'x64']) f.write(join(tui.path, nativePath(candidate)), thin(candidate));
+      f.write(join(tui.path, 'native/linux/irrelevant.node'), 'ELF');
+    }
     await f.stage(arch);
     const stagedTui = join(f.target, 'node_modules', TUI);
-    assert.deepEqual(readFileSync(join(stagedTui, nativePath(arch))), thin(arch));
-    assert.equal(existsSync(join(stagedTui, nativePath(arch === 'arm64' ? 'x64' : 'arm64'))), false);
-    assert.equal(existsSync(join(stagedTui, 'native/linux')), false);
+    const require = createRequire(join(f.target, CLI));
+    assert.equal(require(TUI), '1.10.0');
+    assert.equal(require('sdk'), '1.10.0');
+    assert.deepEqual(JSON.parse(readFileSync(join(stagedTui, 'package.json'), 'utf8')), { name: TUI, version: '1.10.0' });
+    assert.equal(readFileSync(join(stagedTui, 'LICENSE'), 'utf8'), 'Pi TUI license\n');
+    assert.equal(existsSync(join(stagedTui, 'native')), false);
     assert.equal(existsSync(join(f.target, 'node_modules/linux')), false);
   });
 }
 
-test('目标原生模块缺失或架构错误均拒绝并清理本次目录，不用另一架构替代', async (t) => {
-  const f = fixture(t, { [TUI]: '1.10.0' });
-  const tui = f.snapshot(TUI, '1.10.0');
-  f.link(TUI, tui);
-  f.write(join(tui.path, nativePath('arm64')), thin('arm64'));
-  await assert.rejects(f.stage('x64'), /缺少 darwin-x64 原生模块/u);
+test('其他依赖的原生模块架构错误时拒绝并清理本次目录，正确时照常打包', async (t) => {
+  const name = 'native-extra';
+  const f = fixture(t, { [name]: '1.0.0' });
+  const addon = f.snapshot(name, '1.0.0');
+  f.link(name, addon);
+  const path = 'native/addon.node';
+  f.write(join(addon.path, path), thin('arm64'));
+  await assert.rejects(f.stage('x64'), /native-extra 的原生模块不是 darwin-x64/u);
   assert.equal(existsSync(f.target), false);
-  f.write(join(tui.path, nativePath('x64')), thin('arm64'));
-  await assert.rejects(f.stage('x64'), /原生模块不是 darwin-x64/u);
-  assert.equal(existsSync(f.target), false);
+  f.write(join(addon.path, path), thin('x64'));
+  await f.stage('x64');
+  assert.deepEqual(readFileSync(join(f.target, 'node_modules', name, path)), thin('x64'));
 });
 
 test('冻结锁不匹配、必需依赖缺失、工作区外链和包内文件软链均失败', async (t) => {
