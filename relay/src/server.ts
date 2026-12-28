@@ -23,6 +23,7 @@ export type RelayLogEvent = {
 export type StartRelayOptions = {
   host?: string;
   port?: number;
+  relayBuild?: number;
   limits?: Partial<RelayLimits>;
   logger?: (event: RelayLogEvent) => void;
 };
@@ -33,10 +34,12 @@ type BudgetReservation = { pending: boolean; released: boolean };
 export async function startRelay(options: StartRelayOptions = {}): Promise<RelayHandle> {
   const host = options.host ?? "127.0.0.1";
   const port = validatePort(options.port ?? DEFAULT_RELAY_PORT);
+  const relayBuild = options.relayBuild ?? 0;
+  if (!Number.isSafeInteger(relayBuild) || relayBuild < 0) throw new Error('invalid relay build');
   const limits = resolveRelayLimits(options.limits);
   const logger = safeLogger(options.logger);
   const transports = new TransportPool(limits);
-  const registry = new PeerRegistry(transports, limits.maxDeviceRecords);
+  const registry = new PeerRegistry(transports, limits.maxDeviceRecords, relayBuild);
   const budget = new ConnectionBudget(limits.maxConnections, limits.maxPendingAuth);
   const sessions = new Set<PeerSession>();
   const httpSockets = new Set<Socket>();

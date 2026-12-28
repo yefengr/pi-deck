@@ -1,5 +1,5 @@
 /**
- * Protocol v3 byte budgets and timing defaults.
+ * Outer v4 byte budgets and timing defaults.
  *
  * All byte budgets apply to the complete encoded wire frame, including fields
  * injected by the relay for the same business direction (for example
@@ -20,7 +20,7 @@ export const LIMITS = {
 
 export type Limits = typeof LIMITS;
 
-export const PROTOCOL_VERSION = 3 as const;
+export const PROTOCOL_VERSION = 4 as const;
 
 /** Pairing TTL bounds in milliseconds (1..300 seconds). */
 export const PAIRING_TTL_MIN_MS = 1_000;

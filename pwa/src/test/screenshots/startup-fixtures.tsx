@@ -41,9 +41,9 @@ vi.mock("@/lib/pi-air/relay-client", () => ({
       this.state = "open";
     }
     subscribeDevices(ids: string[]) {
-      this.emit("control", { type: "relay_info", version: "0.0.0-demo" });
+      this.emit("control", { type: "relay_info", version: "0.0.0-demo", relay_build: 0 });
       if (ids.includes(DEMO_DEVICE)) queueMicrotask(() => this.emit("control", {
-        type: "device_state", device_id: DEMO_DEVICE, online: true, control_runtime_id: DEMO_CONTROL, endpoints: [],
+        type: "device_state", device_id: DEMO_DEVICE, online: true, control_runtime_id: DEMO_CONTROL, control_version: 1, session_version: 2, host_build: 0, endpoints: [],
       }));
       return this.state === "open";
     }
@@ -51,7 +51,7 @@ vi.mock("@/lib/pi-air/relay-client", () => ({
       if (frame.type === "resolve_pairing_code") {
         mock.resolveCode = (accepted) => this.emit("control", {
           type: "pairing_target", in_reply_to: frame.request_id,
-          ...(accepted ? { device_id: DEMO_DEVICE, control_runtime_id: DEMO_CONTROL, pair_attempt_id: DEMO_ATTEMPT } : { found: false }),
+          ...(accepted ? { device_id: DEMO_DEVICE, control_runtime_id: DEMO_CONTROL, pair_attempt_id: DEMO_ATTEMPT, control_version: 1, session_version: 2 } : { found: false }),
         });
       }
       return this.state === "open";

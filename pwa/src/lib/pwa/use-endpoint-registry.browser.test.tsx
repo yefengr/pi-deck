@@ -9,6 +9,7 @@ const endpointId = "123e4567-e89b-42d3-a456-426614174001";
 const runtime = "123e4567-e89b-42d3-a456-426614174002";
 const generation = "123e4567-e89b-42d3-a456-426614174003";
 const nextGeneration = "123e4567-e89b-42d3-a456-426614174004";
+const protocolFields = { control_version: 1, session_version: 2, host_build: 0 };
 const endpoint = { endpoint_id: endpointId, runtime_instance_id: runtime, metadata: { name: "受管会话", working: false } };
 const second = { ...device, id: makePwaDeviceId("second"), deviceId: "second" };
 const third = { ...device, id: makePwaDeviceId("third"), deviceId: "third" };
@@ -47,7 +48,7 @@ test("cache is never online proof and recreated devices arrays do not loop", asy
 
 test("zero worker device stays control-online; offline keeps pairing and cache", async () => {
   const { view, registry } = await setup();
-  registry().applyControl({ type: "device_state", device_id: device.deviceId, online: true, control_runtime_id: generation, endpoints: [] });
+  registry().applyControl({ type: "device_state", device_id: device.deviceId, online: true, ...protocolFields, control_runtime_id: generation, endpoints: [] });
   await vi.waitFor(() => expect(registry().onlineDevices.has(device.deviceId)).toBe(true));
   expect(registry().endpoints).toEqual([]);
   registry().applyControl({ type: "endpoint_upserted", device_id: device.deviceId, control_runtime_id: generation, endpoint });
@@ -62,22 +63,71 @@ test("zero worker device stays control-online; offline keeps pairing and cache",
 
 test("old control generations and endpoint removals cannot overwrite a new snapshot", async () => {
   const { view, registry } = await setup();
-  registry().applyControl({ type: "device_state", device_id: device.deviceId, online: true, control_runtime_id: generation, endpoints: [endpoint] });
-  registry().applyControl({ type: "device_state", device_id: device.deviceId, online: true, control_runtime_id: nextGeneration, endpoints: [{ ...endpoint, metadata: { name: "new" } }] });
+  registry().applyControl({ type: "device_state", device_id: device.deviceId, online: true, ...protocolFields, control_runtime_id: generation, endpoints: [endpoint] });
+  registry().applyControl({ type: "device_state", device_id: device.deviceId, online: true, ...protocolFields, control_runtime_id: nextGeneration, endpoints: [{ ...endpoint, metadata: { name: "new" } }] });
   registry().applyControl({ type: "endpoint_upserted", device_id: device.deviceId, control_runtime_id: generation, endpoint });
   registry().applyControl({ type: "device_offline", device_id: device.deviceId, control_runtime_id: generation });
   registry().applyControl({ type: "endpoint_removed", device_id: device.deviceId, control_runtime_id: nextGeneration, endpoint_id: endpointId, runtime_instance_id: generation });
   await vi.waitFor(() => expect(registry().endpoints[0]?.name).toBe("new"));
-  registry().applyControl({ type: "device_state", device_id: device.deviceId, online: true, control_runtime_id: generation, endpoints: [] });
+  registry().applyControl({ type: "device_state", device_id: device.deviceId, online: true, ...protocolFields, control_runtime_id: generation, endpoints: [] });
   await vi.waitFor(() => expect(registry().onlineDevices.get(device.deviceId)?.controlRuntimeId).toBe(nextGeneration));
   registry().applyControl({ type: "endpoint_removed", device_id: device.deviceId, control_runtime_id: nextGeneration, endpoint_id: endpointId, runtime_instance_id: runtime });
   await vi.waitFor(() => expect(registry().endpoints).toEqual([])); expect(registry().onlineDevices.size).toBe(1);
   await view.unmount();
 });
 
+test("live compatibility supersedes remembered data and mismatched endpoints are never published or stored", async () => {
+  const db = getPwaDatabase();
+  const remembered = { ...device, nickname: "保留昵称", lastProtocol: { control: 1, session: 3, build: 41 } };
+  await db.devices.put(remembered);
+  const { view, registry } = await setup([remembered]);
+  const online = { type: "device_state", device_id: device.deviceId, online: true, ...protocolFields, control_runtime_id: generation, endpoints: [] } as const;
+  try {
+    expect(registry().protocolIssues.get(device.deviceId)).toBe("last");
+    expect(registry().hostBuilds.get(device.deviceId)).toBe(41);
+    await act(async () => { registry().applyControl({ ...online, endpoints: [], host_build: 42 }); });
+    expect(registry().onlineDevices.has(device.deviceId)).toBe(true);
+    expect(registry().protocolIssues.has(device.deviceId)).toBe(false);
+    expect(registry().hostBuilds.get(device.deviceId)).toBe(42);
+    await act(async () => {
+      registry().applyControl({ ...online, control_runtime_id: nextGeneration, control_version: 2, host_build: 43, endpoints: [endpoint] });
+      registry().applyControl({ type: "endpoint_upserted", device_id: device.deviceId, control_runtime_id: nextGeneration, endpoint });
+      registry().applyControl({ ...online, endpoints: [endpoint] });
+    });
+    expect(registry().protocolIssues.get(device.deviceId)).toBe("current");
+    expect(registry().onlineDevices.has(device.deviceId)).toBe(false);
+    expect(registry().endpoints).toEqual([]);
+    expect(registry().pendingDeviceIds).toEqual([]);
+    await vi.waitFor(async () => expect(await db.devices.get(device.id)).toEqual({ ...remembered, lastProtocol: { control: 2, session: 2, build: 43 } }));
+    expect(await db.endpoints.count()).toBe(0);
+    await act(async () => { registry().applyControl({ type: "device_offline", device_id: device.deviceId, control_runtime_id: nextGeneration }); });
+    expect(registry().protocolIssues.get(device.deviceId)).toBe("last");
+    expect(registry().hostBuilds.get(device.deviceId)).toBe(43);
+  } finally { await view.unmount(); }
+});
+
+test("protocol persistence cannot overwrite a replacement pairing", async () => {
+  const db = getPwaDatabase();
+  const { view, registry, update } = await setup();
+  const replacement = { ...device, pairedAt: "2026-12-21", nickname: "replacement" };
+  try {
+    await db.devices.put(replacement);
+    await act(async () => {
+      registry().applyControl({ type: "device_state", device_id: device.deviceId, online: true, ...protocolFields,
+        control_runtime_id: generation, host_build: 91, control_version: 2, endpoints: [endpoint] });
+    });
+    await registry().invalidatePersistence();
+    await update([replacement]);
+    expect(await db.devices.get(device.id)).toEqual(replacement);
+    expect(await db.endpoints.count()).toBe(0);
+    expect(registry().hostBuilds.size).toBe(0);
+    expect(registry().protocolIssues.size).toBe(0);
+  } finally { await view.unmount(); }
+});
+
 test("disconnect clears all live state without deleting local data", async () => {
   const { view, registry } = await setup();
-  registry().applyControl({ type: "device_state", device_id: device.deviceId, online: true, control_runtime_id: generation, endpoints: [endpoint] });
+  registry().applyControl({ type: "device_state", device_id: device.deviceId, online: true, ...protocolFields, control_runtime_id: generation, endpoints: [endpoint] });
   await vi.waitFor(async () => expect(await getPwaDatabase().endpoints.count()).toBe(1)); registry().markAllOffline();
   await vi.waitFor(() => expect(registry().endpoints).toEqual([])); expect(registry().snapshotDeviceIds).toEqual([]);
   expect(await getPwaDatabase().devices.count()).toBe(1); expect(await getPwaDatabase().endpoints.count()).toBe(1);
@@ -88,7 +138,7 @@ test("disconnect clears all live state without deleting local data", async () =>
 test("recovery waits per device without clearing discovery, and counts only valid confirmations", async () => {
   const { view, registry } = await setup([device, second]);
   try {
-    const online = { type: "device_state", device_id: device.deviceId, online: true, control_runtime_id: nextGeneration, endpoints: [] } as const;
+    const online = { type: "device_state", device_id: device.deviceId, online: true, ...protocolFields, control_runtime_id: nextGeneration, endpoints: [] } as const;
     const offline = { type: "device_state", device_id: second.deviceId, online: false } as const;
     expect(registry().pendingDeviceIds).toEqual([device.deviceId, second.deviceId]);
     await act(async () => {
@@ -119,7 +169,7 @@ test("recovery waits per device without clearing discovery, and counts only vali
 test("pairing edits retain unrelated confirmations and discard same-ID re-pairing evidence", async () => {
   const { view, registry, update } = await setup([device, second, third]);
   try {
-    const state = { type: "device_state", device_id: device.deviceId, online: true, control_runtime_id: generation, endpoints: [] } as const;
+    const state = { type: "device_state", device_id: device.deviceId, online: true, ...protocolFields, control_runtime_id: generation, endpoints: [] } as const;
     await act(async () => {
       registry().applyControl({ ...state, endpoints: [] });
       registry().applyControl({ ...state, endpoints: [], device_id: second.deviceId });

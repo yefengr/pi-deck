@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { Store } from '../dist/daemon/store.js';
 import {
@@ -73,6 +73,25 @@ function world(t, label = 'com.pi-air.host.test-a') {
 
 function modeOf(path) {
   return lstatSync(path).mode & 0o7777;
+}
+
+function managedWorld(w, { isolated = true } = {}) {
+  const product = isolated ? join(w.scratch, 'product') : join(w.home, '.pi-air');
+  const root = join(product, 'host');
+  const agentDir = join(product, 'agent');
+  const execPath = join(product, 'app/runtime/bin/node');
+  const cliPath = join(product, 'app/host/dist/packed/cli/main.js');
+  const managedManifest = join(product, 'app/manifest.json');
+  for (const path of [execPath, cliPath]) {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeFileSync(path, 'fixture', { mode: 0o700 });
+  }
+  Store.init(root).close();
+  const site = isolated ? 'http://127.0.0.1:5000' : 'https://air.yefengr.cn';
+  writeFileSync(managedManifest, JSON.stringify({ schema: 1, site, channel: 'stable', build: 29, data: 1,
+    arch: process.arch, files: 'a'.repeat(64) }), { mode: 0o600 });
+  const base = w.target({ root, agentDir, dataDirExplicit: isolated, agentDirExplicit: isolated });
+  return { target: { ...base, deps: { ...base.deps, execPath, cliPath } }, managedManifest, execPath, cliPath };
 }
 
 function programArgs(plist) {
@@ -450,6 +469,56 @@ test('bootstrap 前重新校验日志目录和文件权限', (t) => {
   chmodSync(join(w.root, 'logs', 'host.out.log'), 0o644);
   assert.throws(() => startService(target), (error) => error.code === 'invalid_service_path');
   assert.equal(w.launchctl.calls.some((args) => args[0] === 'bootstrap'), false);
+});
+
+test('受管 plist 只替换路由参数，能交接旧固定 Relay，且不在 service status 读清单', (t) => {
+  const w = world(t, DEFAULT_LABEL);
+  const { target, managedManifest, execPath, cliPath } = managedWorld(w, { isolated: false });
+  const plist = join(w.home, LAUNCH_AGENTS, `${target.label}.plist`);
+  installService({ ...target, relay: 'ws://127.0.0.1:3000' });
+  const old = readFileSync(plist, 'utf8');
+  const identity = readFileSync(join(target.root, 'identity.json'));
+  assert.deepEqual(installService({ ...target, managedManifest }), { installed: true });
+  const managed = readFileSync(plist, 'utf8');
+  assert.deepEqual(programArgs(managed), [...programArgs(old).slice(0, 12), '--managed-manifest', managedManifest]);
+  assert.equal(programArgs(managed)[4], execPath);
+  assert.equal(programArgs(managed)[6], cliPath);
+  assert.deepEqual(readFileSync(join(target.root, 'identity.json')), identity);
+  writeFileSync(managedManifest, 'bad manifest');
+  assert.deepEqual(serviceStatus(target), { installed: true, loaded: false });
+  assert.throws(() => installService({ ...target, managedManifest }), { code: 'invalid_managed_manifest' });
+  assert.equal(readFileSync(plist, 'utf8'), managed);
+});
+
+test('隔离受管安装拒绝双路由、外部 Node/CLI 和错误 plist 参数', (t) => {
+  const w = world(t);
+  const { target, managedManifest, execPath, cliPath } = managedWorld(w);
+  const plist = join(w.home, LAUNCH_AGENTS, `${target.label}.plist`);
+  assert.throws(() => installService({ ...target, managedManifest, relay: 'ws://127.0.0.1:3000' }), { code: 'invalid_command' });
+  for (const options of [
+    { managedManifest: join(w.scratch, 'wrong-manifest.json') },
+    { deps: { ...target.deps, execPath: process.execPath } },
+    { deps: { ...target.deps, cliPath: join(w.scratch, 'main.js') } },
+  ]) assert.throws(() => installService({ ...target, managedManifest, ...options }), { code: 'invalid_managed_manifest' });
+  assert.equal(w.launchctl.calls.length, 0);
+  installService({ ...target, managedManifest });
+  const own = readFileSync(plist, 'utf8');
+  assert.equal(programArgs(own)[2], `HOME=${target.root}`);
+  assert.deepEqual(startService(target), { loaded: true });
+  assert.deepEqual(stopService(target), { loaded: false });
+  const calls = w.launchctl.calls.length;
+  for (const text of [
+    own.replace(execPath, process.execPath), own.replace(cliPath, join(w.scratch, 'foreign.js')),
+    own.replace(managedManifest, `${managedManifest}.other`), own.replace('<integer>70</integer>', '<integer>20</integer>'),
+    own.replace('</array>', '    <string>--relay</string>\n  </array>'),
+  ]) {
+    assert.notEqual(text, own);
+    writeFileSync(plist, text);
+    assert.throws(() => stopService(target), { code: 'service_owned_elsewhere' });
+    assert.throws(() => installService({ ...target, managedManifest }), { code: 'service_owned_elsewhere' });
+    assert.equal(readFileSync(plist, 'utf8'), text);
+  }
+  assert.equal(w.launchctl.calls.length, calls);
 });
 
 test('正式目录本身是符号链接时，隔离路径仍按真实 formal 树拒绝', (t) => {

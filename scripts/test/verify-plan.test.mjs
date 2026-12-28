@@ -56,11 +56,12 @@ function cli({ cwd, env }) {
   const event = join(cwd, 'event.json');
   const output = join(cwd, 'output');
   const summary = join(cwd, 'summary');
-  const run = ({ payload, event: eventName, attempt, sha }) => {
+  const run = ({ payload, event: eventName, attempt, sha, ref: eventRef = ref, repository, workflowSha, workflowRef, runId }) => {
     writeFileSync(event, typeof payload === 'string' ? payload : JSON.stringify(payload));
     return spawnSync(process.execPath, [fileURLToPath(new URL('../lib/verify-plan.mjs', import.meta.url))], {
       cwd, encoding: 'utf8', env: { ...env, GITHUB_EVENT_PATH: event, GITHUB_EVENT_NAME: eventName,
-        GITHUB_REF: ref, GITHUB_SHA: sha, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, GITHUB_RUN_ATTEMPT: attempt },
+        GITHUB_REF: eventRef, GITHUB_SHA: sha, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, GITHUB_RUN_ATTEMPT: attempt,
+        GITHUB_REPOSITORY: repository, GITHUB_WORKFLOW_SHA: workflowSha, GITHUB_WORKFLOW_REF: workflowRef, GITHUB_RUN_ID: runId },
     });
   };
   return { run, output, summary };
@@ -145,6 +146,38 @@ test('CLI 输出实际分流，手动和重跑全量；损坏的事件不能成�
   assert.match(readFileSync(summary, 'utf8'), /\*\*docs\*\*.*\n.*\*\*full\*\*/);
   assert.notEqual(run({ ...pull, payload: '{' }).status, 0);
   assert.equal(readFileSync(output, 'utf8'), 'mode=docs\nmode=full\nmode=full\n');
+});
+
+test('历史手动 CLI 强制全量，输出祖先来源与实际工作流、运行及轮次，不接受未预检的 SHA', t => {
+  const checkout = fixture(t);
+  const { pull } = checkout;
+  const { run, output, summary } = cli(checkout);
+  const sourceSha = pull.payload.pull_request.base.sha;
+  const repository = 'yefengr/pi-deck';
+  const context = {
+    event: 'workflow_dispatch', ref: 'refs/heads/main', sha: pull.sha,
+    workflowSha: pull.sha, workflowRef: `${repository}/.github/workflows/verify.yml@refs/heads/main`,
+    attempt: '2', runId: '456', repository,
+    payload: { repository: { full_name: repository, fork: false }, inputs: { source_sha: sourceSha } },
+  };
+  const result = run(context);
+  assert.equal(result.status, 0, result.stderr);
+  const expected = `mode=full\nsource_sha=${sourceSha}\nsource_proof=${sourceSha}:${pull.sha}:456:2\n`;
+  assert.equal(readFileSync(output, 'utf8'), expected);
+  assert.ok(readFileSync(summary, 'utf8').includes(`source_sha=${sourceSha} workflow_sha=${pull.sha} run_id=456 attempt=2`));
+
+  const bad = run({ ...context, payload: { ...context.payload, inputs: { source_sha: other } } });
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /source_sha/);
+  assert.equal(readFileSync(output, 'utf8'), expected);
+});
+
+test('PR 事件不接受历史来源覆盖，也不改变既有分流', async t => {
+  const { pull, plan } = fixture(t);
+  const payload = { ...pull.payload, inputs: { source_sha: other } };
+  const result = await plan({ ...pull, payload });
+  assert.equal(result.mode, 'docs');
+  assert.equal(result.source, undefined);
 });
 
 test('Fast CLI 检查浅检出的合并预览，不受脏工作区影响', t => {

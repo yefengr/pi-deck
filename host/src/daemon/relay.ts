@@ -2,13 +2,16 @@ import { randomBytes, randomUUID, sign } from 'node:crypto';
 import { Agent as HttpAgent } from 'node:http';
 import { Agent as HttpsAgent } from 'node:https';
 import { hostname } from 'node:os';
+import { packageHostBuild } from './package-build.js';
 import WebSocket from 'ws';
 import { CONTROL_VERSION, decodeControlRequest, decodePairRequest, encodeControlEvent, encodeControlResponse, encodePairOk } from '@pi-air/protocol/control';
 import { decodeOuter, encodeOuter, LIMITS, PAIRING_TTL_MAX_MS, PAIRING_TTL_MIN_MS, PROTOCOL_VERSION, type Endpoint, type OuterFrame, type RouteToHost } from '@pi-air/protocol/outer';
-import { encodeServerFrameV2, TOOL_DETAILS_CAPABILITY, type ClientFrame, type ServerFrame } from '@pi-air/protocol/session';
+import { encodeServerFrameV2, PROTOCOL_VERSION_V2, TOOL_DETAILS_CAPABILITY, type ClientFrame, type ServerFrame } from '@pi-air/protocol/session';
 import { decodeSession, sessionError } from '../worker/session.js';
 import { executeControl, type ControlContext } from './control.js';
 import { sanitizeDisplayName } from './display-name.js';
+import type { ManagedManifest } from './managed-manifest.js';
+import { RelayRoute } from './relay-route.js';
 import { AirError, type Slot } from './store.js';
 
 const ACK_TIMEOUT_MS = 5_000;
@@ -69,6 +72,7 @@ export function relayUrl(raw: string): URL {
 
 export class RelayLink {
   private generation?: Generation;
+  private retiring?: Generation;
   private retry?: NodeJS.Timeout;
   private failed = 0;
   private closed = false;
@@ -79,20 +83,39 @@ export class RelayLink {
   private readonly revocations = new Map<string, symbol>();
   private readonly displayHostname?: string;
   private readonly agent: HttpAgent | false;
+  private readonly fixedUrl?: URL;
+  private readonly hostBuild: number;
+  private readonly routeSelection?: RelayRoute;
 
-  constructor(private readonly url: URL, private readonly ctx: ControlContext, proxy?: URL) {
-    // 专用 agent 不读取终端代理；false 让 Node 不使用可能已启用代理的 globalAgent。
-    this.agent = !proxy ? false : url.protocol === 'wss:'
-      ? new HttpsAgent({ proxyEnv: { HTTPS_PROXY: proxy.href }, timeout: ACK_TIMEOUT_MS })
-      : new HttpAgent({ proxyEnv: { HTTP_PROXY: proxy.href }, timeout: ACK_TIMEOUT_MS });
+  constructor(source: URL | ManagedManifest, private readonly ctx: ControlContext, proxy?: URL) {
+    const fixed = source instanceof URL;
+    const secure = fixed ? source.protocol === 'wss:' : source.site.startsWith('https:');
+    // 目录、健康探测和 WS 共用专用 agent，不读取终端代理或全局 agent。
+    this.agent = fixed && !proxy ? false : secure
+      ? new HttpsAgent({ proxyEnv: proxy ? { HTTPS_PROXY: proxy.href } : {}, timeout: ACK_TIMEOUT_MS })
+      : new HttpAgent({ proxyEnv: proxy ? { HTTP_PROXY: proxy.href } : {}, timeout: ACK_TIMEOUT_MS });
+    const packaged = packageHostBuild();
+    if (!fixed && packaged && source.build !== packaged) throw new AirError('invalid_managed_manifest');
+    this.hostBuild = fixed ? packaged : source.build;
+    if (fixed) this.fixedUrl = source;
+    else {
+      this.routeSelection = new RelayRoute(ctx.store.root, source, this.agent as HttpAgent, () => this.routeChanged());
+    }
     try { this.displayHostname = sanitizeDisplayName(hostname()); } catch { /* 无法获取时省略可选名称。 */ }
   }
 
   get ready(): boolean { return this.generation?.phase === 'ready'; }
 
+  get managedStatus(): { host_build: number; relay_supported: boolean | null } | undefined {
+    return this.routeSelection ? { host_build: this.hostBuild, relay_supported: this.routeSelection.supported ?? null } : undefined;
+  }
+
   start(): void {
-    if (this.closed || this.generation || this.retry) return;
-    const ws = new WebSocket(this.url, { agent: this.agent, handshakeTimeout: ACK_TIMEOUT_MS, perMessageDeflate: false, maxPayload: LIMITS.sessionBytes });
+    if (this.closed || this.generation || this.retiring || this.retry) return;
+    this.routeSelection?.start();
+    const url = this.fixedUrl ?? this.routeSelection?.url;
+    if (!url) return;
+    const ws = new WebSocket(url, { agent: this.agent, handshakeTimeout: ACK_TIMEOUT_MS, perMessageDeflate: false, maxPayload: LIMITS.sessionBytes });
     const gen: Generation = { disconnected: new AbortController(), ws, control: randomUUID(), phase: 'challenge', announced: new Map(), listOwners: new Set() };
     this.generation = gen;
     this.deadline(gen);
@@ -116,18 +139,31 @@ export class RelayLink {
 
   close(): void {
     this.closed = true;
+    this.routeSelection?.close();
     clearTimeout(this.retry);
     this.retry = undefined;
-    this.failPendingOutputs();
-    this.pushSubscriptions.clear();
-    const gen = this.generation;
-    this.generation = undefined;
-    this.offer = undefined;
-    if (gen) {
-      this.releaseGeneration(gen);
-      gen.ws.terminate();
-    }
+    this.retireGeneration();
     if (this.agent) this.agent.destroy();
+  }
+
+  private routeChanged(): void {
+    clearTimeout(this.retry);
+    this.retry = undefined;
+    this.failed = 0;
+    this.retireGeneration();
+    this.start();
+  }
+
+  private retireGeneration(): void {
+    const gen = this.generation;
+    if (!gen) return;
+    // 立即废止旧代输出；等旧 socket 关闭后才能启动下一代。
+    this.generation = undefined;
+    this.retiring = gen;
+    this.offer = undefined;
+    this.revocations.clear();
+    this.releaseGeneration(gen);
+    gen.ws.terminate();
   }
 
   validateCapacity(slots: readonly Slot[]): void {
@@ -135,7 +171,8 @@ export class RelayLink {
     const endpoints = this.endpoints(slots, true);
     try {
       encodeOuter('hostToRelay', this.snapshot(control, endpoints));
-      encodeOuter('relayToOwner', { type: 'device_state', device_id: this.ctx.store.state.deviceId, online: true, control_runtime_id: control, endpoints });
+      encodeOuter('relayToOwner', { type: 'device_state', device_id: this.ctx.store.state.deviceId,
+        online: true, control_runtime_id: control, ...this.discoveryMetadata(), endpoints });
     } catch { throw new AirError('capacity'); }
   }
 
@@ -528,9 +565,14 @@ export class RelayLink {
     return this.ctx.store.state.owners.some((record) => record.publicKey === owner);
   }
 
+  private discoveryMetadata() {
+    return { control_version: CONTROL_VERSION, session_version: PROTOCOL_VERSION_V2, host_build: this.hostBuild };
+  }
+
   private snapshot(control: string, endpoints: Endpoint[]): Snapshot {
     const state = this.ctx.store.state;
-    return { type: 'device_snapshot', control_runtime_id: control, acl_revision: state.aclRevision, authorized_owner_ids: state.owners.map((owner) => owner.publicKey), endpoints };
+    return { type: 'device_snapshot', control_runtime_id: control, ...this.discoveryMetadata(),
+      acl_revision: state.aclRevision, authorized_owner_ids: state.owners.map((owner) => owner.publicKey), endpoints };
   }
 
   private endpoints(slots: readonly Slot[] = this.ctx.store.state.slots, includeStarting = false): Endpoint[] {
@@ -569,18 +611,24 @@ export class RelayLink {
     clearTimeout(gen.timer);
     clearTimeout(gen.heartbeatTimer);
     clearTimeout(gen.endpointRetry);
-  }
-
-  private disconnected(gen: Generation): void {
-    this.releaseGeneration(gen);
     this.failPendingOutputs(undefined, gen);
     for (const [key, subscription] of this.pushSubscriptions) {
       if (subscription.gen === gen) this.pushSubscriptions.delete(key);
     }
+  }
+
+  private disconnected(gen: Generation): void {
+    if (this.retiring === gen) {
+      this.retiring = undefined;
+      this.start();
+      return;
+    }
     if (this.generation !== gen) return;
     this.generation = undefined;
     this.offer = undefined;
+    this.releaseGeneration(gen);
     if (this.closed) return;
+    this.routeSelection?.refreshOnDisconnect();
     const base = Math.min(MAX_RECONNECT_MS, 250 * 2 ** Math.min(this.failed++, 7));
     this.retry = setTimeout(() => { this.retry = undefined; this.start(); }, base / 2 + Math.random() * base / 2);
   }

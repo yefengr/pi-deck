@@ -1,0 +1,176 @@
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { isDeepStrictEqual } from 'node:util';
+import {
+  RELEASE_WINDOW, compareProductVersions, parseCatalog, parseProductVersion,
+} from '../../packages/protocol/dist/release/index.js';
+
+export const COMPONENTS = Object.freeze(['pwa', 'relay', 'host']);
+const CHANNELS = ['preview', 'stable'];
+const RC_BASE = '1.0.0-rc.2';
+const isHash = (s, size) => typeof s === 'string' && s.length === size && /^[a-f0-9]+$/.test(s) && !/^0+$/.test(s);
+const mapComponents = fn => Object.fromEntries(COMPONENTS.map(name => [name, fn(name)]));
+
+function check(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function next(n) {
+  check(Number.isSafeInteger(n) && n >= 0 && Number.isSafeInteger(n + 1), '版本或构建号已超出范围');
+  return n + 1;
+}
+
+function target(version) {
+  const { major, minor, patch } = parseProductVersion(version);
+  return `${major}.${minor}.${patch}`;
+}
+
+export function validVersionWater(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  try {
+    return Object.entries(value).every(([channel, version]) => CHANNELS.includes(channel) &&
+      (parseProductVersion(version).rc !== undefined) === (channel === 'preview'));
+  } catch { return false; }
+}
+
+function latestVersion(record, exposed) {
+  if (exposed !== undefined && (record === undefined || compareProductVersions(exposed, record) > 0)) return exposed;
+  return record;
+}
+
+// 从历史预发晋升只去掉后缀，不为已用过的正式版本偷换目标号。
+export function nextVersion({ preview = RC_BASE, stable, channel, bump, promote }) {
+  check(CHANNELS.includes(channel), '渠道无效');
+  const latest = stable && compareProductVersions(stable, preview) > 0 ? stable : preview;
+  const { major, minor, patch, rc } = parseProductVersion(latest);
+  if (promote !== undefined) {
+    check(channel === 'stable' && !bump && parseProductVersion(promote).rc !== undefined, '只能从指定预发版本晋升正式版');
+    const version = target(promote);
+    check(!stable || compareProductVersions(version, stable) > 0, '不能重用或倒退正式版本号');
+    return version;
+  }
+  check(bump === undefined || bump === 'major' || bump === 'minor', '只支持明确提升 major 或 minor');
+  let version;
+  if (bump === 'major') version = `${next(major)}.0.0`;
+  else if (bump === 'minor') version = `${major}.${next(minor)}.0`;
+  else version = rc === undefined ? `${major}.${minor}.${next(patch)}` : target(latest);
+  if (channel === 'stable') return version;
+  return `${version}-rc.${rc !== undefined && !bump ? next(rc) : 1}`;
+}
+
+function git(cwd, args) {
+  try {
+    return execFileSync('git', ['--no-replace-objects', ...args], {
+      cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+      env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ALLOW_PROTOCOL: '' },
+    }).trim();
+  } catch {
+    throw new Error('源码不存在、历史不完整或渠道源码倒退');
+  }
+}
+
+export function verifyChannelSource({ cwd, sha, main, previous }) {
+  for (const id of new Set([sha, main, ...(previous ? [previous] : [])])) {
+    check(isHash(id, 40) && git(cwd, ['cat-file', '-t', id]) === 'commit', '必须指定完整的来源提交');
+  }
+  git(cwd, ['merge-base', '--is-ancestor', sha, main]);
+  if (previous) git(cwd, ['merge-base', '--is-ancestor', previous, sha]);
+}
+
+// 目录摘要绑定私有记录，避免用不相干的水位重算。摘要按发布时序列化的 JSON 字节计算。
+export function catalogDigest(catalog) {
+  return createHash('sha256').update(JSON.stringify(catalog)).digest('hex');
+}
+
+function readBase(state) {
+  if (state === null) return { catalog: null, highWater: mapComponents(() => 0), digest: null };
+  check(state?.catalog && state.highWater && isHash(state.digest, 64), '发布基线不完整，禁止当作空站');
+  const catalog = parseCatalog(state.catalog);
+  check(catalogDigest(catalog) === state.digest, '版本目录与发布记录不一致');
+  check(!Object.hasOwn(state, 'versionWater') || validVersionWater(state.versionWater), '产品版本水位无效');
+  const highWater = mapComponents(name => {
+    const id = state.highWater[name];
+    check(Number.isSafeInteger(id) && catalog.builds[name].every(build => build.id <= id), '构建水位缺失或低于现有构建');
+    return id;
+  });
+  return { catalog, highWater, digest: state.digest };
+}
+
+/** 只得出候选；不得用目录代替实物校验，或把预演结果当审批。 */
+export function planChannel({ state, channel = 'preview', inputs, force, sha, bump, promote, sourceRecord }) {
+  const { catalog, highWater, digest } = readBase(state);
+  check(CHANNELS.includes(channel) && (force === undefined || COMPONENTS.includes(force)), '未知渠道或组件');
+  check(isHash(sha, 40) && COMPONENTS.every(name => isHash(inputs?.[name], 64)), '来源或构建输入摘要无效');
+  const channels = catalog?.channels ?? { preview: [], stable: [] };
+  const current = channels[channel][0];
+  if (promote !== undefined) {
+    const record = channels.preview.find(row => row.version === promote) ?? sourceRecord;
+    check(record?.version === promote && record.sha === sha, '找不到匹配的预发来源记录');
+  }
+  const version = nextVersion({
+    preview: latestVersion(channels.preview[0]?.version, state?.versionWater?.preview),
+    stable: latestVersion(channels.stable[0]?.version, state?.versionWater?.stable),
+    channel, bump, promote,
+  });
+  const components = mapComponents(name => {
+    const input = inputs[name];
+    const matches = (catalog?.builds[name] ?? []).filter(build => build.input === input);
+    // 优先保留该渠道自己正在用的构建；另一个渠道强制重建不能造成这里的空发。
+    const previous = matches.find(build => build.id === current?.[name]);
+    const reuse = previous ?? matches.sort((a, b) => b.id - a.id)[0];
+    if (name === force || !reuse) return { action: 'build', id: next(highWater[name]), input };
+    return { action: previous ? 'keep' : 'reuse', id: reuse.id, input };
+  });
+  const changed = COMPONENTS.some(name => components[name].action !== 'keep');
+  if (!changed) return { changed: false, channel, sha, baseDigest: digest };
+  const host = components.host.id;
+  const wrapHost = !catalog?.downloads.some(file => file.host === host && file.channel === channel);
+  return {
+    changed, channel, sha, version, mode: channel === 'preview' ? 'fast' : 'standard',
+    baseDigest: digest, generation: next(catalog?.generation ?? 0), highWater, components, wrapHost,
+  };
+}
+
+function referenced(channels, name) {
+  return new Set(CHANNELS.flatMap(channel => channels[channel].map(row => row[name])));
+}
+
+// 只返回不再被引用的候选；实际删除必须在成功激活后重取站点锁复核。
+function retired(before, after) {
+  const builds = mapComponents(name => (before?.builds[name] ?? []).map(b => b.id)
+    .filter(id => !after.builds[name].some(build => build.id === id)));
+  const downloads = (before?.downloads ?? []).filter(({ channel, host }) =>
+    !after.downloads.some(file => file.channel === channel && file.host === host)).map(({ channel, host }) => ({ channel, host }));
+  return { builds, downloads };
+}
+
+/** 在消费构建证明时重新规划，避免过期候选、错组件或跨渠道包装进入新目录。 */
+export function assembleChannel(options, plan, { builds = {}, download } = {}) {
+  const expected = planChannel(options);
+  check(expected.changed && isDeepStrictEqual(plan, expected), '发布基线或候选已变化，须重新规划');
+  const { catalog, highWater } = readBase(options.state);
+  const { channel, version, sha, components, wrapHost, generation } = expected;
+  const record = { version, sha, ...mapComponents(name => components[name].id) };
+  const channels = { preview: [], stable: [], ...catalog?.channels };
+  channels[channel] = [record, ...channels[channel]].slice(0, RELEASE_WINDOW);
+  check(Object.keys(builds).every(name => COMPONENTS.includes(name)), '未知构建结果');
+  const retained = mapComponents(name => {
+    const keep = referenced(channels, name);
+    const entries = (catalog?.builds[name] ?? []).filter(build => keep.has(build.id));
+    const { action, id, input } = components[name];
+    if (action === 'build') {
+      const result = builds[name];
+      check(result?.id === id && result.input === input, `${name} 构建号或输入不匹配`);
+      highWater[name] = id;
+      entries.push(result);
+    } else check(!Object.hasOwn(builds, name), '不可覆盖已有构建');
+    return entries;
+  });
+  const downloads = (catalog?.downloads ?? []).filter(file => channels[file.channel].some(row => row.host === file.host));
+  if (wrapHost) {
+    check(download?.host === record.host && download.channel === channel, '缺少匹配的渠道安装包');
+    downloads.push(download);
+  } else check(download === undefined, '不可覆盖渠道安装包');
+  const result = parseCatalog({ schema: 1, generation, channels, builds: retained, downloads });
+  return { catalog: result, highWater, digest: catalogDigest(result), retired: retired(catalog, result) };
+}

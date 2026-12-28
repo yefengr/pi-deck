@@ -50,6 +50,17 @@ test("desktop pairing submits the code from a standard form dialog without start
   expect(getUserMedia).not.toHaveBeenCalled();
 });
 
+test.each([
+  ["en", "Update the Host or switch to a compatible app version."],
+  ["zh", "请更新 Host，或切换到与它兼容的应用版本。"],
+] as const)("explains the Host protocol mismatch in %s", async (preference, text) => {
+  const previous = getLanguageState().preference;
+  setLanguagePreference(preference);
+  const screen = await renderPwa(<PairingDialog opened connecting={false} error="protocol_mismatch" onSubmit={vi.fn()} onClearError={vi.fn()} onClose={vi.fn()} withinPortal={false} />);
+  try { await expect.element(screen.getByText(text, { exact: false })).toBeVisible(); }
+  finally { await screen.unmount(); setLanguagePreference(previous); }
+});
+
 async function expectMethodAligned(method: Element, description: Element) {
   const icon = method.querySelector("svg")!;
   const left = description.getBoundingClientRect().left;

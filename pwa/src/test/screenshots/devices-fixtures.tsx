@@ -149,7 +149,7 @@ export class DeviceSceneRelay {
     });
     const offline = ({ deviceId }: PwaDeviceRecord): DeviceState => ({ type: "device_state", device_id: deviceId, online: false });
     const online = ({ deviceId }: PwaDeviceRecord, slots: readonly SlotSummary[]): DeviceState => ({
-      type: "device_state", device_id: deviceId, online: true, control_runtime_id: CONTROL_RUNTIME, endpoints: endpointsFrom(slots),
+      type: "device_state", device_id: deviceId, online: true, control_runtime_id: CONTROL_RUNTIME, control_version: 1, session_version: 2, host_build: 0, endpoints: endpointsFrom(slots),
     });
     const discovery = this.options.allOffline ? [DEMO_MAC, STUDIO_MAC, TRAVEL_MAC].map(offline) : [
       online(DEMO_MAC, this.slots), online(STUDIO_MAC, this.options.studioSlots ?? []), offline(TRAVEL_MAC),

@@ -56,6 +56,13 @@ export function toWebSocketUrl(value: string | URL): string {
   return url.toString();
 }
 
+/** 受管地址只接受当前页面同源派生的规范 WS 路径，不接受普通自定义 URL 的宽松转换。 */
+export function managedRelayWebSocketUrl(value: string, build: number, origin = globalThis.location?.origin): string {
+  if (!origin || !Number.isSafeInteger(build) || build <= 0 ||
+      value !== `${toWebSocketUrl(origin)}relay/${build}/`) throw new Error("Invalid managed Relay URL");
+  return value;
+}
+
 /** Canonical device and owner identities are standard Ed25519 base64 values. */
 export function normalizeDeviceId(value: string): string {
   return encodeBase64(decodeBase64(value), "standard");

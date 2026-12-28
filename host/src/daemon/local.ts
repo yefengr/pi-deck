@@ -61,6 +61,7 @@ export async function executeLocal(ctx: LocalContext, cmd: LocalCommand, link?: 
       active_workers: supervisor ? store.state.slots.filter((slot) => LIVE_STATES.has(slot.state)).length : 0,
       unknown_slots: store.state.slots.filter((slot) => supervisor ? slot.state === 'unknown' : mayHaveWriter(slot)).length,
       registered_slots: store.state.slots.length,
+      ...link?.managedStatus,
     };
     case 'ps': return store.state.slots.map((slot) =>
       // 离线无法核对旧 Worker，只把残留运行态呈现为 unknown，保持原始登记不变。

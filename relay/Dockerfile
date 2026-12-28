@@ -20,7 +20,10 @@ RUN pnpm --filter @pi-air/relay... build
 
 FROM node:24.22.3-alpine AS runner
 WORKDIR /app
+# 发布构建传入实际编号；本地或 CI 无编号构建为 0。
+ARG PI_AIR_RELAY_BUILD=0
 ENV NODE_ENV=production \
+    PI_AIR_RELAY_BUILD=${PI_AIR_RELAY_BUILD} \
     PI_AIR_RELAY_HOST=0.0.0.0 \
     PI_AIR_RELAY_PORT=3000
 # 保持 workspace 链接到协议包的相对路径；最终层只带运行依赖和 build 输出。

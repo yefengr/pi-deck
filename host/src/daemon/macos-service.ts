@@ -16,6 +16,7 @@ import { assertServiceAirPaths } from './air-paths.js';
 import {
   SERVICE_PATH, readInstalledWorkerEnvironment, readRelayProxy, readWorkerEnvironmentFile,
 } from './environment.js';
+import { managedPaths, readManagedManifest } from './managed-manifest.js';
 import { relayUrl } from './relay.js';
 import { AirError, Store } from './store.js';
 import { fsyncDirectory, writePrivateFileAtomic } from './store-files.js';
@@ -57,10 +58,8 @@ export type ServiceTarget = {
   deps?: Partial<ServiceDependencies>;
 };
 
-export type ServiceInstallOptions = ServiceTarget & {
-  relay: string;
-  workerEnvPath?: string;
-};
+type ServiceRoute = { relay: string; managedManifest?: never } | { relay?: never; managedManifest: string };
+export type ServiceInstallOptions = ServiceTarget & ServiceRoute & { workerEnvPath?: string };
 
 export type ServiceScope = { root: string; agentDir: string; label: string; home: string; isolated: boolean };
 export type ServiceStatus = { installed: boolean; loaded: boolean; pid?: number };
@@ -242,15 +241,18 @@ function decodeXml(value: string): string {
     .replace(/&apos;/g, "'").replace(/&amp;/g, '&');
 }
 
-export function buildServicePlist(input: {
+export function buildServicePlist(input: ServiceRoute & {
   label: string; execPath: string; cliPath: string; root: string; agentDir: string;
-  relay: string; home: string; outLog: string; errLog: string;
+  home: string; outLog: string; errLog: string;
 }): string {
+  if ((input.managedManifest === undefined) === (input.relay === undefined)) throw new AirError('invalid_command');
+  const routeArgs = input.managedManifest === undefined
+    ? ['--relay', input.relay!] : ['--managed-manifest', input.managedManifest];
   // launchd 会继承 gui 域环境；env -i 在进入 Node 前清空继承值，不经过 shell。
   const args = [
     '/usr/bin/env', '-i', `HOME=${input.home}`, `PATH=${SERVICE_PATH}`,
     input.execPath, '--no-warnings', input.cliPath, 'run', '--data-dir', input.root,
-    '--agent-dir', input.agentDir, '--relay', input.relay,
+    '--agent-dir', input.agentDir, ...routeArgs,
   ];
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -297,13 +299,16 @@ function isOwnedPlist(text: string, scope: ServiceScope, logs: { out: string; er
   if (args[2] !== `HOME=${scopeHome(scope)}` || args[3] !== `PATH=${SERVICE_PATH}`) return false;
   if (!isAbsolute(args[4]) || args[5] !== '--no-warnings' || !isAbsolute(args[6]) || args[7] !== 'run') return false;
   if (args[8] !== '--data-dir' || args[9] !== scope.root || args[10] !== '--agent-dir' || args[11] !== scope.agentDir) return false;
-  if (args[12] !== '--relay') return false;
+  const config = { ...scope, execPath: args[4], cliPath: args[6], home: scopeHome(scope), outLog: logs.out, errLog: logs.err };
   try {
-    // 只认原样生成的文件；上一安装的退出期限仅用于受控重装，其他字段仍逐字核对。
-    const expected = buildServicePlist({
-      ...scope, execPath: args[4], cliPath: args[6], home: scopeHome(scope), relay: relayUrl(args[13]).toString(),
-      outLog: logs.out, errLog: logs.err,
-    });
+    if (args[12] === '--managed-manifest') {
+      const paths = managedPaths(scope);
+      return args[4] === paths.execPath && args[6] === paths.cliPath && args[13] === paths.managedManifest &&
+        text === buildServicePlist({ ...config, managedManifest: paths.managedManifest });
+    }
+    if (args[12] !== '--relay') return false;
+    // 历史退出期限只属于原固定 Relay 布局，其他字段仍逐字核对。
+    const expected = buildServicePlist({ ...config, relay: relayUrl(args[13]).toString() });
     return text === expected || text === expected.replace(
       `<key>ExitTimeOut</key>\n  <integer>${EXIT_TIMEOUT_SECONDS}</integer>`,
       `<key>ExitTimeOut</key>\n  <integer>${PREVIOUS_EXIT_TIMEOUT_SECONDS}</integer>`,
@@ -396,7 +401,12 @@ function installWorkerEnvironment(scope: ServiceScope, workerEnvPath: string | u
 
 export function installService(options: ServiceInstallOptions): { installed: true } {
   const { scope, deps } = prepareTarget(options, options.deps);
-  const url = relayUrl(options.relay);
+  const { relay, managedManifest } = options;
+  if ((managedManifest === undefined) === (relay === undefined)) throw new AirError('invalid_command');
+  const route: ServiceRoute = managedManifest === undefined ? { relay: relayUrl(relay!).toString() } : { managedManifest };
+  if (managedManifest !== undefined) {
+    readManagedManifest(scope, { execPath: deps.execPath, cliPath: deps.cliPath, managedManifest });
+  }
   // 只验证现有身份和配置，不复制代理配置到 plist。
   Store.open(scope.root).close();
   readRelayProxy(scope.root);
@@ -413,8 +423,9 @@ export function installService(options: ServiceInstallOptions): { installed: tru
     prepareLogFile(logs.err, deps.uid);
 
     const plist = buildServicePlist({
-      ...scope, execPath: resolveRegularFile(deps.execPath, true), cliPath: resolveRegularFile(deps.cliPath, false),
-      relay: url.toString(), home: scopeHome(scope), outLog: logs.out, errLog: logs.err,
+      ...scope, ...route, home: scopeHome(scope), outLog: logs.out, errLog: logs.err,
+      execPath: managedManifest === undefined ? resolveRegularFile(deps.execPath, true) : deps.execPath,
+      cliPath: managedManifest === undefined ? resolveRegularFile(deps.cliPath, false) : deps.cliPath,
     });
     writePlistAtomically(agents, target, Buffer.from(plist, 'utf8'), scope, logs, deps.uid);
     return { installed: true };

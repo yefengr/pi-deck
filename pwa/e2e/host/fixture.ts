@@ -140,7 +140,7 @@ export async function finishPairing(page: Page, host: Pick<World, "cli">) {
 
 export async function pairPage(page: Page, world: World, wire: { received: Wire[] }) {
   await page.goto(`${world.baseURL}/app`);
-  await expect.poll(() => wire.received.map((frame) => frame.type)).toContain("relay_info");
+  await expect.poll(() => wire.received.find((frame) => frame.type === "relay_info")).toMatchObject({ relay_build: 0 });
   const trigger = page.getByRole("button", { name: "开始配对", exact: true });
   await trigger.click();
   const dialog = page.getByRole("dialog");
@@ -150,6 +150,8 @@ export async function pairPage(page: Page, world: World, wire: { received: Wire[
   await expect(trigger).toBeFocused();
   await trigger.click();
   await finishPairing(page, world);
+  await expect.poll(() => wire.received.find((frame) => frame.type === "pairing_target" && frame.device_id)).toMatchObject({ control_version: 1, session_version: 2 });
+  await expect.poll(() => wire.received.find((frame) => frame.type === "device_state" && frame.online === true)).toMatchObject({ control_version: 1, session_version: 2, host_build: 0 });
   await expect(firstMessageInput(page)).toBeVisible();
 }
 

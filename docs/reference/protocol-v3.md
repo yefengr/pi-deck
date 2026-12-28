@@ -1,4 +1,4 @@
-# Pi Air Protocol v3
+# Pi Air：Outer 4 / Control 1 / Session 2
 
 外层服务是 Relay；设备控制端和受管会话均由同一个 Host 主连接承载。Relay 是认证与路由的信任方，不提供端到端认证或加密。它只计量和转发 `ct` 字符串，不解码、记录或持久化。配对和会话仍需要受信任的 Relay；非 loopback 的 Host 连接只使用 WSS。
 
@@ -6,7 +6,7 @@
 
 | 域 | 版本 | 消费者 |
 | --- | --- | --- |
-| Relay 信封 | `hello.protocol_version: 3` | `@pi-air/protocol/outer`；拒绝 v2 外层，无自动回退 |
+| Relay 信封 | `hello.protocol_version: 4` | `@pi-air/protocol/outer`；拒绝其他外层版本（包括 RC.2 的 Outer 3），无自动回退 |
 | 设备配对和控制 | `control_version: 1` | `@pi-air/protocol/control`；根据 `purpose` 选配对或控制解码器；`ct` 是 UTF-8 JSON 的标准 canonical Base64 |
 | 会话 | `protocol_version: 2` | `@pi-air/protocol/session`；保留现有会话编解码与持久 marker，移除会话域旧配对帧 |
 
@@ -21,17 +21,19 @@ JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝
 
 | 方向 | 帧（所有行另有 `type`） | 生效条件 |
 | --- | --- | --- |
-| Host / Owner → Relay | `hello { protocol_version:3, role:'host'\|'owner', pubkey }` | 不因 hello 替换任何注册 |
+| Host / Owner → Relay | `hello { protocol_version:4, role:'host'\|'owner', pubkey }` | 不因 hello 替换任何注册 |
 | Relay → 对端 → Relay | `challenge {nonce}` → `auth {sig}` | 签名原始 nonce；一次性，绑定此次连接 |
-| Host → Relay | `device_snapshot {control_runtime_id, acl_revision, authorized_owner_ids, endpoints}` | 完整在线清单；校验全部字段、重复 endpoint/ACL、字节、ACL 版本后原子接管；新连接用新控制代次，存活 Worker 保持运行代次 |
+| Host → Relay | `device_snapshot {control_runtime_id, control_version, session_version, host_build, acl_revision, authorized_owner_ids, endpoints}` | 完整在线清单；校验全部字段、重复 endpoint/ACL、字节、ACL 版本后原子接管；新连接用新控制代次，存活 Worker 保持运行代次 |
 | Relay → Host | `device_snapshot_ack {control_runtime_id, acl_revision, accepted, reason?}` | `accepted:true` 才可宣告就绪；`reason` 只在拒绝时可用：`stale`、`conflict`、`limit`。语法非法不保证有回复 |
 | Host → Relay | `endpoint_upsert {control_runtime_id, endpoint}`、`endpoint_remove {control_runtime_id, endpoint_id, runtime_instance_id}` | 只接受权威连接和当前控制代；删除还须匹配 Worker 运行代。若增量使完整发现状态超出预算，Relay 记录限额并断开 Host；Host 以新连接完整快照重新同步，仍超限的快照继续拒绝 |
 | Host → Relay → Host | `acl_update {control_runtime_id, acl_revision, authorized_owner_ids}` → `acl_ack {control_runtime_id, acl_revision, applied}` | 完整 ACL；低版本或同版本异集合无效；同版本同集合幂等确认；ACK 不跨连接／控制代次／版本 |
-| Relay → Owner | `relay_info {version}` | Owner 认证后第一条业务帧；版本是 1–64 字符的 Relay 软件版本 |
+| Relay → Owner | `relay_info {version,relay_build}` | Owner 认证后第一条业务帧；`version` 是 1–64 字符的 Relay 软件版本，不是产品版本；受管连接核对 `relay_build` 与路由目标编号相同后才就绪 |
 | Owner → Relay | `subscribe_devices {device_ids}` | 按连接替换订阅；每项收到完整状态 |
-| Relay → Owner | `device_state {device_id,online:true,control_runtime_id,endpoints}` 或 `{device_id,online:false}` | 订阅初始、授权、上线或接管。初始不在线与未授权同形 |
+| Relay → Owner | `device_state {device_id,online:true,control_runtime_id,control_version,session_version,host_build,endpoints}` 或 `{device_id,online:false}` | 订阅初始、授权、上线或接管。仅向对当前在线设备已获授权的订阅者投影协议与构建号；初始不在线与未授权同形 |
 | Relay → Owner | `device_offline {device_id,control_runtime_id}` | 仅发给见过该代的 Owner；撤销和离线同形，不附原因，不要求清本地配对／历史 |
 | Relay → Owner | `endpoint_upserted {device_id,control_runtime_id,endpoint}`、`endpoint_removed {device_id,control_runtime_id,endpoint_id,runtime_instance_id}` | 仅向订阅、已授权的 Owner 连接发布；迟到增量不得应用到其他代 |
+
+`control_version`、`session_version` 必须是正安全整数；`host_build`、`relay_build` 为非负安全整数，`0` 表示开发／本地无编号构建，发布构建使用实际正整数编号。Relay 从镜像构建参数注入的 `PI_AIR_RELAY_BUILD` 读取编号。Owner 必须以当前控制代的在线发现为准；任一内层版本不匹配，不收发该设备的业务帧，只保留本地只读访问，并提示更新 Host 或切换 PWA。未获得实时状态时，上次确认的协议只供提示，不能用于在线准入。
 
 `endpoint` 是 `{endpoint_id,runtime_instance_id,metadata}`，`metadata` 为 `{name,started_at?,working?}`。停止槽位不在发现清单；通过 `list_slots` 查询。Relay 不保留离线 endpoint 清单；同一 Relay 进程保留有界设备 ACL 水位，重启由 Host 持久状态恢复。
 
@@ -59,6 +61,8 @@ JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝
 | 会话 route 每向 | 4 MiB |
 | 其它信封（含 snapshot 与发现） | 512 KiB |
 
+Host 容量预检同时核算完整快照及在线发现投影，含两个内层协议号和构建号。Relay 注册与增量均以完整在线投影重新校验，不因 Host 上行帧能放下就忽略投影超限。
+
 | 记账范围 | control 字节／帧 | pairing 字节／帧 | normal 与 bulk 各自字节／帧 |
 | --- | --- | --- | --- |
 | 接收连接 | 512 KiB／64 | 128 KiB／32 | 8 MiB／128 |
@@ -71,8 +75,8 @@ JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝
 ## 4. 零 Worker 设备配对
 
 1. 本机 CLI 发布 `pairing_offer {control_runtime_id,code,expires_at}`。一次性码为 8 位 `[0-9A-HJKMNP-TV-Z]` 大写字符，默认 120 秒，允许 1–300 秒。Relay 拒绝已过期的 offer；若到期时间超过 Relay 当前时间加 300 秒，钳位到该上限，避免主机时钟偏快导致整张 offer 被拒。解析限速 12 次／300 秒（按连接和 Owner 身份），另有全局窗口 8192 次和至多 4096 个活跃预约，同一 offer 最多 32 个预约。
-2. Owner 发 `resolve_pairing_code {request_id,code}`。成功回 `pairing_target {in_reply_to,device_id,control_runtime_id,pair_attempt_id}`，不可用回 `{in_reply_to,found:false}`。预约绑定当前 Owner 连接、当前 Host 连接、控制代和 TTL；不授予控制或会话权限。原连接同码同 resolve `request_id` 重放时返回同一有效预约。
-3. Owner 在 `purpose:pairing` 的 `route` 使用预约，并封装 `pair_request {control_version:1,request_id,code}`。Host 以注入的 Owner 身份核对本机记录，先原子写 ACL，再等待对应连接和版本的生效确认。已授权且当前 ACL 已确认时不用重复写。最后向原预约连接回 `pair_ok {control_version:1,in_reply_to,device_id,hostname?}`；`hostname` 是按展示文字规则处理过的本机名，不参与认证，清洗后为空则省略；没有 `session_name`，不触发 `session_hello`。
+2. Owner 发 `resolve_pairing_code {request_id,code}`。Relay 核对预约仍绑定当前 Host 连接及控制代后，成功回 `pairing_target {in_reply_to,device_id,control_runtime_id,pair_attempt_id,control_version,session_version}`，不附 `host_build`。不可用只回 `{in_reply_to,found:false}`。预约绑定当前 Owner 连接、当前 Host 连接、控制代和 TTL；不授予控制或会话权限。原连接同码同 resolve `request_id` 重放时返回同一有效预约。
+3. Owner 发送前检查预约中的两个内层协议号；任一不匹配则提示并停止，不发送 `pair_request`。匹配时在 `purpose:pairing` 的 `route` 使用预约，并封装 `pair_request {control_version:1,request_id,code}`。Host 以注入的 Owner 身份核对本机记录，先原子写 ACL，再等待对应连接和版本的生效确认。已授权且当前 ACL 已确认时不用重复写。最后向原预约连接回 `pair_ok {control_version:1,in_reply_to,device_id,hostname?}`；`hostname` 是按展示文字规则处理过的本机名，不参与认证，清洗后为空则省略；没有 `session_name`，不触发 `session_hello`。
 4. TTL 内同原连接、同预约、同码、同内层 `request_id` 可重放并拿到同结果，不重复写 ACL。不同请求不能认领。过期、断开、接管或撤销使旧预约失效；用新码重新配对。响应丢失不逆转已耐久化授权。
 
 ## 5. 控制内层

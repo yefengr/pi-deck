@@ -6,7 +6,7 @@
 
 - **运行环境**：Node 版本固定在 [.node-version](.node-version)（`>=24.20.0 <25`），包管理器锁定 `pnpm@11.20.0`（见 [package.json](package.json)）。依赖版本由根 [pnpm-workspace.yaml](pnpm-workspace.yaml) 统一管理，禁止在子包生成独立锁文件。
 - **模块划分**：
-  - `packages/protocol/`（`@pi-air/protocol`）：`outer`（v3）、`control`（v1）、`session`（v2）编解码与预算校验。
+  - `packages/protocol/`（`@pi-air/protocol`）：`outer`（v4）、`control`（v1）、`session`（v2）编解码与预算校验。
   - `relay/`（`@pi-air/relay`）：认证、发现、透明转发、逐连接 credit 与端点公平调度。
   - `host/`（`@yefengr/pi-air`）：`pi-air` CLI、macOS LaunchAgent、私有控制 socket、ACL 与独立 Pi SDK 1.10.0 Worker 监督。
   - `pwa/`（`pwa`）：React/Mantine/Dexie/Serwist 浏览器端控制台与实时会话界面。
@@ -33,6 +33,11 @@
 - “提交并合并”默认走 Fast 仅合并入口，不部署；“发版”“发布生产”“合并并发布”默认 Fast 直发。明确完整验证、常规发布或先预发才选对应的 Standard 入口。单纯创建普通 PR 不使用自动合并入口。模式不扩大授权；涉及本机 Host 必须另有明确授权，使用 Mac 独立终端。不要用临时维护脚本绕过在途任务保护。内部 RC 不走正式合并发布入口，使用原仓同仓普通 PR 的完整 Verify。内部 RC 无独立预发站。RC.2 起，最新 head 完整 `pnpm verify:macos` 和同轮八项 Verify 通过后绑定 head 合入，以实际合入 SHA 构建配套 ZIP 和镜像；生产试用另需授权。由用户在独立 Mac 终端操作，全部旧 Host 停稳后才可激活已有站点，站点验活后再继续安装。
 - Verify 只在 PR 和手动操作时运行，合入后不重复跑。`main` 必须通过来自 GitHub Actions 的 `Verify required`，保持最新基线且无绕过身份；[门禁验收与切换记录](docs/plans/completed/20261218-release-simplification.md#四真实门禁验收记录)已归档。修改这些规则时须核对实际生效配置，不以文档约定代替 GitHub 限制；不影响独立的 Host npm 工作流。
 
+### 多版本渠道（待切换）
+
+- [M7 渠道入口](docs/DEPLOYMENT.md#渠道发布与回执)与现行 RC.2 操作分离。切换前不能将 Outer 4 组件直接替换进 RC.2 站点。首次接管、生产操作、下载包公开发布与 Git Tag 都须单独核对授权。
+- 渠道启用后，普通发布默认 Preview，明确正式版才用 Stable；仅合并不发布。旧 `pnpm release` 系列不替代渠道命令。产品版本、组件构建号、协议版本独立，兼容性看协议，不按产品号相等判断。新渠道不实现旧帧兼容层。
+
 ## 开发原则
 
 - **开发阶段不为旧版本做向后兼容**：按配套版本开发、验收和切换受影响的 Pi Air 组件，不为新旧版本混跑额外建设能力探针、双协议或降级分支。同一套 Pi Air 配套切换仍须保留原生会话、配对与授权数据，不导入旧 Pi Deck 或终端 Pi 数据。
@@ -55,7 +60,7 @@
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 系统架构、模块边界、数据流与安全模型 |
 | [docs/DESIGN.md](docs/DESIGN.md) | PWA 视觉 token、组件样式、动效与交互规则（迁自 Pi Reach，实现以 `pwa/src/app/pwa-theme.css` 与 `pwa/src/test/fixtures/design-layers.json` 校验对齐） |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 容器验收、自托管部署、审批演练、npm 发版与回滚事实 |
-| [docs/reference/protocol-v3.md](docs/reference/protocol-v3.md) | Protocol v3 / Control v1 / Session v2 线上契约（含 `docs/reference/protocol/fixtures/v2/` 测试夹具） |
+| [docs/reference/protocol-v3.md](docs/reference/protocol-v3.md) | Outer v4 / Control v1 / Session v2 线上契约（保留原文档路径）（含 `docs/reference/protocol/fixtures/v2/` 测试夹具） |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | 已确认开发事项的唯一项目级状态（`待开始`、`进行中`、`阻塞`、`已完成`、`已取消`） |
 | [docs/BACKLOG.md](docs/BACKLOG.md) | 尚未确认排期的候选事项（不维护进行中状态） |
 | `docs/plans/active/` | 进行中事项的详细实施方案（命名 `YYYYMMDD-<主题>.md`，不独立维护项目级状态） |

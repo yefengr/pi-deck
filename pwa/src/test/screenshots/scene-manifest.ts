@@ -140,6 +140,7 @@ export const PWA_SCENE_GROUPS = [
     row("工作树管理", scene("desktop-worktree-management", "按项目查看工作树与关联会话"), scene("mobile-worktree-management", "使用状态与操作（深色）")),
     row("删除工作树", scene("desktop-worktree-remove", "默认保留本地分支"), scene("mobile-worktree-remove", "删除确认（深色）")),
     row("语言、键盘与连接", scene("desktop-language-keyboard-and-connection", "语言、键盘与 Relay"), scene("desktop-language-english", "切换到英文"), scene("desktop-relay-saved", "Relay 设置已保存"), scene("mobile-workspace-language-and-keyboard", "工作区、语言与键盘"), scene("mobile-relay-and-browser-data", "Relay 与浏览器数据")),
+    row("版本与下载", scene("desktop-channel-release", "渠道切换与双架构 Mac 安装包"), scene("mobile-channel-release", "当前版本与下载校验")),
     row("浏览器数据、诊断与版本", scene("desktop-data-diagnostics-and-about", "浏览器数据、滚动诊断与关于"), scene("desktop-reset-defaults-confirm", "恢复默认设置确认"), scene("mobile-diagnostics-and-about", "滚动诊断与关于"), scene("mobile-clear-browser-data-confirm", "清除本地数据确认")),
     row("键盘快捷键", scene("desktop-keyboard-shortcuts", "桌面帮助弹窗"), scene("mobile-keyboard-shortcuts", "窄屏帮助弹窗")),
   ),

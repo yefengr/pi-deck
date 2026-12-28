@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { decodePairOk } from '@pi-air/protocol/control';
+import { CONTROL_VERSION, decodePairOk } from '@pi-air/protocol/control';
+import { PROTOCOL_VERSION_V2 } from '@pi-air/protocol/session';
 import { controlRoute, withLimit } from '../../relay/test/client.mjs';
 import { Client, control, eventually, fixture, pair, session, sessionFrame, subscribe } from './fixture.mjs';
 
@@ -50,7 +51,8 @@ test('真实 Owner → Relay → Host → 两个隔离 SDK Worker：配对、幂
   const owner = await Client.connect(f.server.port, 'owner');
   assert.deepEqual(await subscribe(owner, f.device), { type: 'device_state', device_id: f.device, online: false });
   const { packet, generation: g, requestId } = await pair(f, owner);
-  assert.deepEqual((await owner.next('device_state')).endpoints, []);
+  assert.deepEqual(await owner.next('device_state'), { type: 'device_state', device_id: f.device, online: true,
+    control_runtime_id: g, control_version: CONTROL_VERSION, session_version: PROTOCOL_VERSION_V2, host_build: 0, endpoints: [] });
   assert.deepEqual(await f.cli('ps'), []);
   assert.equal(await owner.route(packet), 'accepted');
   const replay = await owner.next((frame) => frame.type === 'route' && frame.purpose === 'pairing');

@@ -11,10 +11,16 @@ export {
 } from "@pi-air/protocol/outer";
 export { decodeBase64, encodeBase64 } from "./encoding";
 import { decodeOuter, encodeOuter, parseOuter } from "@pi-air/protocol/outer";
+import { CONTROL_VERSION } from "@pi-air/protocol/control";
+import { PROTOCOL_VERSION as SESSION_VERSION } from "@pi-air/protocol/session";
 import type { OuterFrame } from "@pi-air/protocol/outer";
 
 export type OwnerToRelayFrame = OuterFrame<"ownerToRelay">;
 export type RelayToOwnerFrame = OuterFrame<"relayToOwner">;
+
+export function matchesHostProtocol(control: number, session: number): boolean {
+  return control === CONTROL_VERSION && session === SESSION_VERSION;
+}
 
 /** Encodes an already validated Owner uplink frame as canonical JSON. */
 export function encodeOwnerFrame(frame: OwnerToRelayFrame): string {

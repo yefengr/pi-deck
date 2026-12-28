@@ -23,7 +23,7 @@ createRoot(root).render(
   <StrictMode>
     <PwaUiProvider>
       <PwaInstallProvider>
-        <PwaAppShell runtimeNotice={<ServiceWorkerRegister />}>
+        <PwaAppShell runtimeNotice={window.__PI_AIR_RELEASE__ ? null : <ServiceWorkerRegister />}>
           <PwaApp />
         </PwaAppShell>
       </PwaInstallProvider>

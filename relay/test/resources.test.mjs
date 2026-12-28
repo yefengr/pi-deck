@@ -5,6 +5,7 @@ import { connect } from 'node:net';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import WebSocket from 'ws';
+import { loadCliConfig } from '../dist/config.js';
 import { startRelay } from '../dist/server.js';
 import { bulkRoute, Client, controlRoute, endpoint, identity, withLimit } from './client.mjs';
 
@@ -58,7 +59,16 @@ test('credit 超时只注销慢连接；Host 控制和健康标签仍在线', as
   assert.notEqual((await good.next('route')).delivery_id, retired.delivery_id);
 });
 
-test('认证占位、原始 TCP deadline 和 CLI SIGTERM 关闭', async (t) => {
+test('Relay 构建号只接受非负安全整数字符串，无构建元数据时报告 0', async () => {
+  assert.equal(loadCliConfig({}).relayBuild, 0);
+  assert.equal(loadCliConfig({ PI_AIR_RELAY_BUILD: String(Number.MAX_SAFE_INTEGER) }).relayBuild, Number.MAX_SAFE_INTEGER);
+  for (const value of ['', '01', '-1', '1e0', '1.5', '9007199254740992']) {
+    assert.throws(() => loadCliConfig({ PI_AIR_RELAY_BUILD: value }), /invalid relay build/);
+  }
+  await assert.rejects(startRelay({ relayBuild: -1 }), /invalid relay build/);
+});
+
+test('认证占位、原始 TCP deadline、CLI 构建号及 SIGTERM 关闭', async (t) => {
   const relay = await startRelay({ port: 0, limits: { maxConnections: 2, maxPendingAuth: 1, helloTimeoutMs: 600, authTimeoutMs: 600 } });
   t.after(() => relay.close());
   const raw = connect({ host: '127.0.0.1', port: relay.port });
@@ -75,13 +85,18 @@ test('认证占位、原始 TCP deadline 和 CLI SIGTERM 关闭', async (t) => {
   await withLimit(holdClosed, 4000);
   const authorized = await Client.connect(relay.port, 'owner');
   await authorized.close();
+  const build = 145;
   const child = spawn(process.execPath, [new URL('../dist/main.js', import.meta.url).pathname], {
-    env: { PATH: '/usr/bin:/bin', PI_AIR_RELAY_PORT: '0' }, stdio: ['ignore', 'ignore', 'pipe'],
+    env: { PATH: '/usr/bin:/bin', PI_AIR_RELAY_PORT: '0', PI_AIR_RELAY_BUILD: String(build) }, stdio: ['ignore', 'ignore', 'pipe'],
   });
   const done = once(child, 'exit');
   const output = createInterface({ input: child.stderr });
   t.after(() => { child.kill('SIGKILL'); output.close(); });
-  assert.equal(JSON.parse((await withLimit(once(output, 'line')))[0]).event, 'relay_listening');
+  const { event, port } = JSON.parse((await withLimit(once(output, 'line')))[0]);
+  assert.equal(event, 'relay_listening');
+  const cliOwner = await Client.connect(port, 'owner');
+  assert.equal(cliOwner.relayInfo.relay_build, build);
+  await cliOwner.close();
   child.kill('SIGTERM');
   assert.deepEqual(await withLimit(done), [0, null]);
 });

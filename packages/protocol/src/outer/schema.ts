@@ -55,9 +55,19 @@ export const endpointsSchema = z
     "endpoint_id values must be unique",
   );
 
+const innerVersionsShape = {
+  control_version: safeIntegerSchema.min(1),
+  session_version: safeIntegerSchema.min(1),
+};
+const hostDiscoveryShape = {
+  ...innerVersionsShape,
+  host_build: safeIntegerSchema,
+};
+
 export const deviceSnapshotSchema = z.strictObject({
   type: z.literal("device_snapshot"),
   control_runtime_id: uuidSchema,
+  ...hostDiscoveryShape,
   acl_revision: safeIntegerSchema,
   authorized_owner_ids: authorizedOwnerIdsSchema,
   endpoints: endpointsSchema,
@@ -104,6 +114,7 @@ export const aclAckSchema = z.strictObject({
 export const relayInfoSchema = z.strictObject({
   type: z.literal("relay_info"),
   version: z.string().min(1).max(64),
+  relay_build: safeIntegerSchema,
 });
 export const subscribeDevicesSchema = z.strictObject({
   type: z.literal("subscribe_devices"),
@@ -118,6 +129,7 @@ const deviceOnlineStateSchema = z.strictObject({
   device_id: identitySchema,
   online: z.literal(true),
   control_runtime_id: uuidSchema,
+  ...hostDiscoveryShape,
   endpoints: endpointsSchema,
 });
 const deviceOfflineStateSchema = z.strictObject({
@@ -157,6 +169,7 @@ const pairingTargetResolvedSchema = z.strictObject({
   device_id: identitySchema,
   control_runtime_id: uuidSchema,
   pair_attempt_id: uuidSchema,
+  ...innerVersionsShape,
 });
 export const pairingTargetSchema = z.union([pairingTargetNotFoundSchema, pairingTargetResolvedSchema]);
 

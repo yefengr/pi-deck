@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **326 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **328 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -142,6 +142,7 @@
 | 工作树管理 | [按项目查看工作树与关联会话](settings/desktop-worktree-management.png) | [使用状态与操作（深色）](settings/mobile-worktree-management.png) |
 | 删除工作树 | [默认保留本地分支](settings/desktop-worktree-remove.png) | [删除确认（深色）](settings/mobile-worktree-remove.png) |
 | 语言、键盘与连接 | [语言、键盘与 Relay](settings/desktop-language-keyboard-and-connection.png) · [切换到英文](settings/desktop-language-english.png) · [Relay 设置已保存](settings/desktop-relay-saved.png) | [工作区、语言与键盘](settings/mobile-workspace-language-and-keyboard.png) · [Relay 与浏览器数据](settings/mobile-relay-and-browser-data.png) |
+| 版本与下载 | [渠道切换与双架构 Mac 安装包](settings/desktop-channel-release.png) | [当前版本与下载校验](settings/mobile-channel-release.png) |
 | 浏览器数据、诊断与版本 | [浏览器数据、滚动诊断与关于](settings/desktop-data-diagnostics-and-about.png) · [恢复默认设置确认](settings/desktop-reset-defaults-confirm.png) | [滚动诊断与关于](settings/mobile-diagnostics-and-about.png) · [清除本地数据确认](settings/mobile-clear-browser-data-confirm.png) |
 | 键盘快捷键 | [桌面帮助弹窗](settings/desktop-keyboard-shortcuts.png) | [窄屏帮助弹窗](settings/mobile-keyboard-shortcuts.png) |
 

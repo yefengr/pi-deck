@@ -13,6 +13,7 @@ type UseRelayConnectionOptions = {
   identity: OwnerKeyPair | null;
   ready: boolean;
   relayUrl: string;
+  expectedRelayBuild?: number;
   devices: readonly PwaDeviceRecord[];
   pendingDeviceIds?: readonly string[];
   onRecovery?: () => void;
@@ -29,6 +30,7 @@ export function useRelayConnection({
   identity,
   ready,
   relayUrl,
+  expectedRelayBuild,
   devices,
   pendingDeviceIds,
   onRecovery,
@@ -41,7 +43,7 @@ export function useRelayConnection({
 }: UseRelayConnectionOptions) {
   const [retryAttempt, setRetryAttempt] = useState(0);
   const [generation, setGeneration] = useState(0);
-  const [connectedRelay, setConnectedRelay] = useState<RelayClient | null>(null);
+  const [connectedRelay, setConnectedRelay] = useState<{ client: RelayClient; url: string; build?: number; identity: OwnerKeyPair } | null>(null);
   // Relay 与网络本身的状态，与会话连接分开：未打开会话时标题区和连接提示条只看它。
   const [relayStatus, setRelayStatus] = useState<ConnectionViewState>("connecting");
   const [relayVersion, setRelayVersion] = useState<string | null>(null);
@@ -49,6 +51,7 @@ export function useRelayConnection({
   const devicesRef = useRef(devices);
   const discoveryRef = useRef({ pendingDeviceIds, onRecovery });
   const relayRef = useRef<RelayClient | null>(null);
+  const routeRef = useRef<{ relayUrl: string; expectedRelayBuild?: number } | null>(null);
   const subscribeRef = useRef<((force: boolean) => boolean) | null>(null);
   const reconnectNowRef = useRef<(() => void) | null>(null);
   const retryDiscoveryRef = useRef<(() => void) | null>(null);
@@ -60,12 +63,39 @@ export function useRelayConnection({
   useLayoutEffect(() => { devicesRef.current = devices; }, [devices]);
   useLayoutEffect(() => { discoveryRef.current = { pendingDeviceIds, onRecovery }; }, [onRecovery, pendingDeviceIds]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const previous = routeRef.current;
+    const routeChanged = previous !== null && (previous.relayUrl !== relayUrl || previous.expectedRelayBuild !== expectedRelayBuild);
+    routeRef.current = ready && identity ? { relayUrl, expectedRelayBuild } : null;
+    if (routeChanged && previous.relayUrl) {
+      // 旧路由在 cleanup 已废止。新路由只重订阅，不继承业务会话、端点和待发操作。
+      onSessionDisconnect(false);
+      onRetryFinished();
+    }
     if (!identity || !ready) return;
+    onAllEndpointsOffline();
     let cancelled = false;
+    const resetTransportView = () => {
+      setConnectedRelay(null);
+      setRelayVersion(null);
+      if (routeChanged) {
+        retryAttemptRef.current = 0;
+        setRetryAttempt(0);
+      }
+    };
+    if (!relayUrl) {
+      queueMicrotask(() => {
+        if (cancelled) return;
+        resetTransportView();
+        setRelayStatus("offline");
+        setConnection("offline");
+        setRelayUnavailable(true);
+      });
+      return () => { cancelled = true; };
+    }
     let activeToken = 0;
     const controller = new ReconnectState();
-    const relay = new RelayClient({ relayUrl, identity });
+    const relay = new RelayClient({ relayUrl, expectedRelayBuild, identity });
     relayRef.current = relay;
     let connectRelay: (token: number) => void = () => undefined;
     let probeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -126,7 +156,7 @@ export function useRelayConnection({
     connectRelay = (token: number) => {
       if (cancelled || !onlineRef.current) return;
       intentionalCloseRef.current = false;
-      setRelayVersion(null);
+      if (relay.state !== "open") setRelayVersion(null);
       reportRelay("connecting");
       void relay.connect().then(() => {
         if (cancelled || relayRef.current !== relay || !onlineRef.current || token !== activeToken) return;
@@ -144,7 +174,7 @@ export function useRelayConnection({
         }
         setRelayUnavailable(false);
         setRelayStatus("online");
-        setConnectedRelay(relay);
+        setConnectedRelay({ client: relay, url: relayUrl, build: expectedRelayBuild, identity });
         setGeneration((current) => current + 1);
       }).catch(() => {
         if (cancelled || relayRef.current !== relay || !onlineRef.current || token !== activeToken) return;
@@ -215,7 +245,7 @@ export function useRelayConnection({
       cancelProbe();
       if (cancelled || relayRef.current !== relay) return;
       if (frame.type === "relay_info") {
-        setRelayVersion(frame.version);
+        setRelayVersion(expectedRelayBuild === undefined ? frame.version : `#${expectedRelayBuild}`);
         return;
       }
       onControl(frame);
@@ -292,13 +322,16 @@ export function useRelayConnection({
     document.addEventListener("visibilitychange", handleVisibility);
     window.addEventListener("pageshow", handlePageShow);
     onlineRef.current = typeof navigator === "undefined" || navigator.onLine;
-    onAllEndpointsOffline();
-    activeToken = controller.beginConnection();
-    if (onlineRef.current) connectRelay(activeToken);
-    else {
-      setConnectionFeedback("network");
-      reportRelay("no_network");
-    }
+    queueMicrotask(() => {
+      if (cancelled || activeToken !== 0) return;
+      resetTransportView();
+      activeToken = controller.beginConnection();
+      if (onlineRef.current) connectRelay(activeToken);
+      else {
+        setConnectionFeedback("network");
+        reportRelay("no_network");
+      }
+    });
 
     return () => {
       cancelled = true;
@@ -320,7 +353,7 @@ export function useRelayConnection({
       if (relayRef.current === relay) relayRef.current = null;
       relay.close();
     };
-  }, [identity, onAllEndpointsOffline, onControl, onRetryFinished, onSessionDisconnect, ready, relayUrl, setConnection, setConnectionFeedback]);
+  }, [expectedRelayBuild, identity, onAllEndpointsOffline, onControl, onRetryFinished, onSessionDisconnect, ready, relayUrl, setConnection, setConnectionFeedback]);
 
   useEffect(() => { subscribeRef.current?.(false); }, [devices]);
 
@@ -334,5 +367,9 @@ export function useRelayConnection({
     relay.close(1000, reason);
   }, []);
 
-  return { relay: relayStatus === "online" ? connectedRelay : null, relayRef, onlineRef, relayStatus, relayVersion, relayUnavailable, retryAttempt, generation, reconnectNow, resubscribe, retryDiscovery, closeIntentionally };
+  const relay = ready && relayStatus === "online" && connectedRelay?.identity === identity
+    && connectedRelay.url === relayUrl && connectedRelay.build === expectedRelayBuild && connectedRelay.client.state === "open" ? connectedRelay.client : null;
+  const visibleStatus = ready && !relayUrl ? "offline" : !relay && relayStatus === "online" ? "connecting" : relayStatus;
+  return { relay, relayRef, onlineRef, relayStatus: visibleStatus, relayVersion: relay ? relayVersion : null,
+    relayUnavailable: (ready && !relayUrl) || relayUnavailable, retryAttempt, generation, reconnectNow, resubscribe, retryDiscovery, closeIntentionally };
 }

@@ -132,7 +132,7 @@ export class MemoryRelayClient {
       this.emitControl({ type: "device_offline", device_id: companion.deviceId, control_runtime_id: companion.controlId });
     };
     this.emit("authenticated");
-    this.emitControl({ type: "relay_info", version: "recording" });
+    this.emitControl({ type: "relay_info", version: "recording", relay_build: 0 });
   }
 
   close(): void {
@@ -261,7 +261,7 @@ export class MemoryRelayClient {
     const device = this.findDevice(device_id);
     if (!device || this.disconnected.has(device_id)) return { type: "device_state", device_id, online: false };
     return { type: "device_state", device_id, online: true, control_runtime_id: device.controlId,
-      endpoints: this.scenario === "01-onboarding" ? [] : [device === primary ? this.primaryEndpoint() : device.endpoint] };
+      control_version: 1, session_version: 2, host_build: 0, endpoints: this.scenario === "01-onboarding" ? [] : [device === primary ? this.primaryEndpoint() : device.endpoint] };
   }
 
   private resolvePairing(frame: Extract<ControlOutbound, { type: "resolve_pairing_code" }>): void {
@@ -272,7 +272,7 @@ export class MemoryRelayClient {
     const attempt = this.pairAttempts.get(frame.request_id) ?? crypto.randomUUID();
     this.pairAttempts.set(frame.request_id, attempt);
     this.emitControl({ type: "pairing_target", in_reply_to: frame.request_id, device_id: primary.deviceId,
-      control_runtime_id: primary.controlId, pair_attempt_id: attempt });
+      control_runtime_id: primary.controlId, pair_attempt_id: attempt, control_version: 1, session_version: 2 });
   }
 
   private replyPairing(route: OwnerRoute): boolean {

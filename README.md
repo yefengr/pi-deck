@@ -1,12 +1,14 @@
 # Pi Air
 
-Pi Air 是基于 Pi 的**简洁、可控、跨电脑 Agent 主力图形端**。桌面支持独立应用方式使用（当前可安装为独立 PWA，后续补齐 macOS `.app` / `.dmg` 打包与消息推送），平等连接本机与远程电脑上的 Pi 会话，并兼容手机端；会话跨电脑统一排列，手动置顶的会话排在最前（最近置顶优先），其余按原始创建时间倒序。一个本机 Host 以单条认证 WebSocket 连接 Relay，每个受管会话运行在独立的 Pi SDK Worker；设备无需启动 Worker 即可配对。线上字段、版本和预算见 [Protocol v3](docs/reference/protocol-v3.md)。
+Pi Air 是基于 Pi 的**简洁、可控、跨电脑 Agent 主力图形端**。桌面支持独立应用方式使用（当前可安装为独立 PWA，后续补齐 macOS `.app` / `.dmg` 打包与消息推送），平等连接本机与远程电脑上的 Pi 会话，并兼容手机端；会话跨电脑统一排列，手动置顶的会话排在最前（最近置顶优先），其余按原始创建时间倒序。一个本机 Host 以单条认证 WebSocket 连接 Relay，每个受管会话运行在独立的 Pi SDK Worker；设备无需启动 Worker 即可配对。线上字段、版本和预算见 [Outer v4 / Control v1 / Session v2](docs/reference/protocol-v3.md)。
+
+> **试用站仍运行 RC.2。** 本分支的多版本机制需独立切换，不能将新版组件直接装入旧站。参见[渠道发布与验收](docs/DEPLOYMENT.md#渠道发布与回执)和[Mac 安装说明](host/README.md)。
 
 **定位与边界**：像 Pi 一样保持克制与专注，**只做人与 Agent 交互本身**（跨电脑会话、流式推理与工具过程、队列/打断/撤回、模型与供应商、可靠恢复及对话内文件路径直达只读预览）。**不做** Git 管理（diff、提交、分支/PR 面板）、文本编辑、文件树浏览、内置终端或大而全 IDE；编辑代码与版本管理交还给系统原生工具。当前功能主体已完成替代终端的目标，进入收敛与维护期，收口清单与取消项见 [ROADMAP](docs/ROADMAP.md)。
 
 | 目录 | 职责 |
 | --- | --- |
-| `packages/protocol/` | 浏览器可用的 v3 信封、v1 配对／控制与 v2 会话编解码 |
+| `packages/protocol/` | 浏览器可用的 v4 信封、v1 配对／控制、v2 会话编解码及版本目录校验 |
 | `relay/` | 认证、设备发现、透明转发、逐连接 credit 和端点公平调度 |
 | `host/` | CLI 与 macOS LaunchAgent、私有本机控制 socket、身份／ACL、Worker 监督及 SDK 1.10.0 装配 |
 | `pwa/` | 设备级配对、跨电脑会话导航、新会话目标选择、隔离本地历史与实时会话；[运行说明](pwa/README.md) |

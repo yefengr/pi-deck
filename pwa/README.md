@@ -1,6 +1,19 @@
 # Pi Air PWA
 
-迁入 Pi Reach 的成熟 React/Mantine PWA。会话工作区聚合已配对电脑的在线、离线会话。设备级配对与受管槽位操作使用 Protocol v3 外层与 v1 控制域；会话内层沿用 v2。
+迁入 Pi Reach 的成熟 React/Mantine PWA。会话工作区聚合已配对电脑的在线、离线会话。设备级配对与受管槽位操作使用 Outer v4 外层与 v1 控制域；会话内层沿用 v2。
+
+## 多版本模式
+
+普通 Vite 入口与原有单构建测试保留。多版本站点从 `/app` 或 `/app/settings` 进入，沿用 `/sw.js` 和 `/app` 作用域。初次优先 Stable，尚无正式版时用 Preview；后续按上次选择启动。设置中的「版本与下载」支持手动检查、切渠道和选择历史版本。每天使用时检查更新，只提示，不自动切版。切版前先关闭其他页面，处理未发送的附件。无服务工作线程时须联网启动。
+
+在仓库根执行以下隔离测试（需 Chromium 和已构建的协议包），用合成 RC.2 页面验证迁移、离线、故障恢复和多窗口保护；产物不用于实际发布：
+
+```sh
+work=$(mktemp -d)
+printf '%s' '<!doctype html><html><body><div id="rc2-marker">RC.2</div></body></html>' > "$work/rc2.html"
+node pwa/scripts/channel-build.mjs 1 "$work/site" "$work/rc2.html"
+node pwa/scripts/channel-smoke.mjs "$work/site" "$work/screenshots"
+```
 
 ## 本地运行
 

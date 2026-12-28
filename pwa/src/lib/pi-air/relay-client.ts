@@ -2,7 +2,8 @@ import { LIMITS, PROTOCOL_VERSION } from "@pi-air/protocol/outer";
 import type { OuterFrame, OwnerRoute, RouteToOwner } from "@pi-air/protocol/outer";
 import { signChallenge, publicKeyToRelayId } from "./crypto";
 import { decodeRelayFrame, encodeOwnerFrame } from "./protocol";
-import { decodeUtf8, toWebSocketUrl, truncateUtf8 } from "./encoding";
+import { decodeUtf8, managedRelayWebSocketUrl, toWebSocketUrl, truncateUtf8 } from "./encoding";
+import { isIncompatibleHost, lastDeviceProtocol, reduceDeviceDiscovery, type DiscoveredDevice } from "./device-discovery";
 import type {
   ControlFrame,
   ControlOutbound,
@@ -20,7 +21,7 @@ export interface WebSocketLike {
   close(code?: number, reason?: string): void;
 }
 export type WebSocketFactory = (url: string) => WebSocketLike;
-export interface RelayClientOptions { relayUrl: string; identity: OwnerKeyPair; webSocketFactory?: WebSocketFactory }
+export interface RelayClientOptions { relayUrl: string; identity: OwnerKeyPair; expectedRelayBuild?: number; webSocketFactory?: WebSocketFactory }
 export interface RelayClientEventMap {
   state: (state: RelayClientState) => void;
   authenticated: () => void;
@@ -55,6 +56,7 @@ export class RelayClient {
   private connectionTimer: ReturnType<typeof setTimeout> | null = null;
   private currentState: RelayClientState = "idle";
   private readonly pendingRouteAcks = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly discovered = new Map<string, ReadonlyMap<string, DiscoveredDevice>>();
   private readonly listeners: { [K in EventName]: Set<EventCallback<K>> } = {
     state: new Set(), authenticated: new Set(), route: new Set(), control: new Set(), routeAck: new Set(), error: new Set(), close: new Set(),
   } as { [K in EventName]: Set<EventCallback<K>> };
@@ -76,7 +78,10 @@ export class RelayClient {
       this.connectReject = reject;
       const factory = this.options.webSocketFactory ?? ((url: string) => new WebSocket(url));
       let socket: WebSocketLike;
-      try { socket = factory(toWebSocketUrl(this.options.relayUrl)); } catch (error) { this.setState("closed"); reject(error); return; }
+      try {
+        const { relayUrl, expectedRelayBuild } = this.options;
+        socket = factory(expectedRelayBuild === undefined ? toWebSocketUrl(relayUrl) : managedRelayWebSocketUrl(relayUrl, expectedRelayBuild));
+      } catch (error) { this.setState("closed"); reject(error); return; }
       this.socket = socket;
       this.authenticated = false;
       const isCurrent = () => this.socket === socket && this.connectionGeneration === generation;
@@ -125,6 +130,7 @@ export class RelayClient {
    */
   sendRoute(route: OwnerRoute): boolean {
     if (!this.socket || this.socket.readyState !== OPEN || !this.authenticated) return false;
+    if (route.purpose !== "pairing" && this.blocksDevice(route.device_id)) return false;
     const leaked = route as { target_owner_id?: unknown; source_owner_id?: unknown; delivery_id?: unknown };
     if (leaked.target_owner_id !== undefined || leaked.source_owner_id !== undefined || leaked.delivery_id !== undefined) return false;
     let encoded: string;
@@ -138,7 +144,13 @@ export class RelayClient {
   }
   sendControl(frame: ControlOutbound): boolean {
     if (!this.socket || this.socket.readyState !== OPEN || !this.authenticated) return false;
-    try { this.socket.send(encodeOwnerFrame(frame)); return true; } catch (error) { this.emitError(error); return false; }
+    try { this.socket.send(encodeOwnerFrame(frame)); } catch (error) { this.emitError(error); return false; }
+    if (frame.type === "subscribe_devices") {
+      const deviceIds = new Set(frame.device_ids);
+      for (const id of this.discovered.keys()) if (!deviceIds.has(id)) this.discovered.delete(id);
+      for (const id of deviceIds) if (!this.discovered.has(id)) this.discovered.set(id, new Map());
+    }
+    return true;
   }
   close(code = 1000, reason = "client closing"): void {
     const socket = this.socket;
@@ -161,6 +173,7 @@ export class RelayClient {
         let frame: OuterFrame<"relayToOwner">;
         try { frame = decodeRelayFrame(text); } catch { return this.failConnection(socket, new Error("Expected Relay registration confirmation"), reject); }
         if (frame.type !== "relay_info") return this.failConnection(socket, new Error("Expected Relay registration confirmation"), reject);
+        if (!this.matchesRelayBuild(frame.relay_build)) return this.failConnection(socket, new Error("Unexpected Relay build"), reject);
         this.clearConnectionTimer();
         this.authenticated = true;
         this.setState("open");
@@ -188,10 +201,20 @@ export class RelayClient {
     let frame: OuterFrame<"relayToOwner">;
     try { frame = decodeRelayFrame(text); } catch (error) { return this.failConnection(socket, error, reject); }
     if (frame.type === "challenge") return this.failConnection(socket, new Error("Unexpected Relay challenge"), reject);
+    if (frame.type === "relay_info" && !this.matchesRelayBuild(frame.relay_build)) return this.failConnection(socket, new Error("Unexpected Relay build"), reject);
+    if (frame.type === "device_state" || frame.type === "device_offline") {
+      const current = this.discovered.get(frame.device_id);
+      if (current) {
+        // 与 registry 共用代次判断，但传输层不需要复制业务端点。
+        this.discovered.set(frame.device_id, reduceDeviceDiscovery(current, frame.type === "device_state" && frame.online ? { ...frame, endpoints: [] } : frame));
+      }
+    }
+    if ((frame.type === "endpoint_upserted" || frame.type === "endpoint_removed") && this.blocksDevice(frame.device_id)) return;
     if (frame.type === "route") {
-      // Every accepted downlink route is credited, even when the route targets
-      // another Owner or a listener throws; the Relay must never leak credit.
-      try { this.emit("route", frame); } catch (error) { this.emitError(error); } finally { this.sendCredit(frame.delivery_id); }
+      // 忽略错配设备的业务帧也归还 credit；配对域另外校验预约发布的协议。
+      try {
+        if (frame.purpose === "pairing" || !this.blocksDevice(frame.device_id)) this.emit("route", frame);
+      } catch (error) { this.emitError(error); } finally { this.sendCredit(frame.delivery_id); }
       return;
     }
     if (frame.type === "route_ack") {
@@ -199,6 +222,13 @@ export class RelayClient {
       this.emit("routeAck", frame);
     }
     this.emit("control", frame);
+  }
+  private matchesRelayBuild(build: number): boolean {
+    return this.options.expectedRelayBuild === undefined || this.options.expectedRelayBuild === build;
+  }
+  private blocksDevice(id: string): boolean {
+    const current = this.discovered.get(id);
+    return current !== undefined && isIncompatibleHost(lastDeviceProtocol(current, id));
   }
   private sendCredit(deliveryId: string): void {
     const socket = this.socket;
@@ -246,6 +276,7 @@ export class RelayClient {
     if (socket !== null && this.socket !== socket) return;
     this.clearConnectionTimer();
     this.clearPendingRouteAcks();
+    this.discovered.clear();
     this.authenticated = false;
     this.authenticationPhase = "challenge";
     this.socket = null;

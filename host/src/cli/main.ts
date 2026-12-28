@@ -1,13 +1,16 @@
 #!/usr/bin/env node
+import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
+import { assertServiceAirPaths } from '../daemon/air-paths.js';
 import { prepareAirPaths, readRelayProxy, resolveAirPaths, sdkEnvironment, workerEnvironment } from '../daemon/environment.js';
 import { executeLocal, parseLocal, type LocalCommand } from '../daemon/local.js';
 import { serveLocal, tryLocal } from '../daemon/local-socket.js';
 import {
-  installService, serviceStatus, startService, stopService, uninstallService, type ServiceTarget,
+  defaultServiceDependencies, installService, serviceStatus, startService, stopService, uninstallService, type ServiceTarget,
 } from '../daemon/macos-service.js';
+import { readManagedManifest, type ManagedManifest } from '../daemon/managed-manifest.js';
 import { rebindProject } from '../daemon/project-rebind.js';
 import { ProjectLaunchBindings } from '../daemon/project-launch-bindings.js';
 import { RelayLink, relayUrl } from '../daemon/relay.js';
@@ -15,13 +18,13 @@ import { AirError, Store } from '../daemon/store.js';
 import { Supervisor } from '../daemon/supervisor.js';
 
 const HELP = `pi-air [--data-dir PATH] [--agent-dir PATH] <命令>
-  init | doctor | run [--relay URL] | status | ps | owners
+  init | doctor | run [--relay URL | --managed-manifest PATH] | status | ps | owners
   pair [--ttl 1..300] | revoke <shortid>
   project add <path> | project list | project remove <id> [--force]
   project rebind <id> [--apply]
   stop <slot-id|--all>
   service install|start|stop|status|uninstall [--label LABEL]
-    install 可另外指定 [--relay URL] [--worker-env FILE]
+    install 可另外指定 [--relay URL | --managed-manifest PATH] [--worker-env FILE]
   install <source> | list | remove <source>
   update --extensions | update <source> | config
 
@@ -73,8 +76,17 @@ function toLocal(args: readonly string[], options: Flags): LocalCommand {
   throw new AirError('invalid_command');
 }
 
-async function foreground(store: Store, agentDir: string, rawUrl: string): Promise<void> {
-  const url = relayUrl(rawUrl);
+function managedRun(root: string, agentDir: string, manifest: string, explicitPaths: boolean): ManagedManifest {
+  const { uid, home, execPath, cliPath } = defaultServiceDependencies();
+  const accountHome = realpathSync.native(home);
+  const isolated = assertServiceAirPaths({ root, agentDir }, accountHome, uid);
+  // 隔离 launchd 显式设置两条数据路径，并把运行 HOME 绑定到 Store。
+  if (isolated && (!explicitPaths || process.env.HOME !== root)) throw new AirError('invalid_managed_manifest');
+  return readManagedManifest({ root, agentDir, home: accountHome, isolated }, { execPath, cliPath, managedManifest: manifest });
+}
+
+async function foreground(store: Store, agentDir: string, source: string | ManagedManifest): Promise<void> {
+  const route = typeof source === 'string' ? relayUrl(source) : source;
   const proxy = readRelayProxy(store.root);
   let stopping = false;
   const { ProjectLaunchInspector } = await import('../daemon/project-launch-inspect.js');
@@ -98,7 +110,7 @@ async function foreground(store: Store, agentDir: string, rawUrl: string): Promi
   bindings.onChange((projectId) => providers.invalidateProject(projectId));
   const ctx = { store, supervisor, agentDir, providers, projectLaunch, projectLaunchBindings: bindings,
     unavailableProjects, accepting: () => !stopping };
-  const link: RelayLink = new RelayLink(url, ctx, proxy);
+  const link: RelayLink = new RelayLink(route, ctx, proxy);
   const service = await serveLocal(store.root, (cmd) => executeLocal(ctx, cmd, link));
   await new Promise<void>((done, fail) => {
     const stop = (signal: NodeJS.Signals) => {
@@ -128,6 +140,7 @@ async function main() {
   try {
     parsed = parseArgs({ allowPositionals: true, tokens: true, options: {
       'data-dir': { type: 'string' }, 'agent-dir': { type: 'string' }, relay: { type: 'string' },
+      'managed-manifest': { type: 'string' },
       ttl: { type: 'string' }, force: { type: 'boolean' }, all: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
       extensions: { type: 'boolean' },
       label: { type: 'string' }, 'worker-env': { type: 'string' }, apply: { type: 'boolean' },
@@ -148,6 +161,12 @@ async function main() {
   if (values.force && (cmd !== 'project' || sub !== 'remove')) throw new AirError('invalid_command');
   if (values.all && cmd !== 'stop') throw new AirError('invalid_command');
   if (values.relay !== undefined && cmd !== 'run' && !installingService) throw new AirError('invalid_command');
+  const manifest = values['managed-manifest'];
+  if (manifest !== undefined && (values.relay !== undefined || cmd !== 'run' && !installingService ||
+      tokens.filter(token => token.kind === 'option' && token.name === 'managed-manifest').length !== 1)) {
+    throw new AirError('invalid_command');
+  }
+  if (manifest !== undefined && process.argv[1] !== defaultServiceDependencies().cliPath) throw new AirError('invalid_managed_manifest');
   if (values.label !== undefined && cmd !== 'service') throw new AirError('invalid_command');
   if (values['worker-env'] !== undefined && !installingService) throw new AirError('invalid_command');
   if (values.extensions && cmd !== 'update') throw new AirError('invalid_command');
@@ -167,7 +186,9 @@ async function main() {
     if (resolve(sdk.getAgentDir()) !== agentDir) throw new AirError('invalid_agent_dir');
     return sdk.main(extension);
   }
-  const relay = values.relay ?? process.env.PI_AIR_RELAY_URL ?? 'ws://127.0.0.1:3000';
+  const route = manifest === undefined
+    ? { relay: values.relay ?? process.env.PI_AIR_RELAY_URL ?? 'ws://127.0.0.1:3000' }
+    : { managedManifest: manifest };
   let result: unknown;
   if (cmd === 'service') {
     if (positionals.length !== 2 || !SERVICE_ACTIONS.has(sub ?? '')) throw new AirError('invalid_command');
@@ -175,7 +196,7 @@ async function main() {
       root, agentDir, label: values.label,
       dataDirExplicit: values['data-dir'] !== undefined, agentDirExplicit: values['agent-dir'] !== undefined,
     };
-    if (sub === 'install') result = installService({ ...target, relay, workerEnvPath: values['worker-env'] });
+    if (sub === 'install') result = installService({ ...target, ...route, workerEnvPath: values['worker-env'] });
     else if (sub === 'start') result = startService(target);
     else if (sub === 'stop') result = stopService(target);
     else if (sub === 'status') result = serviceStatus(target);
@@ -185,8 +206,10 @@ async function main() {
     const store = Store.init(root);
     try { result = { initialized: true, device_id: store.state.deviceId }; } finally { store.close(); }
   } else if (positionals.length === 1 && cmd === 'run') {
+    const source = route.managedManifest === undefined ? route.relay : managedRun(root, agentDir, route.managedManifest,
+      values['data-dir'] !== undefined && values['agent-dir'] !== undefined);
     const store = Store.open(root);
-    try { await foreground(store, agentDir, relay); } finally { store.close(); }
+    try { await foreground(store, agentDir, source); } finally { store.close(); }
     return;
   } else if (rebindingProject) {
     const projectId = projectIdSchema.safeParse(id);
