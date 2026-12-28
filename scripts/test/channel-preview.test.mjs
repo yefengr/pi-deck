@@ -20,6 +20,8 @@ test('预演针对本地 origin/main，不读取工作区或写入仓库，损�
   const objects = git('-C', repo, 'rev-parse', '--path-format=absolute', '--git-path', 'objects');
   const sha = git('-C', repo, 'rev-parse', 'HEAD');
   writeFileSync(join(root, '.git/objects/info/alternates'), `${objects}\n`);
+  // alternates 只共享对象，不继承浅检出边界。夹具只承诺 HEAD，不能让祖先检查去读 CI 未拉取的父提交。
+  writeFileSync(join(root, '.git/shallow'), `${sha}\n`);
   git('update-ref', 'refs/remotes/origin/main', sha);
   const statePath = join(root, 'state.json');
   const parameterPath = join(root, 'parameters.json');
