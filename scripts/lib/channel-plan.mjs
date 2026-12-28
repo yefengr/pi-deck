@@ -33,6 +33,21 @@ export function validVersionWater(value) {
   } catch { return false; }
 }
 
+function exactKeys(value, required, optional = []) {
+  if (!value || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return false;
+  const keys = Object.keys(value);
+  return keys.length === Reflect.ownKeys(value).length && required.every(key => keys.includes(key)) &&
+    keys.every(key => required.includes(key) || optional.includes(key));
+}
+
+export function validateChannelFloor(floor) {
+  if (floor === undefined) return;
+  const positive = n => Number.isSafeInteger(n) && n > 0;
+  check(exactKeys(floor, ['generation', 'highWater', 'versionWater']) && positive(floor.generation) &&
+    exactKeys(floor.highWater, COMPONENTS) && COMPONENTS.every(name => positive(floor.highWater[name])) &&
+    exactKeys(floor.versionWater, ['preview'], ['stable']) && validVersionWater(floor.versionWater), '分发结算水位无效');
+}
+
 function latestVersion(record, exposed) {
   if (exposed !== undefined && (record === undefined || compareProductVersions(exposed, record) > 0)) return exposed;
   return record;
@@ -97,8 +112,10 @@ function readBase(state) {
 }
 
 /** 只得出候选；不得用目录代替实物校验，或把预演结果当审批。 */
-export function planChannel({ state, channel = 'preview', inputs, force, sha, bump, promote, sourceRecord }) {
-  const { catalog, highWater, digest } = readBase(state);
+export function planChannel({ state, floor, channel = 'preview', inputs, force, sha, bump, promote, sourceRecord }) {
+  validateChannelFloor(floor);
+  const { catalog, highWater: baseHighWater, digest } = readBase(state);
+  const highWater = mapComponents(name => Math.max(baseHighWater[name], floor?.highWater[name] ?? 0));
   check(CHANNELS.includes(channel) && (force === undefined || COMPONENTS.includes(force)), '未知渠道或组件');
   check(isHash(sha, 40) && COMPONENTS.every(name => isHash(inputs?.[name], 64)), '来源或构建输入摘要无效');
   const channels = catalog?.channels ?? { preview: [], stable: [] };
@@ -108,8 +125,8 @@ export function planChannel({ state, channel = 'preview', inputs, force, sha, bu
     check(record?.version === promote && record.sha === sha, '找不到匹配的预发来源记录');
   }
   const version = nextVersion({
-    preview: latestVersion(channels.preview[0]?.version, state?.versionWater?.preview),
-    stable: latestVersion(channels.stable[0]?.version, state?.versionWater?.stable),
+    preview: latestVersion(latestVersion(channels.preview[0]?.version, state?.versionWater?.preview) ?? RC_BASE, floor?.versionWater.preview),
+    stable: latestVersion(latestVersion(channels.stable[0]?.version, state?.versionWater?.stable), floor?.versionWater.stable),
     channel, bump, promote,
   });
   const components = mapComponents(name => {
@@ -127,7 +144,7 @@ export function planChannel({ state, channel = 'preview', inputs, force, sha, bu
   const wrapHost = !catalog?.downloads.some(file => file.host === host && file.channel === channel);
   return {
     changed, channel, sha, version, mode: channel === 'preview' ? 'fast' : 'standard',
-    baseDigest: digest, generation: next(catalog?.generation ?? 0), highWater, components, wrapHost,
+    baseDigest: digest, generation: next(Math.max(catalog?.generation ?? 0, floor?.generation ?? 0)), highWater, components, wrapHost,
   };
 }
 
@@ -139,17 +156,16 @@ function referenced(channels, name) {
 function retired(before, after) {
   const builds = mapComponents(name => (before?.builds[name] ?? []).map(b => b.id)
     .filter(id => !after.builds[name].some(build => build.id === id)));
-  const downloads = (before?.downloads ?? []).filter(({ channel, host }) =>
-    !after.downloads.some(file => file.channel === channel && file.host === host)).map(({ channel, host }) => ({ channel, host }));
-  return { builds, downloads };
+  return { builds };
 }
 
 /** 在消费构建证明时重新规划，避免过期候选、错组件或跨渠道包装进入新目录。 */
 export function assembleChannel(options, plan, { builds = {}, download } = {}) {
   const expected = planChannel(options);
   check(expected.changed && isDeepStrictEqual(plan, expected), '发布基线或候选已变化，须重新规划');
-  const { catalog, highWater } = readBase(options.state);
+  const { catalog } = readBase(options.state);
   const { channel, version, sha, components, wrapHost, generation } = expected;
+  const highWater = { ...expected.highWater };
   const record = { version, sha, ...mapComponents(name => components[name].id) };
   const channels = { preview: [], stable: [], ...catalog?.channels };
   channels[channel] = [record, ...channels[channel]].slice(0, RELEASE_WINDOW);
@@ -168,7 +184,8 @@ export function assembleChannel(options, plan, { builds = {}, download } = {}) {
   });
   const downloads = (catalog?.downloads ?? []).filter(file => channels[file.channel].some(row => row.host === file.host));
   if (wrapHost) {
-    check(download?.host === record.host && download.channel === channel, '缺少匹配的渠道安装包');
+    check(download?.host === record.host && download.channel === channel && download.version === version && download.sha === sha,
+      '缺少匹配的渠道安装包');
     downloads.push(download);
   } else check(download === undefined, '不可覆盖渠道安装包');
   const result = parseCatalog({ schema: 1, generation, channels, builds: retained, downloads });

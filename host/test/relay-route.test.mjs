@@ -35,8 +35,9 @@ function catalog(generation, { preview = [], stable = [] } = {}) {
       builds.pwa.push({ ...peer, cache: 1, indexSha256: digest });
       builds.host.push({ ...peer, data: 1, payloads: architectures });
       const version = channel === 'preview' ? `1.0.0-rc.${records.length - index}` : `1.0.${records.length - index}`;
-      channels[channel].push({ version, sha: 'b'.repeat(40), pwa: id, relay: id, host: id });
-      downloads.push({ channel, host: id, ...architectures });
+      const sha = 'b'.repeat(40);
+      channels[channel].push({ version, sha, pwa: id, relay: id, host: id });
+      downloads.push({ channel, host: id, version, sha, ...architectures });
     }
   }
   return JSON.stringify({ schema: 1, generation, channels, builds, downloads });

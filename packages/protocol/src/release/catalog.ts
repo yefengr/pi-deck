@@ -32,10 +32,13 @@ const catalogSchema = z.strictObject({
     relay: z.array(z.strictObject({ ...build, imageSha256: sha256 })),
     host: z.array(z.strictObject({ ...peerBuild, data: positiveSafeIntegerSchema, payloads: z.strictObject(architectures) })),
   }),
-  downloads: z.array(z.strictObject({ host: positiveSafeIntegerSchema, channel: releaseChannelSchema, ...architectures })),
+  downloads: z.array(z.strictObject({
+    host: positiveSafeIntegerSchema, channel: releaseChannelSchema, version: z.string(), sha: commitSha, ...architectures,
+  })),
 });
 
 export type ReleaseCatalog = z.infer<typeof catalogSchema>;
+export type ReleaseDownload = ReleaseCatalog["downloads"][number];
 
 function byId<T extends { id: number }>(builds: readonly T[]): Map<number, T> {
   return new Map(builds.map((entry) => [entry.id, entry]));
@@ -43,6 +46,17 @@ function byId<T extends { id: number }>(builds: readonly T[]): Map<number, T> {
 
 function downloadKey(host: number, channel: ReleaseChannel): string {
   return `${host}/${channel}`;
+}
+
+function isDownloadSourceValid(download: ReleaseDownload, products: ReleaseCatalog["channels"][ReleaseChannel]): boolean {
+  const { host, channel, version, sha } = download;
+  const { rc } = parseProductVersion(version);
+  if ((channel === "preview") !== (rc !== undefined)) return false;
+  if (products.some((entry) => entry.host === host && compareProductVersions(version, entry.version) > 0)) return false;
+  const source = products.find((entry) => entry.version === version);
+  if (source) return source.host === host && source.sha === sha;
+  // 承载版本不在可核对的窗口里时，必须确实早于已满的窗口。
+  return products.length === RELEASE_WINDOW && compareProductVersions(version, products[RELEASE_WINDOW - 1].version) < 0;
 }
 
 function isCompleteCatalog(catalog: ReleaseCatalog): boolean {
@@ -79,9 +93,15 @@ function isCompleteCatalog(catalog: ReleaseCatalog): boolean {
     }
   }
 
+  const downloadVersions = new Set<string>();
   return usedPwa.size === pwa.size && usedRelay.size === relay.size && usedHost.size === host.size &&
-    downloadKeys.size === catalog.downloads.length &&
-    catalog.downloads.every(({ host, channel }) => downloadKeys.delete(downloadKey(host, channel)));
+    downloadKeys.size === catalog.downloads.length && catalog.downloads.every((download) => {
+      const { host, channel, version } = download;
+      if (downloadVersions.has(version) || !downloadKeys.delete(downloadKey(host, channel)) ||
+          !isDownloadSourceValid(download, catalog.channels[channel])) return false;
+      downloadVersions.add(version);
+      return true;
+    });
 }
 
 export function parseCatalog(value: unknown): ReleaseCatalog {

@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { downloadPath, parseCatalog } from "@pi-air/protocol/release";
+import { parseCatalog } from "@pi-air/protocol/release";
 import { build } from "vite";
 
 const SOURCE_BUILD = 1;
@@ -13,7 +13,7 @@ const INDEX = "index.json";
 const MIME = {
   ".css": "text/css", ".html": "text/html", ".js": "text/javascript", ".json": "application/json",
   ".mjs": "text/javascript", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2",
-  ".webmanifest": "application/manifest+json", ".zip": "application/zip",
+  ".webmanifest": "application/manifest+json",
 };
 const SHELL_FILES = ["index.html", "sw.js", "manifest.webmanifest", "logo.svg", "icon.svg", "app-icon-192.png", "app-icon-512.png", "apple-touch-icon.png"];
 export const LEGACY_ASSET = "/assets/rc2-channel-smoke.js";
@@ -58,8 +58,8 @@ async function readProducts(output) {
   }));
 }
 
-function fixtureZip(host, channel, arch) {
-  // 浏览器下载只验证正确的外层文件和公开摘要；实际安装包由独立的 macOS 冒烟负责。
+export function fixtureZip(host, channel, arch) {
+  // 测试字节仅由 Playwright 拦截的外链返回；真实安装包由独立的 macOS 冒烟负责。
   const comment = Buffer.from(`Pi Air smoke · ${host}/${channel}/${arch}`);
   const record = Buffer.alloc(22);
   record.writeUInt32LE(0x06054b50);
@@ -67,38 +67,39 @@ function fixtureZip(host, channel, arch) {
   return Buffer.concat([record, comment]);
 }
 
-function product(version, id) {
-  return { version, sha: sha256(version).slice(0, 40), pwa: id, relay: id, host: id };
+function product(version, pwa, { relay = pwa, host = pwa } = {}) {
+  return { version, sha: sha256(version).slice(0, 40), pwa, relay, host };
 }
 
 function catalogFor(products, revision) {
-  const preview = [product(FIRST_PREVIEW, 1)];
-  if (revision > 1) preview.unshift(product(NEXT_PREVIEW, 2));
-  if (revision === 3) preview.splice(0, preview.length, ...[8, 7, 6, 5, 4].map(rc => product(`1.0.0-rc.${rc}`, 2)));
-  const channels = { preview, stable: revision > 1 ? [product(STABLE, 3)] : [] };
-  const builds = { pwa: [], relay: [], host: [] };
-  const downloads = [];
-  const archives = new Map();
-  for (const id of new Set(Object.values(channels).flat().map(entry => entry.pwa))) {
-    const base = { id, input: sha256(`input-${id}`), outer: 4 };
-    const peer = { ...base, control: 1, session: 2 };
-    builds.pwa.push({ ...peer, cache: id === 2 ? 2 : 1, indexSha256: products.get(id).indexSha256 });
-    builds.relay.push({ ...base, imageSha256: sha256(`relay-${id}`) });
-    builds.host.push({ ...peer, data: 1, payloads: { arm64: descriptor(fixtureZip(id, "core", "arm64")), x64: descriptor(fixtureZip(id, "core", "x64")) } });
-  }
-  for (const [channel, entries] of Object.entries(channels)) {
-    for (const host of new Set(entries.map(entry => entry.host))) {
-      const entry = { host, channel };
-      for (const arch of ["arm64", "x64"]) {
-        const archive = fixtureZip(host, channel, arch);
-        entry[arch] = descriptor(archive);
-        archives.set(downloadPath(host, channel, arch), archive);
-      }
-      downloads.push(entry);
-    }
-  }
-  const catalog = parseCatalog({ schema: 1, generation: revision, channels, builds, downloads });
-  return { catalog, archives };
+  const first = product(FIRST_PREVIEW, 1);
+  const reused = { relay: first.relay, host: first.host };
+  const next = product(NEXT_PREVIEW, 2, reused);
+  const stable = product(STABLE, 3, { host: first.host });
+  // 依次覆盖 PWA 单更、承载版本移出窗口但继续引用、以及同构建仅剩另一渠道引用。
+  const preview = {
+    1: [first],
+    2: [next, first],
+    3: [...[8, 7, 6, 5].map(rc => product(`1.0.0-rc.${rc}`, 2, reused)), next],
+    4: [13, 12, 11, 10, 9].map(rc => product(`1.0.0-rc.${rc}`, 2)),
+  }[revision];
+  const channels = { preview, stable: revision > 1 ? [stable] : [] };
+  const ids = component => [...new Set([...preview, ...channels.stable].map(entry => entry[component]))];
+  const base = id => ({ id, input: sha256(`input-${id}`), outer: 4 });
+  const peer = id => ({ ...base(id), control: 1, session: 2 });
+  const descriptors = (id, channel) => ({
+    arm64: descriptor(fixtureZip(id, channel, "arm64")), x64: descriptor(fixtureZip(id, channel, "x64")),
+  });
+  const builds = {
+    pwa: ids("pwa").map(id => ({ ...peer(id), cache: id === 2 ? 2 : 1, indexSha256: products.get(id).indexSha256 })),
+    relay: ids("relay").map(id => ({ ...base(id), imageSha256: sha256(`relay-${id}`) })),
+    host: ids("host").map(id => ({ ...peer(id), data: 1, payloads: descriptors(id, "core") })),
+  };
+  const carrier = revision < 4 ? first : preview.at(-1);
+  const download = (channel, { host, version, sha }) => ({ host, channel, version, sha, ...descriptors(host, channel) });
+  const downloads = [download("preview", carrier)];
+  if (channels.stable.length) downloads.push(download("stable", stable));
+  return parseCatalog({ schema: 1, generation: revision, channels, builds, downloads });
 }
 
 async function readShell(output) {
@@ -130,13 +131,13 @@ async function legacyWorker() {
 
 export async function startSite(output) {
   const [products, { shell, legacy }, worker] = await Promise.all([readProducts(output), readShell(output), legacyWorker()]);
-  const revisions = new Map([1, 2, 3].map(revision => [revision, catalogFor(products, revision)]));
+  const revisions = new Map([1, 2, 3, 4].map(revision => [revision, catalogFor(products, revision)]));
   const state = { revision: 1, legacy: false, fault: null, catalogUnavailable: false, legacyAssetMissing: false };
   const requests = [];
   const server = createServer((request, response) => {
     if (state.networkDown) return response.destroy();
     const path = new URL(request.url, "http://127.0.0.1").pathname;
-    const { catalog, archives } = revisions.get(state.revision);
+    const catalog = revisions.get(state.revision);
     let status = 200;
     let body;
     let type = MIME[extname(path)] ?? "application/octet-stream";
@@ -164,14 +165,13 @@ export async function startSite(output) {
         }
       }
     } else {
-      body = archives.get(path) ?? (path === "/index.html" ? undefined : shell.get(path));
+      body = path === "/index.html" ? undefined : shell.get(path);
     }
     if (body === undefined && status === 200) status = 404;
     if (path === CATALOG || path.startsWith("/versions/")) requests.push({ path, status });
     response.writeHead(status, {
       "Content-Type": status === 200 ? type : "text/plain",
       "Cache-Control": "no-store",
-      ...(archives.has(path) ? { "Content-Disposition": `attachment; filename="${path.split("/").at(-1)}"` } : {}),
     }).end(body ?? "");
   });
   try {
@@ -186,7 +186,7 @@ export async function startSite(output) {
   return {
     origin: `http://127.0.0.1:${server.address().port}`,
     state, requests,
-    catalog: () => revisions.get(state.revision).catalog,
+    catalog: () => revisions.get(state.revision),
     faultPath: id => `/versions/${id}/${products.get(id).faultPath}`,
     reset: () => { Object.assign(state, { revision: 1, legacy: false, fault: null, catalogUnavailable: false, legacyAssetMissing: false }); requests.length = 0; },
     close: () => new Promise((resolve, reject) => {

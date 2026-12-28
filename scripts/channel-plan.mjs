@@ -6,7 +6,7 @@ import { componentInputs } from './lib/channel-inputs.mjs';
 
 const usage = `仅预演，读取本地 origin/main 指向的提交，不发布、不改动版本记录。
 用法：pnpm release:plan (--bootstrap-rc2 | --state <本地发布状态 JSON>) --parameters <构建输入 JSON>
-     [--channel preview|stable] [--promote <历史预发版本> | --bump minor|major] [--force pwa|relay|host]`;
+     [--floor <已结算分发水位 JSON>] [--channel preview|stable] [--promote <历史预发版本> | --bump minor|major] [--force pwa|relay|host]`;
 
 function load(file) {
   try {
@@ -22,7 +22,7 @@ function load(file) {
 export function previewChannel(args, cwd = process.cwd()) {
   const str = { type: 'string' };
   const { values } = parseArgs({ args, allowPositionals: false, options: {
-    'bootstrap-rc2': { type: 'boolean' }, state: str, parameters: str, channel: str, promote: str, bump: str, force: str,
+    'bootstrap-rc2': { type: 'boolean' }, state: str, floor: str, parameters: str, channel: str, promote: str, bump: str, force: str,
   } });
   if (!!values['bootstrap-rc2'] === (values.state !== undefined) || !values.parameters) throw new Error(usage);
   const state = values['bootstrap-rc2'] ? null : load(values.state);
@@ -37,7 +37,8 @@ export function previewChannel(args, cwd = process.cwd()) {
   const sha = promote === undefined ? main : state?.catalog?.channels?.preview?.find(row => row.version === promote)?.sha;
   verifyChannelSource({ cwd, main, sha, previous: state?.catalog?.channels?.[channel]?.[0]?.sha });
   const inputs = componentInputs({ cwd, sha, parameters });
-  return planChannel({ state, channel, inputs, sha, force, promote, bump });
+  const floor = values.floor === undefined ? undefined : load(values.floor);
+  return planChannel({ state, floor, channel, inputs, sha, force, promote, bump });
 }
 
 if (import.meta.main) {

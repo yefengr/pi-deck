@@ -1,5 +1,6 @@
-import { downloadPath, type ReleaseCatalog } from "@pi-air/protocol/release";
+import { downloadUrl, releaseTag, type ReleaseCatalog } from "@pi-air/protocol/release";
 import { BOOT_ERROR, createReleaseBoot, firstRelease, writeEntry } from "./boot";
+import { RELEASE_REPO } from "./repository";
 import { readSelection } from "./store";
 
 function frame(): { root: HTMLElement; status: HTMLParagraphElement } {
@@ -30,20 +31,31 @@ function downloads(catalog: ReleaseCatalog): HTMLElement {
   const { channel, version } = firstRelease(catalog);
   const release = catalog.channels[channel][0];
   const entry = catalog.downloads.find((record) => record.host === release.host && record.channel === channel);
+  const section = document.createElement("div");
+  section.dataset.releaseDownloadVersion = version;
+  const source = document.createElement("p");
+  section.append(source);
+  if (!entry) {
+    source.textContent = "此版本的安装包已下架。";
+    return section;
+  }
+  source.textContent = `GitHub Releases · ${releaseTag(entry.version)}`;
   const list = document.createElement("ul");
-  if (!entry) return list;
   for (const [arch, label] of [["arm64", "Apple 芯片"], ["x64", "Intel 芯片"]] as const) {
     const line = document.createElement("li");
     const link = document.createElement("a");
-    link.href = downloadPath(release.host, channel, arch);
-    link.textContent = `下载 Mac Host ${version}（${label}）`;
+    link.href = downloadUrl(RELEASE_REPO, entry, arch);
+    link.referrerPolicy = "no-referrer";
+    link.style.cssText = "display:inline-flex;align-items:center;min-height:44px";
+    link.textContent = `下载 Mac Host ${version}（${label}） · ${entry[arch].bytes.toLocaleString("zh-CN")} B`;
     const checksum = document.createElement("small");
     checksum.style.overflowWrap = "anywhere";
-    checksum.textContent = `SHA-256：${entry[arch].sha256}`;
+    checksum.textContent = `SHA-256: ${entry[arch].sha256}`;
     line.append(link, document.createElement("br"), checksum);
     list.append(line);
   }
-  return list;
+  section.append(list);
+  return section;
 }
 
 async function showLegacy(view: ReturnType<typeof frame>, boot: ReturnType<typeof createReleaseBoot>) {

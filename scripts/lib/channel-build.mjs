@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { componentInputs } from './channel-inputs.mjs';
 import { fileSummary, SITE, validateCore } from './channel-mac-format.mjs';
+import { validateChannelFloor } from './channel-plan.mjs';
 import {
   buildEnv, buildRelay, checkSource, jsonResult, prepareBuildTools, requireBuild, runBuildCommand, runner,
 } from './channel-build-process.mjs';
@@ -56,7 +57,7 @@ async function directory(path, privateDir = false) {
     stat.uid === process.getuid() && (stat.mode & 0o7777) === 0o700), '构建目录必须为直接目录，候选和 HOME 必须私有');
 }
 
-function checkPlan(plan, state, inputs, metadata) {
+function checkPlan(plan, state, floor, inputs, metadata) {
   requireBuild(plan.baseDigest === (state === null ? null : state?.digest), '候选版本基线已变化');
   if (state !== null) {
     requireBuild(HASH.test(state?.digest ?? '') && hash(JSON.stringify(state.catalog)) === state.digest, '候选基线目录摘要不匹配');
@@ -68,7 +69,9 @@ function checkPlan(plan, state, inputs, metadata) {
     const prior = state?.catalog?.builds?.[name]?.find(build => build.id === value.id);
     const { outer, control, session } = metadata;
     if (value.action === 'build') {
-      requireBuild(!prior && value.id === (state === null ? 0 : state.highWater?.[name]) + 1, '构建编号未按候选基线分配');
+      const base = state === null ? 0 : state.highWater?.[name];
+      const highWater = Math.max(base, floor?.highWater[name] ?? 0);
+      requireBuild(!prior && Number.isSafeInteger(base) && base >= 0 && value.id === highWater + 1, '构建编号未按候选基线分配');
     } else {
       requireBuild(prior?.input === value.input && prior.outer === outer &&
         (name === 'relay' || prior.control === control && prior.session === session), '复用构建与实际来源协议或指纹不匹配');
@@ -180,8 +183,9 @@ async function publishCandidate(stage, scratch, builds) {
   }
 }
 
-export async function buildCandidate({ cwd, stage, plan, state, platform, runtimeDir, legacyHtml, home }, deps = {}) {
+export async function buildCandidate({ cwd, stage, plan, state, floor, platform, runtimeDir, legacyHtml, home }, deps = {}) {
   requireBuild(plan?.changed === true && typeof plan.sha === 'string' && SHA.test(plan.sha), '候选缺少实际变化或完整来源提交');
+  validateChannelFloor(floor);
   await Promise.all([directory(cwd), directory(stage, true), directory(home, true)]);
   requireBuild(cwd !== CONTROL_ROOT && !inside(cwd, stage) && !inside(stage, cwd) && !inside(cwd, home) &&
     !inside(stage, home) && !inside(home, stage) && (await readdir(stage)).length === 0, '需提供独立干净源码、空候选目录和临时 HOME');
@@ -196,7 +200,7 @@ export async function buildCandidate({ cwd, stage, plan, state, platform, runtim
     requireBuild((await readFile(join(cwd, '.node-version'), 'utf8')).trim() === process.versions.node, 'Node 与选定来源的版本锁定不符');
     const inputs = (deps.inputs ?? componentInputs)({ cwd, sha: plan.sha, parameters: buildInputs });
     const meta = await metadataFrom(run);
-    checkPlan(plan, state, inputs, meta);
+    checkPlan(plan, state, floor, inputs, meta);
     scratch = await mkdtemp(join(stage, '.build-'));
     const actions = { pwa: buildPwa, relay: buildRelay, host: buildHost };
     const jobs = COMPONENTS.filter(name => plan.components[name].action === 'build');

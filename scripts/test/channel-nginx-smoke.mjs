@@ -13,6 +13,7 @@ import { channelNginx } from '../lib/channel-nginx.mjs';
 // 显式传入待验镜像；开发时也可仅用本地基础镜像验证路由。
 const NGINX_IMAGE = process.argv[2] || 'nginxinc/nginx-unprivileged:1.28-alpine';
 const NODE_IMAGE = 'node:24.22.3-alpine';
+const OLD_DOWNLOAD_PATHS = ['/downloads/4/preview/arm64.zip', '/downloads/4/stable/x64.zip'];
 const name = `pi-air-m7-nginx-${randomUUID()}`;
 const tempRoot = fileURLToPath(new URL('../../.pi/tmp/m7-nginx/', import.meta.url));
 const containers = [];
@@ -85,12 +86,13 @@ async function makeSite(site) {
     ['versions/7/assets/module-A_1.js', '// immutable'], ['versions/7/assets/nested/main.css', '/* immutable */'],
     ['versions/7/assets/ui-regular.H7-A.woff2', 'font'], ['versions/7/assets/entry-A.mjs', '// module'],
     ['versions/7/icon.svg', 'version icon'], ['assets/rc2.js', '// rc.2'], ['startup/dark-1125x2436.png', 'rc.2 startup'],
-    ['downloads/4/preview/arm64.zip', 'PK\u0003\u0004preview arm64'], ['downloads/4/stable/x64.zip', 'PK\u0003\u0004stable x64'],
   ]) await fixture(join(site, path), content);
+  // 旧白名单曾允许这些地址，故意种下普通文件，避免用文件缺失造成的 404 误判。
   for (const path of [
     'private.json', '.env', 'versions/7/.env', 'versions/7/private.json', 'versions/7/install.sh',
     'versions/7/assets/module-A_1.js.map', 'versions/7/assets/.private/token.js', 'assets/.env',
     'assets/rc2.js.MAP', 'downloads/4/beta/x64.zip', 'versions/07/index.html', 'app.html',
+    ...OLD_DOWNLOAD_PATHS.map(path => path.slice(1)),
   ]) await fixture(join(site, path), 'MUST NOT BE PUBLIC');
   await symlink('../../../private.json', join(site, 'versions/7/assets/linked.json'));
 }
@@ -134,19 +136,16 @@ async function staticSmoke(origin) {
     ['/versions/7/icon.svg', 'image/svg+xml', 'version icon'],
     ['/assets/rc2.js', 'application/javascript', '// rc.2'],
     ['/startup/dark-1125x2436.png', 'image/png', 'rc.2 startup'],
-    ['/downloads/4/preview/arm64.zip', 'application/zip', 'PK\u0003\u0004preview arm64'],
-    ['/downloads/4/stable/x64.zip', 'application/zip', 'PK\u0003\u0004stable x64'],
   ]) {
     const result = await fetchText(origin, path);
     assert.equal(result.text, text, path);
     assert.equal(result.headers.get('content-type'), type, path);
-    if (path.startsWith('/downloads/')) assert.match(result.headers.get('cache-control'), /immutable/);
   }
   assert.equal((await fetchText(origin, '/releases/catalog.json')).headers.get('cache-control'), 'no-store');
   for (const icon of ['app-icon-192.png', 'app-icon-512.png', 'apple-touch-icon.png', 'icon.svg', 'logo.svg']) {
     assert.equal((await fetchText(origin, `/${icon}`)).text, `${icon} 1`);
   }
-  assert.equal((await fetchText(origin, '/downloads/4/preview/arm64.zip', 206, { headers: { Range: 'bytes=0-3' } })).text, 'PK\u0003\u0004');
+  await fetchText(origin, OLD_DOWNLOAD_PATHS[0], 404, { redirect: 'manual', headers: { Range: 'bytes=0-3' } });
   for (const path of [
     '/current', '/current/shell/index.html', '/current/catalog.json', '/generations/1/catalog.json',
     '/index.html', '/app.html', '/private.json', '/.env', '/app/.env', '/app/s.js.map',
@@ -154,10 +153,11 @@ async function staticSmoke(origin) {
     '/versions/7/%2eenv', '/versions/7/private.json', '/versions/7/assets/linked.json', '/versions/7/install.sh',
     '/versions/7/assets/module-A_1.js.map', '/versions/7/assets/.private/token.js', '/versions/7/assets/missing.js',
     '/assets/.env', '/assets/rc2.js.MAP', '/startup/', '/downloads/4/', '/downloads/4/preview/', '/downloads/4/beta/x64.zip',
-    '/downloads/4/preview/x64.zip', '/releases/unknown.json', '/relay/11', '/relay/11/health/', '/relay/11%2fhealth',
-    '/relay//11/health', '/relay/99/health', '/relay/33/health',
+    '/downloads/4/preview/x64.zip', ...OLD_DOWNLOAD_PATHS, '/releases/unknown.json', '/relay/11', '/relay/11/health/',
+    '/relay/11%2fhealth', '/relay//11/health', '/relay/99/health', '/relay/33/health',
   ]) {
-    const { text } = await fetchText(origin, path, 404);
+    // 旧下载地址必须直接拒绝；其余路径仍按现有浏览器跟随规则检查最终响应。
+    const { text } = await fetchText(origin, path, 404, path.startsWith('/downloads/') ? { redirect: 'manual' } : {});
     assert.doesNotMatch(text, /MUST NOT BE PUBLIC|shell 1|\/srv\/air/, path);
   }
 }
@@ -199,7 +199,7 @@ async function exerciseSite(origin) {
     assert.equal((await fetchText(origin, '/manifest.webmanifest')).text, '{"name":"shell 2"}');
     assert.equal((await fetchText(origin, '/icon.svg')).text, 'icon.svg 2');
     assert.equal((await fetchText(origin, '/versions/7/index.html')).text, '<html>version 7</html>');
-    assert.equal((await fetchText(origin, '/downloads/4/stable/x64.zip')).text, 'PK\u0003\u0004stable x64');
+    await fetchText(origin, OLD_DOWNLOAD_PATHS[1], 404, { redirect: 'manual' });
     await fetchText(origin, '/current/shell/index.html', 404);
   } finally {
     ws.close();
@@ -284,7 +284,7 @@ async function runSmoke() {
   docker('start', nginx);
   docker('exec', nginx, 'nginx', '-t');
   await runProbe(nginx, relays.get(22), site, config);
-  console.log('隔离 Nginx 冒烟通过：白名单、下载、Relay WS/health、失联 reload、原子指针切换');
+  console.log('隔离 Nginx 冒烟通过：白名单、旧下载地址 404、Relay WS/health、失联 reload、原子指针切换');
 }
 
 if (process.argv[2] === '--probe') {

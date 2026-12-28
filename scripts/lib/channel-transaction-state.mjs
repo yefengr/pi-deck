@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readlinkSync, readdirSync, rmSync, rmdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { compareProductVersions, decodeCatalog } from '../../packages/protocol/dist/release/index.js';
+import { isDeepStrictEqual } from 'node:util';
+import { compareProductVersions, decodeCatalog, parseCatalog, releaseTag } from '../../packages/protocol/dist/release/index.js';
 import { catalogDigest, COMPONENTS, validVersionWater } from './channel-plan.mjs';
 import {
   checkRoot, directory, HASH, ID, info, mkdirDurable, moveDurable, need, ownKeys, regular,
@@ -11,9 +12,11 @@ import {
 const RECORD_LIMIT = 2 * 1024 * 1024;
 const CATALOG_LIMIT = 128 * 1024;
 const CHANNELS = ['preview', 'stable'];
-const PAIR = /^([1-9][0-9]*)\/(preview|stable)$/u;
+export const isJob = job => typeof job === 'string' && /^job-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(job);
+export const validRepo = (repo, channel) => repo === 'yefengr/pi-air' || repo === 'yefengr/pi-deck' && channel === 'preview';
 const STATUSES = ['pending', 'success', 'failed', 'rolled-back', 'unknown'];
-const KEYS = [...COMPONENTS, 'downloads', 'generations'];
+export const SITE_BUILDS = ['pwa', 'relay'];
+const KEYS = [...SITE_BUILDS, 'generations'];
 const BAD_STATE = '发布记录不完整或与当前指针不符，须人工对账';
 
 export function pathsFor(root) {
@@ -21,8 +24,8 @@ export function pathsFor(root) {
   const privateDir = join(root, 'private');
   return {
     web, privateDir, lock: join(root, '.channel-lock'), current: join(web, 'current'),
-    versions: join(web, 'versions'), downloads: join(web, 'downloads'), generations: join(web, 'generations'),
-    cores: join(privateDir, 'cores'), receipts: join(privateDir, 'receipts'), wrappers: join(privateDir, 'wrappers'),
+    versions: join(web, 'versions'), generations: join(web, 'generations'),
+    distribution: join(root, '.channel-distribution'), receipts: join(privateDir, 'receipts'),
     failed: join(privateDir, 'failed'), state: join(privateDir, 'state.json'),
   };
 }
@@ -49,14 +52,29 @@ export function acquire(paths) {
   } };
 }
 
+// 仅在新取得的发布锁内准备首笔记录。目录与 state.json 一起就位，
+// 避免写入前中断留下无法区分是损坏还是未初始化的空目录。
+export function bootstrap(paths, keys, prepare) {
+  const staged = pathsFor(paths.lock);
+  try {
+    prepare(staged);
+    for (const key of keys) {
+      need(!info(paths[key]), BAD_STATE);
+      moveDurable(staged[key], paths[key]);
+    }
+  } finally {
+    for (const key of keys) rmSync(staged[key], { recursive: true, force: true });
+  }
+}
+
 export function initializePaths(paths) {
-  for (const key of ['privateDir', 'cores', 'receipts', 'wrappers', 'failed']) mkdirDurable(paths[key], 0o700);
-  for (const key of ['web', 'generations', 'versions', 'downloads']) mkdirDurable(paths[key], 0o755);
+  for (const key of ['privateDir', 'receipts', 'failed']) mkdirDurable(paths[key], 0o700);
+  for (const key of ['web', 'generations', 'versions']) mkdirDurable(paths[key], 0o755);
 }
 
 export function verifyPaths(paths, dev) {
-  for (const key of ['web', 'generations', 'versions', 'downloads']) need(directory(paths[key], 0o755).dev === dev, BAD_STATE);
-  for (const key of ['privateDir', 'cores', 'receipts', 'wrappers', 'failed']) {
+  for (const key of ['web', 'generations', 'versions']) need(directory(paths[key], 0o755).dev === dev, BAD_STATE);
+  for (const key of ['privateDir', 'receipts', 'failed']) {
     need(directory(paths[key], 0o700).dev === dev, BAD_STATE);
   }
 }
@@ -95,22 +113,49 @@ function validOwned(owned, highWater) {
   return ownKeys(owned, KEYS) && KEYS.every(key => {
     const values = owned[key];
     if (!Array.isArray(values) || new Set(values).size !== values.length) return false;
-    if (key === 'downloads') return values.every(pair => {
-      const match = typeof pair === 'string' && PAIR.exec(pair);
-      return match && ID(Number(match[1])) && Number(match[1]) <= highWater.host;
-    });
     return values.every(id => ID(id) && (key === 'generations' || id <= highWater[key]));
   });
 }
 
+export function validProduct({ channel, sha, version }) {
+  return CHANNELS.includes(channel) && validVersionWater({ [channel]: version }) &&
+    typeof sha === 'string' && /^[a-f0-9]{40}$/u.test(sha) && !/^0+$/u.test(sha);
+}
+
+export function validPayloads(value) {
+  return ownKeys(value, ['arm64', 'x64']) && Object.values(value).every(item =>
+    ownKeys(item, ['sha256', 'bytes']) && ID(item.bytes) && hash(item.sha256) && !/^0+$/u.test(item.sha256));
+}
+
+export function validDownload(entry, channel) {
+  return ownKeys(entry, ['host', 'channel', 'version', 'sha', 'arm64', 'x64']) && ID(entry.host) &&
+    entry.channel === channel && validProduct(entry) && validPayloads({ arm64: entry.arm64, x64: entry.x64 });
+}
+
 function validReceipt(receipt, archived = false) {
-  if (!receipt || !ID(receipt.generation) || !STATUSES.includes(receipt.status) || !CHANNELS.includes(receipt.channel)) return false;
+  if (!receipt || !ID(receipt.generation) || !STATUSES.includes(receipt.status) || !isJob(receipt.job)) return false;
+  const { github, channel } = receipt;
+  if (!ownKeys(github, ['repo', 'id', 'sha', 'tag', 'prerelease', 'download']) || !ID(github.id) ||
+      !validRepo(github.repo, channel) || github.prerelease !== (channel === 'preview') || !validDownload(github.download, channel)) return false;
   if (Object.hasOwn(receipt, 'attemptedGeneration')) {
+    // 恢复代次显示恢复后的产品；GitHub 证据仍属于失败的尝试。
     if (!archived || receipt.status !== 'rolled-back' || !ID(receipt.attemptedGeneration) ||
-        receipt.attemptedGeneration !== receipt.generation - 1) return false;
-    if (receipt.version === null && receipt.sha === null) return true;
+        receipt.attemptedGeneration !== receipt.generation - 1 || typeof github.tag !== 'string' || !github.tag.startsWith('air-v') ||
+        !validProduct({ channel, version: github.tag.slice(5), sha: github.sha })) return false;
+    return receipt.version === null && receipt.sha === null || validProduct(receipt);
   }
-  return typeof receipt.version === 'string' && typeof receipt.sha === 'string' && /^[a-f0-9]{40}$/u.test(receipt.sha);
+  return validProduct(receipt) && github.sha === receipt.sha && github.tag === releaseTag(receipt.version);
+}
+
+function checkOperation(state) {
+  const { receipt, catalog, candidate, evidence, id } = state.operation;
+  const parsed = parseCatalog(catalog);
+  const active = parsed.channels[receipt.channel][0];
+  const entry = parsed.downloads.find(item => item.channel === receipt.channel && item.host === active?.host);
+  need(receipt.attempt === id && parsed.generation === receipt.generation && catalogDigest(parsed) === candidate.digest &&
+    active?.version === receipt.version && active.sha === receipt.sha && state.versionWater[receipt.channel] === receipt.version &&
+    evidence?.gate?.repo === receipt.github.repo && isDeepStrictEqual(evidence.github, receipt.github) &&
+    isDeepStrictEqual(entry, receipt.github.download), BAD_STATE);
 }
 
 export function readState(paths, dev) {
@@ -123,12 +168,13 @@ export function readState(paths, dev) {
     /^[a-f0-9-]{36}$/u.test(state.operation.id) && validReceipt(state.operation.receipt) &&
     reference(state.operation.candidate) && state.operation.candidate?.generation === state.operation.receipt.generation &&
     reference(state.operation.restored), BAD_STATE);
+  checkOperation(state);
   return state;
 }
 
 export function archiveOperation(paths, operation, catalog) {
   if (!operation) return;
-  // 保留每次尝试的私有证据；未切换的尝试不占用公开代次。
+  // 已接管的尝试即使未切换，也独占一个代次和产品号。
   writeJson(join(paths.receipts, `${operation.id}.json`), operation);
   writeJson(join(paths.receipts, `${operation.receipt.generation}.json`), operation.receipt);
   if (operation.restored && operation.receipt.status === 'rolled-back') {
@@ -181,8 +227,10 @@ export function confirmedState(paths, state, dev) {
   need(state.active && ['success', 'failed', 'rolled-back'].includes(state.operation.receipt.status) &&
     currentGeneration(paths) === state.active.generation, BAD_STATE);
   const catalog = readGeneration(paths, state.active, dev);
-  need(COMPONENTS.every(key => catalog.builds[key].every(build => state.highWater[key] >= build.id && state.owned[key].includes(build.id))) &&
-    catalog.downloads.every(({ host, channel }) => state.owned.downloads.includes(`${host}/${channel}`)) &&
+  need(COMPONENTS.every(key => catalog.builds[key].every(build => state.highWater[key] >= build.id)) &&
+    SITE_BUILDS.every(key => catalog.builds[key].every(build => state.owned[key].includes(build.id))) &&
+    CHANNELS.every(key => !catalog.channels[key].length || state.versionWater[key] &&
+      compareProductVersions(state.versionWater[key], catalog.channels[key][0].version) >= 0) &&
     state.owned.generations.includes(catalog.generation), BAD_STATE);
   // 仅透传已曝光但不在当前选择中的更高产品版本；正常基线无需重复目录信息。
   const versionWater = Object.fromEntries(Object.entries(state.versionWater).filter(([channel, exposed]) => {
@@ -209,11 +257,8 @@ function lockIsLive(paths, attempt) {
   } catch { return false; }
 }
 
-export function channelReceipt(root, generation) {
+export function operationReceipt(paths, state, dev, generation) {
   need(ID(generation), '须提供有效代次');
-  const dev = checkRoot(root);
-  const paths = pathsFor(root);
-  const state = readState(paths, dev);
   if (state === null) return null;
   const { operation } = state;
   if (operation.receipt.generation !== generation && operation.restored?.generation !== generation) {

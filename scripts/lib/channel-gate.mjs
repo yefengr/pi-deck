@@ -125,6 +125,17 @@ function sameRun(first, next) {
     first.head_sha === next.head_sha && first.workflow_id === next.workflow_id && first.event === next.event;
 }
 
+// 弃发不再依赖旧 PR 能通过最新门禁，但仍只能由当前可信 main 执行。
+export async function currentController(cwd, repo, execute = run) {
+  requireThat(allowedRepos.has(repo), '发布仓库不受信任');
+  const { git, api } = readers({ cwd, repo }, execute);
+  await checkOrigin(git, repo);
+  const main = await git('rev-parse', 'HEAD');
+  requireThat(isSha(main), '控制端来源无效');
+  await checkMain(api, main);
+  return main;
+}
+
 /** 校验已合入的源码与同轮 GitHub 证据，不检出源码、不触发 CI、不授权部署。 */
 export async function verifySourceGate(options = {}, deps = {}) {
   const { repo, cwd, sha, main, channel, pr, head, base, runId, attempt, promote, sourceRecord } = options;
