@@ -224,7 +224,7 @@ export async function resumeMac(ctx, manifest) {
 
 export async function switchMac(ctx, scratch, source, manifest, prior) {
   const record = await prepare(ctx, scratch, source, manifest, prior);
-  const current = await inspectTarget(ctx);
+  const current = await inspectTarget(ctx, { beforeStop: true });
   must(isDeepStrictEqual(current, prior) && !hasTransaction(ctx), CHANGED);
   if (prior.loaded) must((await cliBefore(ctx, prior, 'service', 'stop')).loaded === false, '未确认旧服务已停稳，未换包');
   await assertStopped(ctx, prior);

@@ -28,7 +28,8 @@ const TARGET_ERROR = '默认 Air 安装证据不完整或指向其他安装，�
 const PATH_CONFLICT = '发现其他 Air 安装或 PATH 中有冲突命令，请先人工核对';
 const JOB_ERROR = '无法核对 Air LaunchAgent 状态或归属';
 const PROCESS_ERROR = '无法核对本机进程归属';
-const WRITER_ERROR = '发现其他 Pi、Air、旧 Deck 或残留进程，无法排除并发写入';
+const WRITER_ERROR = '发现其他 Pi Air 进程或程序占用本次安装目录，无法排除并发写入';
+const FILE_ERROR = '无法核对 Pi Air 文件占用，请在独立终端检查后重试';
 const STATE_ERROR = '无法核对既有 Host 的离线身份与登记';
 const STOP_ERROR = '未确认旧 Host 已停稳，保留现有安装';
 const CHANGE_ERROR = '检查期间 Air 安装或登记已变化';
@@ -213,10 +214,22 @@ async function processRows(ctx) {
   return rows;
 }
 
-function airProcess(ctx, command) {
-  // 只把命令位或 Node 的入口当成 Pi 命令；父 shell 参数里的“pi-air 2/install.command”不是写入者。
-  return command.includes(`${ctx.productRoot}/`) || /\/(?:pi-air|pi-deck|pi-coding-agent)\/dist\//u.test(command) ||
-    /^(?:(?:\S*\/)?node\s+(?:--no-warnings\s+)?)?(?:\S*\/)?(?:pi|pi-air|pi-deck)(?=\s|$)/u.test(command);
+function targetsAir(ctx, command) {
+  // ps 将参数拼成一行。保留带空格的完整路径，区分产品根和相邻的 .pi-air-install-*。
+  for (let at = command.indexOf(ctx.productRoot); at >= 0; at = command.indexOf(ctx.productRoot, at + 1)) {
+    const end = at + ctx.productRoot.length;
+    // shell 重定向可能紧贴路径，延迟执行时文件尚未打开。
+    if ((at === 0 || /[\s='":<>;&|()]/u.test(command[at - 1])) &&
+      (end === command.length || /[\s/'":<>;&|()]/u.test(command[end]))) return true;
+  }
+  return command.includes('/pi-air/dist/') ||
+    /^(?:(?:\S*\/)?node\s+(?:--no-warnings\s+)?)?(?:\S*\/)?pi-air(?=\s|$)/u.test(command);
+}
+
+function managedAncestor(ctx, command) {
+  // 独立运行的 Pi 和 Deck 不阻止升级，但不能从其受管会话内执行安装器。
+  return command.includes(`${ctx.productRoot}/`) || targetsAir(ctx, command) || /\/(?:pi-deck|pi-coding-agent)\/dist\//u.test(command) ||
+    /^(?:(?:\S*\/)?node\s+(?:--no-warnings\s+)?)?(?:\S*\/)?(?:pi|pi-deck)(?=\s|$)/u.test(command);
 }
 
 function checkIndependent(ctx, rows, target) {
@@ -225,10 +238,56 @@ function checkIndependent(ctx, rows, target) {
   const ancestry = new Set();
   for (let pid = ctx.runtime.pid; pid > 1; pid = rows.get(pid).parent) {
     must(pid !== target?.pid && rows.has(pid) && !ancestry.has(pid), '无法确认独立终端，禁止停止上级服务');
-    if (pid !== ctx.runtime.pid) must(!airProcess(ctx, rows.get(pid).command), '请先退出受管 Pi、Air 或 Deck 会话');
+    if (pid !== ctx.runtime.pid) must(!managedAncestor(ctx, rows.get(pid).command), '请先退出受管 Pi、Air 或 Deck 会话');
     ancestry.add(pid);
   }
   must(ancestry.has(ctx.runtime.pid), PROCESS_ERROR);
+}
+
+// 仅在停服前允许已核实的 Host 及其后代。Worker 可自成进程组，不能用组号判断归属。
+function belongsToHost(rows, pid, hostPid) {
+  if (hostPid === undefined) return false;
+  const seen = new Set();
+  while (pid > 1 && rows.has(pid) && !seen.has(pid)) {
+    if (pid === hostPid) return true;
+    seen.add(pid);
+    pid = rows.get(pid).parent;
+  }
+  return false;
+}
+
+async function checkExternalWriters(ctx, rows, hostPid) {
+  const allowed = pid => pid === ctx.runtime.pid || belongsToHost(rows, pid, hostPid);
+  for (const row of rows.values()) {
+    if (targetsAir(ctx, row.command)) must(allowed(row.pid), WRITER_ERROR);
+  }
+  // 不读进程环境。用当前用户的打开文件补查命令行未指明路径的写入者，不遍历数据目录。
+  let output;
+  try {
+    output = await ctx.run('/usr/sbin/lsof', ['-nP', '-a', '-u', String(ctx.uid), '-d', '^txt,^cwd,^rtd', '-F0patn']);
+  } catch { throw new HostReleaseError(FILE_ERROR); }
+  must(output.endsWith('\0\n'), FILE_ERROR);
+  // LC_ALL=C 下 lsof 会转义反斜杠和非 ASCII 字节；只编码已经核实的根，不解码外部文件名。
+  const root = Buffer.from(ctx.productRoot).toString('latin1').replaceAll('\\', '\\\\')
+    .replace(/[\x80-\xff]/gu, byte => `\\x${byte.charCodeAt(0).toString(16)}`);
+  let pid;
+  let sawSelf = false;
+  // -F0 的字段以 NUL 结束，记录另加换行；文件名自身可能包含换行。
+  for (const record of output.slice(0, -2).split('\0\n')) {
+    if (/^p\d+$/u.test(record)) {
+      pid = Number(record.slice(1));
+      must(pid > 0 && pid <= MAX_PID, FILE_ERROR);
+      if (pid === ctx.runtime.pid) sawSelf = true;
+      continue;
+    }
+    const match = /^f[^\0]+\0(?:a([ruw ])\0)?t([^\0]+)(?:\0n([^\0]*))?$/u.exec(record);
+    must(pid && match, FILE_ERROR);
+    const [, access, type, path] = match;
+    if (access === 'r' || (type !== 'REG' && type !== 'DIR')) continue;
+    must(path, FILE_ERROR);
+    if (path === root || path.startsWith(`${root}/`)) must(allowed(pid), WRITER_ERROR);
+  }
+  must(sawSelf, FILE_ERROR);
 }
 
 async function confirmNoWriters(ctx, prior) {
@@ -238,8 +297,8 @@ async function confirmNoWriters(ctx, prior) {
   for (const row of rows.values()) {
     if (row.pid === ctx.runtime.pid) continue;
     must(prior?.pid === undefined || ![row.pid, row.parent, row.group].includes(prior.pid), STOP_ERROR);
-    must(!airProcess(ctx, row.command), WRITER_ERROR);
   }
+  await checkExternalWriters(ctx, rows);
   if (prior.kind !== 'new') assertReservationOwnersGone(ctx, rows);
 }
 
@@ -262,7 +321,7 @@ function assertReservationOwnersGone(ctx, rows) {
   }
 }
 
-export async function inspectTarget(ctx) {
+export async function inspectTarget(ctx, { beforeStop = false } = {}) {
   try {
     validatePaths(ctx);
     const legacy = findLegacy(ctx);
@@ -288,10 +347,11 @@ export async function inspectTarget(ctx) {
     const text = readChecked(ctx.plist, ownedFile(ctx, ctx.plist, TARGET_ERROR, { privateMode: true }), MAX_PLIST, TARGET_ERROR);
     must(text === expectedPlist(ctx, args), TARGET_ERROR);
     if (job.loaded) {
-      // 在线只核对本次停服的进程归属，不要求在途任务或 Worker 已先退出。
+      // 在线不核对动态登记、租约或上传预约；正常任务由 Host 停服时处理。
       const rows = await processRows(ctx);
       checkIndependent(ctx, rows, { ...target, ...job });
       must(job.pid === undefined || rows.get(job.pid)?.command === args.slice(4).join(' '), JOB_ERROR);
+      if (beforeStop) await checkExternalWriters(ctx, rows, job.pid);
     }
     return { ...target, ...job };
   } catch (error) {

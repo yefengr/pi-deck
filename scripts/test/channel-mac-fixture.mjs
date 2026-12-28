@@ -11,6 +11,18 @@ export const ENTRY = 'dist/packed/cli/main.js';
 export const WORKER = 'dist/packed/worker/main.js';
 export const PACKAGE = '@yefengr/pi-air';
 export const LIVE_PID = 321;
+export const LSOF = '/usr/sbin/lsof';
+
+function openFileSnapshot(pid, files) {
+  const byPid = new Map([[pid, [{ mode: 'u', type: 'CHR', path: '/dev/ttys001' }]]]);
+  for (const file of files) {
+    if (!byPid.has(file.pid)) byPid.set(file.pid, []);
+    byPid.get(file.pid).push(file);
+  }
+  const record = (...fields) => `${fields.join('\0')}\0\n`;
+  return [...byPid].map(([owner, entries]) => record(`p${owner}`) + entries.map(({ mode, type, path }, fd) =>
+    record(`f${fd}`, ...(mode === undefined ? [] : [`a${mode}`]), `t${type}`, `n${path}`)).join('')).join('');
+}
 
 export async function put(file, value, mode = 0o600) {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
@@ -65,7 +77,7 @@ export async function fixture(t, kind = 'new') {
     runtime: { platform: 'darwin', pid: 42, node: join(home, 'bundle/pi-air 2/app/runtime/bin/node'), env: { HOME: home, PATH } },
   };
   const f = {
-    ctx, app, calls: [], extra: [], running: false, launchExit: 113, domain: true,
+    ctx, app, calls: [], extra: [], openFiles: [], running: false, launchExit: 113, domain: true,
     state: { format: 1, deviceId: 'fixture', aclRevision: 3, owners: [], projects: [], operations: [], slots: [{ state: 'stopped' }] },
   };
   f.statePath = join(ctx.root, 'state.json');
@@ -121,6 +133,11 @@ export async function fixture(t, kind = 'new') {
         ` 42 ${f.parent ?? 41} 41 ${ctx.runtime.node} ${home}/bundle/pi-air 2/channel-install.mjs`, ` 41 1 41 ${f.shellCommand ?? '-zsh'}`,
         ...(f.running && !f.noPid ? [`${LIVE_PID} 1 ${LIVE_PID} ${f.hostCommand ?? f.args.slice(4).join(' ')}`] : []), ...f.extra,
       ].join('\n') + '\n';
+    }
+    if (file === LSOF) {
+      assert.deepEqual(args, ['-nP', '-a', '-u', String(ctx.uid), '-d', '^txt,^cwd,^rtd', '-F0patn']);
+      if (f.lsofError) throw f.lsofError;
+      return f.lsofOutput ?? openFileSnapshot(ctx.runtime.pid, f.openFiles);
     }
     assert.equal(file, f.node);
     assert.deepEqual(args, ['--no-warnings', f.entry, 'status', '--data-dir', ctx.root, '--agent-dir', ctx.agent]);
