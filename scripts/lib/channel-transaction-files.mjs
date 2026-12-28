@@ -12,7 +12,6 @@ const BUILD_LIMIT = 128 * INDEX_LIMIT;
 const DISK_RESERVE = 16 * INDEX_LIMIT;
 const ICONS = ['app-icon-192.png', 'app-icon-512.png', 'apple-touch-icon.png', 'icon.svg', 'logo.svg'];
 const SHELL = ['index.html', 'sw.js', 'manifest.webmanifest', ...ICONS];
-const ARCHIVES = ['arm64.zip', 'x64.zip'];
 // 远端不分发 PWA 源码；路径和预算与 PWA 资源索引及 Nginx 白名单保持一致。
 const ASSET = /^assets\/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:js|mjs|css|json|png|apng|svg|ico|jpe?g|webp|gif|avif|woff2?|ttf|otf|wasm)$/u;
 const STARTUP = /^startup\/(?:light|dark)-[0-9]+x[0-9]+\.png$/u;
@@ -46,7 +45,7 @@ export function checkStage(root, stage, dev) {
   need(isAbsolute(stage) && realpathSync.native(stage) === stage, '候选目录必须为真实绝对路径');
   const rel = relative(root, stage);
   const first = rel.split(sep)[0];
-  need(rel && !isAbsolute(rel) && !['..', 'private', 'web', '.channel-lock'].includes(first) &&
+  need(rel && !isAbsolute(rel) && !['..', 'private', 'web', '.channel-lock', '.channel-distribution'].includes(first) &&
     directory(stage, 0o700).dev === dev, '候选必须是发布根内的同卷独立私有目录');
 }
 
@@ -138,17 +137,6 @@ function pwa(path, build, dev) {
   return files;
 }
 
-function zips(path, expected, dev) {
-  const files = walk(path, (name, dir) => !dir && ARCHIVES.includes(name), dev);
-  exact(files, ARCHIVES);
-  for (const name of ARCHIVES) {
-    const wanted = expected[name.slice(0, -4)];
-    need(files.get(name).size === wanted.bytes && fileSummary(join(path, name)).sha256 === wanted.sha256,
-      'ZIP 大小或摘要与目录不符');
-  }
-  return files;
-}
-
 export function shellFiles(path, dev, installed = false) {
   const files = walk(path, (name, dir) => !dir && SHELL.includes(name), dev);
   if (installed) requireModes(path, files, 0o755, 0o444);
@@ -180,9 +168,9 @@ function requireModes(path, files, dirMode, fileMode) {
   }
 }
 
-export function assetChecks(paths, stage, catalog, plan, owned, dev) {
+export function assetChecks(paths, stage, builds, plan, dev) {
   const entries = [];
-  for (const build of catalog.builds.pwa) {
+  for (const build of builds) {
     const id = String(build.id);
     const target = join(paths.versions, id);
     const fresh = plan.components.pwa.action === 'build' && build.id === plan.components.pwa.id;
@@ -193,34 +181,6 @@ export function assetChecks(paths, stage, catalog, plan, owned, dev) {
     if (fresh) entries.push({ kind: 'pwa', value: build.id, source, target, files });
     else requireModes(source, files, 0o755, 0o444);
   }
-  for (const build of catalog.builds.host) {
-    const id = String(build.id);
-    const target = join(paths.cores, id);
-    const fresh = plan.components.host.action === 'build' && build.id === plan.components.host.id;
-    if (fresh) need(!info(target), 'Host 核心目录已存在，不可覆盖');
-    const source = fresh ? join(stage, 'cores', id) : target;
-    if (fresh) need(directory(dirname(source)).dev === dev, '候选目录不得跨卷');
-    const files = zips(source, build.payloads, dev);
-    if (fresh) entries.push({ kind: 'host', value: build.id, source, target, files });
-    else requireModes(source, files, 0o700, 0o400);
-  }
-  for (const { host, channel, ...expected } of catalog.downloads) {
-    const pair = `${host}/${channel}`;
-    const target = join(paths.downloads, pair);
-    const fresh = plan.wrapHost && host === plan.components.host.id && channel === plan.channel;
-    if (info(dirname(target))) need(directory(dirname(target), 0o755).dev === dev, '下载目录不得跨卷');
-    const reused = fresh && owned.downloads.includes(pair) && info(target);
-    need(!fresh || reused || !info(target), '渠道下载目录已存在，不可覆盖');
-    const source = !fresh || reused ? target : join(stage, 'downloads', pair);
-    if (source !== target) {
-      for (const dir of [join(stage, 'downloads'), dirname(source)]) {
-        need(directory(dir).dev === dev, '候选目录不得跨卷');
-      }
-    }
-    const files = zips(source, expected, dev);
-    if (source === target) requireModes(source, files, 0o755, 0o444);
-    if (fresh) entries.push({ kind: 'downloads', value: pair, expected, source, target, files });
-  }
   return entries;
 }
 
@@ -229,7 +189,7 @@ export function checkSpace(root, entries, shells) {
   need(bsize > 0n, '无法核实发布磁盘空间');
   let blocks = 0n;
   let inodes = 0n;
-  for (const files of [...entries.filter(entry => entry.source !== entry.target).map(entry => entry.files), ...shells]) {
+  for (const files of [...entries.map(entry => entry.files), ...shells]) {
     const dirs = new Set(['.']);
     for (const [name, st] of files) {
       blocks += (BigInt(st.size) + bsize - 1n) / bsize;
@@ -241,8 +201,8 @@ export function checkSpace(root, entries, shells) {
   need((bavail - blocks) * bsize >= BigInt(DISK_RESERVE) && (totalInodes === 0n || ffree > inodes), '发布磁盘空间不足');
 }
 
-export function copyTree(source, target, files, privateTree = false) {
-  const mode = privateTree ? 0o700 : 0o755;
+export function copyTree(source, target, files) {
+  const mode = 0o755;
   mkdirDurable(target, mode);
   const dirs = new Set([target]);
   for (const name of files.keys()) {
@@ -251,7 +211,7 @@ export function copyTree(source, target, files, privateTree = false) {
     for (let dir = dirname(dest); !dirs.has(dir); dir = dirname(dir)) branch.unshift(dir);
     for (const dir of branch) { mkdirDurable(dir, mode); dirs.add(dir); }
     copyFileSync(join(source, name), dest, constants.COPYFILE_EXCL);
-    chmodSync(dest, privateTree ? 0o400 : 0o444);
+    chmodSync(dest, 0o444);
     syncPath(dest);
   }
   for (const dir of [...dirs].reverse()) syncPath(dir);

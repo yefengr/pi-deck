@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Button, Stack, Text } from "@mantine/core";
-import { compareProductVersions, downloadPath, type ReleaseCatalog, type ReleaseChannel } from "@pi-air/protocol/release";
+import { compareProductVersions, downloadUrl, releaseTag, type ReleaseCatalog, type ReleaseChannel } from "@pi-air/protocol/release";
 import { useI18n } from "@/lib/i18n";
+import { RELEASE_REPO } from "./repository";
 import type { ReleaseRuntime } from "./runtime";
 
 const names = { preview: "Preview", stable: "Stable" };
@@ -72,14 +73,21 @@ export function ReleasePanel({ runtime }: { runtime: ReleaseRuntime }) {
 
 function MacDownloads({ catalog, channel, host, version, en }: { catalog: ReleaseCatalog; channel: ReleaseChannel; host: number; version: string; en: boolean }) {
   const entry = catalog.downloads.find(item => item.host === host && item.channel === channel);
-  if (!entry) return <div className="pwa-settings-row">{en ? "This download is no longer available." : "此版本的安装包已下架。"}</div>;
-  return <div className="pwa-settings-row"><Stack gap="xs" w="100%" miw={0}>
+  // 所选版本可能已退出目录；不能把后来重新发布的同构建号安装包算作该版本的下载。
+  if (!entry || compareProductVersions(entry.version, version) > 0) {
+    return <div className="pwa-settings-row">{en ? "This download is no longer available." : "此版本的安装包已下架。"}</div>;
+  }
+  return <div className="pwa-settings-row" data-release-download-version={version}><Stack gap="xs" w="100%" miw={0}>
     <strong>Mac Host · {version} · #{host}</strong>
+    <Text component="small" style={{ overflowWrap: "anywhere" }}>GitHub Releases · {releaseTag(entry.version)}</Text>
     {(["arm64", "x64"] as const).map(arch => <div key={arch}>
-      <Button component="a" variant="default" href={downloadPath(host, channel, arch)} download={`pi-air-${version}-${arch}.zip`}>
-        {arch === "arm64" ? (en ? "Apple Silicon" : "Apple 芯片") : "Intel"} · {Math.ceil(entry[arch].bytes / 1048576)} MB
+      <Button component="a" variant="default" mih="var(--pwa-hit-target)" maw="100%" h="auto"
+        styles={{ label: { whiteSpace: "normal", overflowWrap: "anywhere" } }}
+        href={downloadUrl(RELEASE_REPO, entry, arch)} referrerPolicy="no-referrer">
+        {arch === "arm64" ? (en ? "Apple Silicon" : "Apple 芯片") : "Intel"} · {entry[arch].bytes.toLocaleString(en ? "en-US" : "zh-CN")} B
       </Button>
-      <Text component="div" className="pwa-settings-footnote" style={{ overflowWrap: "anywhere" }}>SHA-256: {entry[arch].sha256}</Text>
+      <Text component="div" mt="xs" ff="var(--pwa-font-mono)" fz="var(--pwa-text-meta)"
+        style={{ overflowWrap: "anywhere", userSelect: "text" }}>SHA-256: {entry[arch].sha256}</Text>
     </div>)}
   </Stack></div>;
 }

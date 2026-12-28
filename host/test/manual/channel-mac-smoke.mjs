@@ -21,11 +21,13 @@ function catalog(build, channel) {
   const base = { id: build, input: digest, outer };
   const payload = { sha256: digest, bytes: 1 };
   const channels = { preview: [], stable: [] };
-  channels[channel].push({ version: channel === 'preview' ? '1.0.0-rc.3' : '1.0.0', sha: 'e'.repeat(40), host: build, pwa: build, relay: build });
+  const version = channel === 'preview' ? '1.0.0-rc.3' : '1.0.0';
+  const sha = 'e'.repeat(40);
+  channels[channel].push({ version, sha, host: build, pwa: build, relay: build });
   return { schema: 1, generation: 1, channels, builds: {
     host: [{ ...base, control, session, data: 1, payloads: { arm64: payload, x64: payload } }],
     relay: [{ ...base, imageSha256: digest }], pwa: [{ ...base, control, session, cache: 1, indexSha256: digest }],
-  }, downloads: [{ host: build, channel, arm64: payload, x64: payload }] };
+  }, downloads: [{ host: build, channel, version, sha, arm64: payload, x64: payload }] };
 }
 
 async function siteFor(t, port, { build, channel }) {

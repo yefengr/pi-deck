@@ -143,6 +143,7 @@ test('协议子路径、Host 随包手册与安装器、组件构建脚本和排
     ['scripts/lib/channel-mac-runtime.mjs', ['host']],
     ['scripts/channel-install.command', ['host']],
     ['scripts/channel-install-pack.mjs', ['host']],
+    ['pwa/src/release/repository.ts', ['pwa']],
     ['pwa/scripts/pwa-routing.mjs', ['pwa']],
     ['pwa/scripts/startup-images.mjs', ['pwa']],
     ['pwa/src/docs/library.ts', ['pwa']],

@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { dockerAdapter } from '../lib/channel-docker.mjs';
 import { chmod } from 'node:fs/promises';
-import { execFileSync } from 'node:child_process';
 import { planChannel } from '../lib/channel-plan.mjs';
-import { activateJob, deploymentInfo, findPreview } from '../lib/channel-remote.mjs';
+import { activateJob, deploymentInfo, findPreview, reserveJob } from '../lib/channel-remote.mjs';
+import { channelReceipt } from '../lib/channel-transaction.mjs';
 import { fileSummary } from '../lib/channel-mac-format.mjs';
 
 const REVISION = 'd81c75a6c8862fe669f1743c696a8cdbc56ac005';
@@ -225,7 +225,7 @@ async function fixture(t) {
   return { root, ctx, stage, initialize, inject, containers, images, trace, adapter, publish };
 }
 
-test('远端启动贯穿实际核心 ZIP、原子站点、模拟 Compose 和跨渠道复用，保留旧服务', async t => {
+test('远端只接收下载记录，贯穿预约、原子站点、模拟 Compose 和跨渠道复用，保留旧服务', async t => {
   const { root, initialize, adapter, containers, trace } = await fixture(t);
   const { stage, evidence } = initialize;
   await chmod(root, 0o700);
@@ -237,16 +237,8 @@ test('远端启动贯穿实际核心 ZIP、原子站点、模拟 Compose 和跨�
   const dir = join(stage, 'versions/1');
   await file(join(dir, 'index.html'), 'entry');
   await file(join(dir, 'index.json'), JSON.stringify({ schema: 1, build: 1, files: [{ path: 'index.html', ...fileSummary(join(dir, 'index.html')) }] }));
-  const payloads = {};
-  for (const arch of ['arm64', 'x64']) {
-    const core = { schema: 1, data: 1, build: 1, site: SITE, arch };
-    const folder = join(stage, 'cores/1');
-    await file(join(stage, 'app/files.json'), JSON.stringify({ core }));
-    await mkdir(folder, { recursive: true });
-    const archive = join(folder, `${arch}.zip`);
-    execFileSync('/usr/bin/zip', ['-q', '-X', archive, 'app/files.json'], { cwd: stage });
-    payloads[arch] = fileSummary(archive);
-  }
+  const asset = text => ({ sha256: createHash('sha256').update(text).digest('hex'), bytes: text.length });
+  const payloads = { arm64: asset('arm64'), x64: asset('x64') };
   const inputs = { pwa: SHA, relay: SHA, host: SHA };
   const component = { input: SHA, outer: 4, id: 1 };
   const peer = { ...component, control: 1, session: 2 };
@@ -254,17 +246,40 @@ test('远端启动贯穿实际核心 ZIP、原子站点、模拟 Compose 和跨�
     relay: { ...component, imageSha256: relayImage(1).slice(7) }, host: { ...peer, data: 1, payloads } };
   const options = { state: null, inputs, sha: REVISION, channel: 'preview' };
   const proof = { binding: { mode: 'fast', tree: REVISION, commands: [['pnpm', 'test']] }, status: 'passed' };
-  const job = { options, initialize: true, builds, plan: planChannel(options), evidence: { ...evidence, proof, tree: REVISION,
-    platform: deploymentInfo(root).platform, gate: { tree: REVISION, sha: REVISION, channel: 'preview' } } };
-  const first = await activateJob(root, stage, job, adapter);
+  async function run(stage, options, compiled, promoteGeneration) {
+    const job = `job-${randomUUID()}`;
+    await mkdir(join(root, job), { mode: 0o700 });
+    const { channel, sha } = options;
+    const repo = channel === 'preview' ? 'yefengr/pi-deck' : 'yefengr/pi-air';
+    const plan = planChannel(options);
+    const { generation, version, mode } = plan;
+    const download = { host: 1, channel, sha, version, arm64: asset(`${channel}-arm64`), x64: asset(`${channel}-x64`) };
+    const spec = { job, options, initialize: !options.state, builds: compiled, plan, promoteGeneration, download,
+      evidence: { ...evidence, githubAuthorized: true, proof: { ...proof, binding: { ...proof.binding, mode } },
+        tree: REVISION, platform: deploymentInfo(root).platform, gate: { repo, mode: 'full', tree: REVISION, sha, channel } } };
+    assert.equal(reserveJob(root, stage, spec).status, 'reserved');
+    assert.equal(channelReceipt(root, generation).job, job);
+    const github = { id: generation, sha, repo, tag: `air-v${version}`, prerelease: channel === 'preview', download };
+    spec.evidence.github = github;
+    let accepted = false;
+    const receipt = await activateJob(root, stage, spec, adapter, () => {
+      accepted = channelReceipt(root, generation).status === 'pending';
+    });
+    assert.ok(accepted);
+    assert.deepEqual(channelReceipt(root, generation).github, github);
+    assert.equal(deploymentInfo(root).pending, undefined);
+    return receipt;
+  }
+  const first = await run(stage, options, builds);
   assert.equal(first.status, 'success', JSON.stringify(first));
   const sourceRecord = findPreview(root, 1);
-  const stable = { ...options, state: deploymentInfo(root).state, channel: 'stable', sourceRecord, promote: sourceRecord.version };
-  const second = await activateJob(root, await mkdtemp(join(root, 'stable-')), { options: stable, initialize: false, builds: {},
-    plan: planChannel(stable), promoteGeneration: 1, evidence: { ...job.evidence, gate: { ...job.evidence.gate, channel: 'stable' },
-      proof: { ...proof, binding: { ...proof.binding, mode: 'standard' } } } }, adapter);
+  const { state, floor } = deploymentInfo(root);
+  const stable = { ...options, state, floor, channel: 'stable', sourceRecord, promote: sourceRecord.version };
+  const second = await run(await mkdtemp(join(root, 'stable-')), stable, {}, 1);
   assert.equal(second.status, 'success', JSON.stringify(second));
   assert.equal(deploymentInfo(root).state.catalog.downloads.length, 2);
+  assert.ok(!(await readdir(join(root, 'private'))).includes('cores'));
+  assert.ok(!(await readdir(join(root, 'web'))).includes('downloads'));
   assert.equal(containers.get('pi-air-relay').State.Running, true);
   assert.equal(trace.filter(item => item.startsWith('create:pi-air-channels-air-relay')).length, 1);
 });

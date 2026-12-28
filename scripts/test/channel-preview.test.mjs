@@ -32,6 +32,12 @@ test('预演针对本地 origin/main，不读取工作区或写入仓库，损�
   const first = run('--bootstrap-rc2');
   assert.equal(first.version, '1.0.0-rc.3');
   assert.equal(first.sha, sha);
+  const floorPath = join(root, 'floor.json');
+  writeFileSync(floorPath, JSON.stringify({ generation: 1, versionWater: { preview: first.version }, highWater: { pwa: 1, host: 1, relay: 1 } }));
+  const afterAbandon = run('--bootstrap-rc2', '--floor', floorPath);
+  assert.equal(afterAbandon.version, '1.0.0-rc.4');
+  assert.equal(afterAbandon.generation, 2);
+  assert.equal(afterAbandon.components.host.id, 2);
   const inputs = Object.fromEntries(Object.entries(first.components).map(([name, build]) => [name, build.input]));
   const asset = { sha256: 'a'.repeat(64), bytes: 1 };
   const files = { arm64: asset, x64: asset };
@@ -42,7 +48,7 @@ test('预演针对本地 origin/main，不读取工作区或写入仓库，损�
       pwa: { ...peer, cache: 1, indexSha256: asset.sha256, input: inputs.pwa },
       relay: { id: 1, outer: 4, imageSha256: asset.sha256, input: inputs.relay },
     },
-    download: { host: 1, channel: 'preview', ...files },
+    download: { host: 1, channel: 'preview', version: first.version, sha, ...files },
   });
   writeFileSync(statePath, JSON.stringify(state));
   const status = git('status', '--short');
@@ -54,6 +60,9 @@ test('预演针对本地 origin/main，不读取工作区或写入仓库，损�
   assert.equal(git('show-ref'), `${sha} refs/remotes/origin/main`);
   assert.throws(() => run('--state', statePath, '--bootstrap-rc2'));
   assert.throws(() => run('--state', statePath, '--channel', 'stable', '--promote', '1.0.0-rc.2'));
+  const oldDownload = { host: 1, channel: 'preview', ...files };
+  writeFileSync(statePath, JSON.stringify({ ...state, catalog: { ...state.catalog, downloads: [oldDownload] } }));
+  assert.throws(() => run('--state', statePath), /Invalid release catalog/u);
   for (const invalid of ['null', '{}', 'not-json']) {
     writeFileSync(statePath, invalid);
     assert.throws(() => run('--state', statePath));

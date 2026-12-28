@@ -7,7 +7,7 @@ import { need } from './channel-transaction-files.mjs';
 
 const control = fileURLToPath(new URL('../../', import.meta.url));
 const sshFlags = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=10'];
-const modules = ['air-mac', 'release-host', 'channel-mac-format', 'channel-mac-bundle', 'channel-mac-probe',
+const modules = ['air-mac', 'release-host', 'channel-mac-format', 'channel-reservation',
   'channel-remote', 'channel-nginx', 'channel-plan', 'channel-transaction', 'channel-transaction-state', 'channel-transaction-files',
   'channel-docker', 'channel-docker-files', 'channel-docker-engine', 'channel-docker-probe'];
 
@@ -43,12 +43,21 @@ export function prepareController(folder) {
   cpSync(realpathSync(join(control, 'packages/protocol/node_modules/zod')), join(protocol, 'node_modules/zod'), { recursive: true });
 }
 
-function checkTree(folder) {
+const stageEntries = new Set(['shell', 'versions', 'relay.tar', 'site.tar']);
+export const isJob = id => typeof id === 'string' && /^job-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(id);
+
+function checkTree(folder, stage) {
+  const base = lstatSync(folder);
+  need(base.isDirectory() && base.uid === process.getuid(), '拒绝上传异常目录');
   for (const entry of readdirSync(folder, { withFileTypes: true })) {
+    if (stage) {
+      need(folder !== stage || stageEntries.has(entry.name) && entry.isFile() === entry.name.endsWith('.tar'), '站点候选含未授权产物');
+      need(!/^(?:cores|downloads)$|\.zip$/iu.test(entry.name), '站点不接收安装包');
+    }
     const path = join(folder, entry.name);
     const stat = lstatSync(path);
     need(stat.uid === process.getuid() && (stat.isDirectory() || stat.isFile() && stat.nlink === 1), '拒绝上传链接或异常文件');
-    if (stat.isDirectory()) checkTree(path);
+    if (stat.isDirectory()) checkTree(path, stage);
   }
 }
 
@@ -58,8 +67,10 @@ export async function channelServer({ target, scratch, execute = run }) {
   const root = '/home/deploy/pi-air-channels';
   const path = `${root}/${job}`;
   const bundle = join(scratch, job);
-  const ssh = command => execute('ssh', ['-T', ...sshFlags, target, command]);
-  const copy = (files, remote) => execute('scp', ['-q', '-p', '-r', ...sshFlags, '--', ...files, `${target}:${remote}/`]);
+  // 即使用户在 SSH 配置中启用了 SendEnv，也不把本机 gh 环境交给传输进程。
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:GH|GITHUB)_/u.test(key)));
+  const ssh = command => execute('ssh', ['-T', ...sshFlags, target, command], { env });
+  const copy = (files, remote) => execute('scp', ['-q', '-p', '-r', ...sshFlags, '--', ...files, `${target}:${remote}/`], { env });
   const invoke = `cd ${path} && node scripts/lib/channel-remote.mjs`;
   prepareController(bundle);
   checkTree(bundle);
@@ -70,27 +81,33 @@ export async function channelServer({ target, scratch, execute = run }) {
     await ssh(`rm -rf -- ${path}`);
     throw new Error('控制端上传失败，未开始发布');
   }
-  const read = async (action, generation) => {
-    need(generation === undefined || Number.isSafeInteger(generation) && generation > 0, '无效发布代次');
-    const data = JSON.parse(await ssh(`${invoke} ${action} ${generation ?? ''}`));
+  const read = async (action, argument) => {
+    need(action === 'abandon' ? isJob(argument) : argument === undefined || Number.isSafeInteger(argument) && argument > 0,
+      '无效发布任务或代次');
+    const data = JSON.parse(await ssh(`${invoke} ${action} ${argument ?? ''}`));
     need(data?.status !== 'unconfirmed', '未能确认远端状态');
     return data;
   };
   return {
-    inspect: generation => read('inspect', generation), receipt: generation => read('receipt', generation),
+    job, inspect: generation => read('inspect', generation), receipt: generation => read('receipt', generation),
+    reserve: () => read('reserve'), abandon: id => read('abandon', id),
     async upload(stage, specification) {
       need(stage === join(scratch, 'stage') && !detached, '私有候选位置无效');
-      checkTree(stage);
+      checkTree(stage, stage);
       chmodSync(stage, 0o700);
       const file = join(bundle, 'job.json');
-      writeFileSync(file, JSON.stringify(specification), { mode: 0o600, flag: 'wx' });
+      writeFileSync(file, JSON.stringify({ ...specification, job }), { mode: 0o600, flag: 'wx' });
       await copy([file, stage], path);
     },
-    async start() {
+    async start(github) {
       need(!detached, '禁止重复启动');
+      const file = join(bundle, 'github.json');
+      writeFileSync(file, JSON.stringify(github), { mode: 0o600, flag: 'wx' });
+      await copy([file], path);
+      // 应答丢失时也不能删除可能已由后台任务接管的目录。
       detached = true;
-      // SSH 仅授权启动一次。退出码不当作上线成功，后续用公开代次取证。
-      await ssh(`set -eu; cd ${path}; umask 077; mkdir started; nohup node scripts/lib/channel-remote.mjs activate </dev/null >operation.log 2>&1 &`);
+      const result = await read('start');
+      need(result?.status === 'dispatched' && result.job === job, '远端接管未确认，请查发布回执');
       return job;
     },
     async close() {

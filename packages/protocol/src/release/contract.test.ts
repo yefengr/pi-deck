@@ -3,12 +3,15 @@ import {
   RELEASE_WINDOW,
   compareProductVersions,
   decodeCatalog,
-  downloadPath,
+  downloadName,
+  downloadUrl,
   parseCatalog,
   parseProductVersion,
+  releaseTag,
   selectRelay,
   type ReleaseCatalog,
   type ReleaseChannel,
+  type ReleaseRepository,
 } from "./index.js";
 
 const commit = "a".repeat(40);
@@ -47,9 +50,9 @@ function makeCatalog(): ReleaseCatalog {
       ],
     },
     downloads: [
-      { host: 3, channel: "stable", ...architectures },
-      { host: 4, channel: "preview", ...architectures },
-      { host: 3, channel: "preview", ...architectures },
+      { host: 3, channel: "stable", version: "1.0.0", sha: commit, ...architectures },
+      { host: 4, channel: "preview", version: "1.0.0-rc.2", sha: commit, ...architectures },
+      { host: 3, channel: "preview", version: "1.0.0-rc.1", sha: commit, ...architectures },
     ],
   };
 }
@@ -104,6 +107,25 @@ describe("发布目录", () => {
     catalog.downloads = [stableDownload];
     expect(parseCatalog(catalog)).toEqual(catalog);
     catalog.channels.stable.unshift({ ...entry, version: `1.0.${RELEASE_WINDOW}` });
+    expect(() => parseCatalog(catalog)).toThrow(invalidCatalog);
+
+    // 承载版本刚被移出完整窗口，后续产品仍可引用原附件。
+    catalog.channels.stable.pop();
+    expect(parseCatalog(catalog)).toEqual(catalog);
+    catalog.channels.stable.pop();
+    expect(() => parseCatalog(catalog)).toThrow(invalidCatalog);
+  });
+
+  it("不同 Host 的下载对不能声称由同一窗口外版本承载", () => {
+    const catalog = makeCatalog();
+    const [current, previous] = catalog.channels.preview;
+    catalog.channels.preview = Array.from({ length: RELEASE_WINDOW }, (_, i) => ({
+      ...(i === 1 ? previous : current), version: `1.0.0-rc.${10 - i}`,
+    }));
+    catalog.builds.pwa.shift();
+    catalog.builds.relay.shift();
+    expect(parseCatalog(catalog)).toEqual(catalog);
+    catalog.downloads[2].version = catalog.downloads[1].version;
     expect(() => parseCatalog(catalog)).toThrow(invalidCatalog);
   });
 
@@ -164,6 +186,13 @@ describe("发布目录", () => {
     ["重复下载对", (c) => { c.downloads[0] = c.downloads[1]; }],
     ["额外下载对", (c) => { c.downloads[0].host = 4; }],
     ["脏下载引用", (c) => { c.downloads[0].host = 42; }],
+    ["下载承载版本跨渠道", (c) => { c.downloads[0].version = "1.0.0-rc.1"; }],
+    ["下载承载版本不合法", (c) => { c.downloads[0].version = "../1.0.0"; }],
+    ["下载承载晚于任一引用", (c) => { c.downloads[2].version = "1.0.0-rc.10"; }],
+    ["窗口未满时承载版本缺失", (c) => { c.downloads[2].version = "0.9.9-rc.1"; }],
+    ["下载承载的 Host 不符", (c) => { c.downloads[1].version = "1.0.0-rc.1"; }],
+    ["下载承载的 SHA 不符", (c) => { c.downloads[2].sha = "c".repeat(40); }],
+    ["下载承载的 SHA 格式无效", (c) => { c.downloads[2].sha = "0".repeat(40); }],
     ["非正代次", (c) => { c.generation = 0; }],
     ["不安全构建号", (c) => { c.builds.host[0].id = Number.MAX_SAFE_INTEGER + 1; }],
     ["小数格式号", (c) => { c.builds.pwa[0].cache = 1.5; }],
@@ -186,12 +215,16 @@ describe("发布目录", () => {
     const catalog = makeCatalog();
     const missingCore = { ...catalog.builds.host[0], payloads: { arm64: archive } };
     expect(() => parseCatalog({ ...catalog, builds: { ...catalog.builds, host: [missingCore, catalog.builds.host[1]] } })).toThrow(invalidCatalog);
-    const missingDownload = { host: 3, channel: "stable", x64: archive };
-    expect(() => parseCatalog({ ...catalog, downloads: [missingDownload, ...catalog.downloads.slice(1)] })).toThrow(invalidCatalog);
+    const { host, channel, version, sha } = catalog.downloads[0];
+    const missingArch = { host, channel, version, sha, x64: archive };
+    const changeDownload = (download: unknown) => parseCatalog({ ...catalog, downloads: [download, ...catalog.downloads.slice(1)] });
+    expect(() => changeDownload(missingArch)).toThrow(invalidCatalog);
+    expect(() => changeDownload({ host, channel, ...architectures })).toThrow(invalidCatalog);
+    expect(() => changeDownload({ ...catalog.downloads[0], url: "https://github.com/test.zip" })).toThrow(invalidCatalog);
   });
 });
 
-describe("发布选路与下载路径", () => {
+describe("发布选路与 GitHub 下载链接", () => {
   it("选本渠道最新匹配记录，忽略构建数组顺序和编号大小，不跨渠道", () => {
     const catalog = parseCatalog(makeCatalog());
     expect(selectRelay(catalog, "preview", 4)?.id).toBe(1);
@@ -203,11 +236,28 @@ describe("发布选路与下载路径", () => {
     expect(() => selectRelay(catalog, "nightly" as ReleaseChannel, 4)).toThrow("Invalid release route");
   });
 
-  it("只生成经约束的站内双架构路径", () => {
-    expect(downloadPath(42, "preview", "arm64")).toBe("/downloads/42/preview/arm64.zip");
-    expect(downloadPath(Number.MAX_SAFE_INTEGER, "stable", "x64")).toBe("/downloads/9007199254740991/stable/x64.zip");
-    expect(() => downloadPath(0, "stable", "x64")).toThrow("Invalid release download path");
-    expect(() => downloadPath(1, "../x" as ReleaseChannel, "x64")).toThrow("Invalid release download path");
-    expect(() => downloadPath(1, "stable", "../x" as "x64")).toThrow("Invalid release download path");
+  it("按实际承载版本为两个仓库派生双架构 HTTPS 直链", () => {
+    const [stable, , preview] = parseCatalog(makeCatalog()).downloads;
+    expect(releaseTag(preview.version)).toBe("air-v1.0.0-rc.1");
+    expect(releaseTag(stable.version)).toBe("air-v1.0.0");
+    expect(downloadName(preview, "arm64")).toBe("pi-air-host-3-preview-darwin-arm64.zip");
+    expect(downloadName({ host: Number.MAX_SAFE_INTEGER, channel: "stable" }, "x64"))
+      .toBe("pi-air-host-9007199254740991-stable-darwin-x64.zip");
+    expect(downloadUrl("yefengr/pi-deck", preview, "arm64"))
+      .toBe("https://github.com/yefengr/pi-deck/releases/download/air-v1.0.0-rc.1/pi-air-host-3-preview-darwin-arm64.zip");
+    for (const repo of ["yefengr/pi-air", "yefengr/pi-deck"] as const) {
+      expect(downloadUrl(repo, stable, "x64"))
+        .toBe(`https://github.com/${repo}/releases/download/air-v1.0.0/pi-air-host-3-stable-darwin-x64.zip`);
+    }
+  });
+
+  it("运行时拒绝版本、仓库、渠道、构建号和架构中的无效值", () => {
+    const [stable] = makeCatalog().downloads;
+    expect(() => releaseTag("1.0.0#tag")).toThrow("Invalid product version");
+    expect(() => downloadName({ host: 0, channel: "stable" }, "x64")).toThrow("Invalid release download");
+    expect(() => downloadName({ host: 1, channel: "../x" as ReleaseChannel }, "x64")).toThrow("Invalid release download");
+    expect(() => downloadUrl("other/pi-deck" as ReleaseRepository, stable, "x64")).toThrow("Invalid release repository");
+    expect(() => downloadUrl("yefengr/pi-deck", stable, "../x" as "x64")).toThrow("Invalid release download");
+    expect(() => downloadUrl("yefengr/pi-air", { ...stable, version: "1.0.0-rc.1" }, "arm64")).toThrow("Invalid release download");
   });
 });

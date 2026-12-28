@@ -4,7 +4,7 @@ import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
-import { decodeCatalog, downloadPath } from '../../packages/protocol/dist/release/index.js';
+import { decodeCatalog } from '../../packages/protocol/dist/release/index.js';
 import { fileProof, frozenAsset, hashBytes, readBounded, requireDocker, SHA256, SHELL_FILES, validId } from './channel-docker-files.mjs';
 
 const INDEX_LIMIT = 1024 * 1024;
@@ -12,27 +12,24 @@ const CATALOG_LIMIT = 128 * 1024;
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const PARALLEL = 6;
 const STATIC_TIMEOUT = 12_000;
-const ZIP_TIMEOUT = 120_000;
 const STARTUP_TIMEOUT = 20_000;
 const CATALOG_PATH = '/releases/catalog.json';
-const ARCHITECTURES = ['arm64', 'x64'];
 const mime = (headers, expected) => headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase() === expected;
 const cacheHas = (headers, flag) => headers['cache-control']?.toLowerCase().split(/\s*,\s*/).includes(flag);
 
 class ProbeUnavailable extends Error {}
 
 // HTTP 和 WS 均直连固定来源，不走代理、重定向或 TLS 降级。仅保留受约束的响应体。
-function originProbe(origin, timeouts) {
+function originProbe(origin, timeout) {
   const secure = new URL(origin).protocol === 'https:';
   const Agent = secure ? HttpsAgent : HttpAgent;
   const request = secure ? httpsRequest : httpRequest;
   const agent = new Agent({ keepAlive: true, maxSockets: PARALLEL });
 
-  async function get(path, { maxBytes, bytes, sha256, type, cache, returnBody = false, zip = false,
-    status = 200, waitStatus }) {
+  async function get(path, { maxBytes, bytes, sha256, type, cache, returnBody = false, status = 200, waitStatus }) {
     const limit = bytes ?? maxBytes;
     return new Promise((resolve, reject) => {
-      const signal = AbortSignal.timeout(zip ? timeouts.zip : timeouts.normal);
+      const signal = AbortSignal.timeout(timeout);
       const req = request(origin + path, { agent, signal, rejectUnauthorized: true, headers: { 'accept-encoding': 'identity' } });
       req.once('error', () => reject(new ProbeUnavailable(`验活连接失败：${path}`)));
       req.once('response', async res => {
@@ -73,7 +70,7 @@ function originProbe(origin, timeouts) {
       const key = randomBytes(16).toString('base64');
       // SHA-1 在此只用于 RFC 6455 握手互操作，不用于产物或授权校验。
       const expected = createHash('sha1').update(key + WS_GUID).digest('base64');
-      const req = request(origin + path, { agent: false, rejectUnauthorized: true, signal: AbortSignal.timeout(timeouts.normal),
+      const req = request(origin + path, { agent: false, rejectUnauthorized: true, signal: AbortSignal.timeout(timeout),
         headers: { Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Key': key, 'Sec-WebSocket-Version': '13' } });
       req.once('error', () => reject(new ProbeUnavailable(`WebSocket 验活连接失败：${path}`)));
       req.once('response', res => {
@@ -160,16 +157,13 @@ async function checkProduct(client, catalog, plan) {
   const selected = catalog.channels[plan.channel]?.[0];
   requireDocker(selected?.version === plan.version && selected.sha === plan.sha, '验活产品不匹配');
   const pwa = catalog.builds.pwa.find(build => build.id === selected.pwa);
-  const download = catalog.downloads.find(file => file.host === selected.host && file.channel === plan.channel);
-  requireDocker(pwa && download, '验活产品缺少配套产物');
+  requireDocker(pwa, '验活产品缺少配套 PWA');
   const dir = `/versions/${pwa.id}/`;
   const index = await client.get(`${dir}index.json`, {
     maxBytes: INDEX_LIMIT, sha256: pwa.indexSha256, type: 'application/json', cache: 'immutable', returnBody: true,
   });
   const resources = indexFiles(index, pwa.id).map(({ path, ...proof }) => [`${dir}${path}`, { ...proof,
     ...(path === 'index.html' ? { type: 'text/html', cache: 'no-cache' } : { cache: 'immutable' }) }]);
-  for (const arch of ARCHITECTURES) resources.push([downloadPath(selected.host, plan.channel, arch),
-    { ...download[arch], type: 'application/zip', cache: 'immutable', zip: true }]);
   await concurrent(resources, ([path, proof]) => client.get(path, proof));
 }
 
@@ -180,9 +174,9 @@ async function checkRelay(client, prefix) {
   await client.ws(prefix);
 }
 
-export function createChannelProbes({ normal = STATIC_TIMEOUT, zip = ZIP_TIMEOUT, startup = STARTUP_TIMEOUT } = {}) {
+export function createChannelProbes({ normal = STATIC_TIMEOUT, startup = STARTUP_TIMEOUT } = {}) {
   async function atOrigin(origin, run) {
-    const client = originProbe(origin, { normal, zip });
+    const client = originProbe(origin, normal);
     try { await run(client); }
     finally { client.close(); }
   }

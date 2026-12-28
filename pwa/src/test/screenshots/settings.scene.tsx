@@ -47,16 +47,21 @@ for (const layout of ["desktop", "mobile"] as const) {
     const base = { id: 3, input: "1".repeat(64), outer: 4 };
     const peer = { ...base, control: 1, session: 2 };
     const record = { pwa: 3, host: 3, relay: 3, sha: "a".repeat(40) };
-    const stable = { ...record, version: "1.0.0" };
+    const carrier = { ...record, version: "1.0.0" };
+    const stable = { ...record, version: "1.0.1", sha: "b".repeat(40) };
+    const preview = { ...record, version: "1.0.0-rc.5" };
     const payloads = {
       arm64: { sha256: "fa42c5de9013786b".repeat(4), bytes: 78_500_000 },
       x64: { sha256: "d3ba5fd91234e076".repeat(4), bytes: 79_600_000 },
     };
     const indexSha256 = "3".repeat(64);
     const catalog = parseCatalog({ schema: 1, generation: 5,
-      channels: { stable: [stable], preview: [{ ...record, version: "1.0.0-rc.5" }] },
+      channels: { stable: [stable, carrier], preview: [preview] },
       builds: { pwa: [{ ...peer, cache: 1, indexSha256 }], relay: [{ ...base, imageSha256: "4".repeat(64) }], host: [{ ...peer, data: 1, payloads }] },
-      downloads: ["preview", "stable"].map(channel => ({ channel, host: 3, ...payloads })),
+      downloads: [
+        { channel: "preview", host: preview.host, version: preview.version, sha: preview.sha, ...payloads },
+        { channel: "stable", host: carrier.host, version: carrier.version, sha: carrier.sha, ...payloads },
+      ],
     });
     const runtime: ReleaseRuntime = { catalog, offline: true, check: async () => catalog, select: async () => { throw new Error("仅供展示"); },
       selection: { ...stable, channel: "stable", cache: 1, generation: 5, cacheName: "demo", indexSha256 } };
@@ -65,7 +70,8 @@ for (const layout of ["desktop", "mobile"] as const) {
     vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => input === "/relay/3/health" ? Promise.resolve(new Response("OK")) : original(input, init));
     try {
       const screen = await openSettings(layout);
-      await expect.element(screen.getByRole("link", { name: "Apple 芯片 · 75 MB" })).toBeVisible();
+      await expect.element(screen.getByText("GitHub Releases · air-v1.0.0", { exact: true })).toBeVisible();
+      await expect.element(screen.getByRole("link", { name: "Apple 芯片 · 78,500,000 B" })).toBeVisible();
       await scrollSettingsSection(layout, "版本与下载");
       if (layout === "desktop") await captureScene("desktop-channel-release");
       else await captureScene("mobile-channel-release");

@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { expect } from "playwright/test";
-import { downloadPath } from "@pi-air/protocol/release";
-import { sha256 } from "./channel-smoke-site.mjs";
+import { downloadName, downloadUrl, releaseTag } from "@pi-air/protocol/release";
+import { RELEASE_REPO } from "../src/release/repository.ts";
+import { fixtureZip, sha256 } from "./channel-smoke-site.mjs";
 
 export const SETTINGS = "/app/settings";
 export const PREVIEW = "Preview";
 export const STABLE_LABEL = "Stable";
 export const SWITCH_FAILED = /切换失败|Couldn't switch/;
 export const PANEL = page => page.getByTestId("air-release");
+export const downloadGroup = (page, version) => page.locator(`[data-release-download-version="${version}"]`);
 
 export async function openPage(context, url) {
   const page = await context.newPage();
@@ -66,19 +68,51 @@ export async function checkNow(page, message = /检查完成|Check complete/) {
   await expect(PANEL(page).getByRole("status")).toHaveText(message);
 }
 
-export async function expectDownloads(page, site, id, channel, version) {
+export async function expectDownloads(group, site, host, channel, version) {
+  const entry = site.catalog().downloads.find(row => row.host === host && row.channel === channel);
+  assert.equal(entry?.version, version, "夹具必须指向预期的承载版本");
+  await expect(group.getByText(`GitHub Releases · ${releaseTag(version)}`, { exact: true })).toBeVisible();
+  await expect(group.getByRole("link")).toHaveCount(2);
   for (const arch of ["arm64", "x64"]) {
-    const entry = site.catalog().downloads.find(row => row.host === id && row.channel === channel)[arch];
-    const link = PANEL(page).locator(`a[href="${downloadPath(id, channel, arch)}"]`);
+    const link = group.locator(`a[href="${downloadUrl(RELEASE_REPO, entry, arch)}"]`);
     await expect(link).toBeVisible();
-    await expect(PANEL(page).getByText(`SHA-256: ${entry.sha256}`, { exact: true })).toBeVisible();
-    const [download] = await Promise.all([page.waitForEvent("download"), link.click()]);
-    assert.equal(download.url(), site.origin + downloadPath(id, channel, arch));
-    assert.match(download.suggestedFilename(), new RegExp(`${arch}\\.zip$`));
-    const bytes = await readFile(await download.path());
-    assert.equal(bytes.length, entry.bytes, `下载 ${version} ${arch} 长度错误`);
-    assert.equal(sha256(bytes), entry.sha256, `下载 ${version} ${arch} 摘要错误`);
+    await expect(link).toContainText(`${entry[arch].bytes.toLocaleString("zh-CN")} B`);
+    await expect(link).toHaveAttribute("referrerpolicy", "no-referrer");
+    assert.ok(await link.evaluate(a => a.getBoundingClientRect().height >= 44), "安装包下载链接应保留 44px 点击区域");
+    await expect(link).not.toHaveAttribute("download");
+    await expect(group.getByText(`SHA-256: ${entry[arch].sha256}`, { exact: true })).toBeVisible();
+    const bytes = await clickDownload(link, entry, arch);
+    assert.equal(bytes.length, entry[arch].bytes, `下载 ${version} ${arch} 长度错误`);
+    assert.equal(sha256(bytes), entry[arch].sha256, `下载 ${version} ${arch} 摘要错误`);
   }
+}
+
+async function clickDownload(link, entry, arch) {
+  const page = link.page();
+  const url = downloadUrl(RELEASE_REPO, entry, arch);
+  const name = downloadName(entry, arch);
+  const requests = [];
+  const fulfill = async route => {
+    const request = route.request();
+    requests.push({ headers: await request.allHeaders(), method: request.method(), navigation: request.isNavigationRequest() });
+    await route.fulfill({ body: fixtureZip(entry.host, entry.channel, arch), headers: {
+      "Content-Type": "application/zip",
+      "Content-Disposition": `attachment; filename="${name}"`,
+    } });
+  };
+  // 仅当前实际点击的外链可由夹具响应，其余外站请求都由 context 拒绝。
+  await page.route(url, fulfill);
+  try {
+    const [download] = await Promise.all([page.waitForEvent("download"), link.click()]);
+    assert.equal(download.url(), url);
+    assert.equal(download.suggestedFilename(), name);
+    assert.equal(requests.length, 1);
+    const [{ headers, method, navigation }] = requests;
+    assert.equal(method, "GET");
+    assert(navigation, "下载必须是普通外链导航");
+    assert(!headers.referer && !headers.authorization && !headers.cookie, "外链请求不得携带来源或凭据");
+    return await readFile(await download.path());
+  } finally { await page.unroute(url, fulfill); }
 }
 
 export async function expectSingleVersionCache(page, selection) {

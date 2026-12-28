@@ -5,7 +5,7 @@ import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import {
   SETTINGS, PANEL, PREVIEW, STABLE_LABEL, SWITCH_FAILED, checkNow, clickConfirm, closeEveryPage,
-  expectDownloads, expectSelection, expectSingleVersionCache, openPage, switchButton, withOffline,
+  downloadGroup, expectDownloads, expectSelection, expectSingleVersionCache, openPage, switchButton, withOffline,
 } from "./channel-smoke-browser.mjs";
 import { legacyMigration, legacyOffline, legacyWithoutWorker } from "./channel-smoke-legacy.mjs";
 import { CATALOG, FIRST_PREVIEW, NEXT_PREVIEW, STABLE, startSite } from "./channel-smoke-site.mjs";
@@ -29,7 +29,8 @@ async function cacheAndSwitch(context, site) {
   let page = await openPage(context, url);
   const original = await expectSelection(page, PREVIEW, FIRST_PREVIEW, 1, true);
   assert.equal((await storageSnapshot(page)).pairing.device, undefined);
-  await expectDownloads(page, site, 1, "preview", FIRST_PREVIEW);
+  await expectDownloads(downloadGroup(page, FIRST_PREVIEW), site, 1, "preview", FIRST_PREVIEW);
+  assert.equal((await context.request.get(`${site.origin}/downloads/1/preview/arm64.zip`, { maxRedirects: 0 })).status(), 404);
 
   site.state.revision = 2;
   await checkNow(page);
@@ -87,9 +88,10 @@ async function cacheAndSwitch(context, site) {
     await expectSelection(page, PREVIEW, NEXT_PREVIEW, 2, true);
   });
   await checkNow(page, /已是最新版本|You're up to date/);
+  await expectDownloads(downloadGroup(page, NEXT_PREVIEW), site, 1, "preview", FIRST_PREVIEW);
   await expect(PANEL(page).getByRole("button", { name: OTHER_VERSIONS })).toBeVisible();
   await PANEL(page).getByRole("button", { name: OTHER_VERSIONS }).click();
-  await expectDownloads(page, site, 1, "preview", FIRST_PREVIEW);
+  await expectDownloads(downloadGroup(page, FIRST_PREVIEW), site, 1, "preview", FIRST_PREVIEW);
   await seedCaches(page);
   await clickConfirm(switchButton(page, FIRST_PREVIEW), true);
   const rolledBack = await expectSelection(page, PREVIEW, FIRST_PREVIEW, 1, true);
@@ -101,7 +103,7 @@ async function cacheAndSwitch(context, site) {
   const stable = await expectSelection(page, STABLE_LABEL, STABLE, 3, true);
   assert.equal(stable.generation, rolledBack.generation + 1);
   expectCaches(await storageSnapshot(page), true);
-  await expectDownloads(page, site, 3, "stable", STABLE);
+  await expectDownloads(downloadGroup(page, STABLE), site, 1, "stable", STABLE);
 }
 
 async function retiredVersion(context, site) {
@@ -109,14 +111,18 @@ async function retiredVersion(context, site) {
   let page = await openPage(context, url);
   const original = await expectSelection(page, PREVIEW, FIRST_PREVIEW, 1, true);
   site.state.revision = 3;
+  await checkNow(page);
+  assert(!site.catalog().channels.preview.some(({ version }) => version === FIRST_PREVIEW));
+  await expectDownloads(downloadGroup(page, FIRST_PREVIEW), site, 1, "preview", FIRST_PREVIEW);
+  site.state.revision = 4;
   for (const path of ["/versions/1/index.json", "/versions/1/missing.js", "/downloads/1/preview/arm64.zip"]) {
-    assert.equal((await context.request.get(site.origin + path)).status(), 404);
+    assert.equal((await context.request.get(site.origin + path, { maxRedirects: 0 })).status(), 404);
   }
   await closeEveryPage(context);
   page = await openPage(context, url);
   assert.deepEqual(await expectSelection(page, PREVIEW, FIRST_PREVIEW, 1, true), original);
   await expect(PANEL(page).getByText(/安装包已下架|This download is no longer available/)).toBeVisible();
-  await expect(PANEL(page).locator('a[href^="/downloads/1/"]')).toHaveCount(0);
+  await expect(PANEL(page).getByRole("link")).toHaveCount(0);
   await closeEveryPage(context);
   await withOffline(context, site, async () => {
     const reopened = await openPage(context, url);
@@ -134,7 +140,7 @@ async function noWorkerColdStart(context, site) {
   const page = await openPage(context, site.origin + SETTINGS);
   await expectSelection(page, STABLE_LABEL, STABLE, 3, false);
   await expect(PANEL(page).getByText(/无法离线启动|internet connection is required/)).toBeVisible();
-  await expectDownloads(page, site, 3, "stable", STABLE);
+  await expectDownloads(downloadGroup(page, STABLE), site, 1, "stable", STABLE);
   await closeEveryPage(context);
   await withOffline(context, site, async () => {
     const offline = await context.newPage();
@@ -146,7 +152,7 @@ async function screenshot(context, site, output, name) {
   site.state.revision = 2;
   const page = await openPage(context, site.origin + SETTINGS);
   await expectSelection(page, STABLE_LABEL, STABLE, 3, true);
-  await expect(PANEL(page).locator('a[href$="/x64.zip"]')).toBeVisible();
+  await expect(downloadGroup(page, STABLE).getByRole("link", { name: /^Intel/ })).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   await PANEL(page).evaluate(panel => {
     const view = panel.closest(".pwa-settings-view");
@@ -165,9 +171,19 @@ async function withContext(browser, site, options, operation) {
     serviceWorkers: noWorker ? "block" : "allow", ...view,
   });
   context.setDefaultTimeout(12_000);
+  const outside = [];
   try {
+    await context.route(url => url.origin !== site.origin, async route => {
+      outside.push(new URL(route.request().url()).origin);
+      await route.abort("blockedbyclient");
+    });
+    await context.routeWebSocket(url => url.origin !== site.origin.replace(/^http:/, "ws:"), async socket => {
+      outside.push(new URL(socket.url()).origin);
+      await socket.close();
+    });
     if (noWorker) await context.addInitScript(() => Object.defineProperty(navigator, "serviceWorker", { value: undefined }));
     await operation(context, site);
+    assert.deepEqual(outside, [], "冒烟不应尝试访问外站");
   } finally { await context.close(); }
 }
 

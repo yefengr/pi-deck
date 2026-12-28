@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync,
   rmSync, symlinkSync, writeFileSync,
@@ -9,7 +9,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { planChannel } from '../lib/channel-plan.mjs';
-import { channelReceipt, publishChannel, readChannelState } from '../lib/channel-transaction.mjs';
+import {
+  abandonChannel, channelReceipt, publishChannel, readChannelState, readDistribution, reserveChannel,
+} from '../lib/channel-transaction.mjs';
 
 const summary = data => ({ bytes: Buffer.byteLength(data), sha256: createHash('sha256').update(data).digest('hex') });
 const inputs = Object.fromEntries(['pwa', 'relay', 'host'].map(key => [key, summary(key).sha256]));
@@ -31,20 +33,17 @@ function write(path, data) {
   writeFileSync(path, data);
 }
 
-function packages(stage, path, slug) {
-  return Object.fromEntries(ARCHS.map(arch => {
-    // 事务按目录校验整份 ZIP 的摘要和大小；构建端负责 ZIP 内部格式。
-    const data = `zip fixture ${slug} ${arch}`;
-    write(join(stage, path, `${arch}.zip`), data);
-    return [arch, summary(data)];
-  }));
+function packages(slug) {
+  return Object.fromEntries(ARCHS.map(arch => [arch, summary(`zip fixture ${slug} ${arch}`)]));
 }
 
 function candidate(root, changes = {}) {
   const state = readChannelState(root);
-  const options = { state, inputs, sha, ...changes };
+  const options = { state, floor: readDistribution(root).floor, inputs, sha, ...changes };
   const plan = planChannel(options);
-  const stage = mkdtempSync(join(root, 'stage-'));
+  const job = `job-${randomUUID()}`;
+  const stage = join(root, job, 'stage');
+  mkdirSync(stage, { recursive: true, mode: 0o700 });
   for (const name of SHELL) write(join(stage, 'shell', name), `new shell ${plan.version} ${name}`);
   const builds = {};
   for (const [name, { action, input, id }] of Object.entries(plan.components)) {
@@ -60,17 +59,28 @@ function candidate(root, changes = {}) {
       builds.pwa = { ...base, ...peer, cache: 1, indexSha256: summary(index).sha256 };
     }
     if (name === 'host') builds.host = {
-      ...base, ...peer, data: 1, payloads: packages(stage, `cores/${id}`, `core-${id}`),
+      ...base, ...peer, data: 1, payloads: packages(`core-${id}`),
     };
     if (name === 'relay') builds.relay = { ...base, imageSha256: summary(`relay-${id}`).sha256 };
   }
   const host = plan.components.host.id;
   const channel = plan.channel;
   const download = plan.wrapHost
-    ? { host, channel, ...packages(stage, `downloads/${host}/${channel}`, `download-${host}-${channel}`) }
+    ? { host, channel, version: plan.version, sha: plan.sha, ...packages(`download-${host}-${channel}`) }
     : undefined;
-  return { root, stage, options, plan, artifacts: { builds, download }, initialize: state === null,
-    evidence: { authorized: true, privateMarker: 'fixture-never-public' } };
+  const gate = { repo: channel === 'preview' ? 'yefengr/pi-deck' : 'yefengr/pi-air', channel, sha: plan.sha };
+  return { root, job, stage, options, plan, artifacts: { builds, download }, initialize: state === null,
+    evidence: { authorized: true, githubAuthorized: true, gate, privateMarker: 'fixture-never-public' } };
+}
+
+function reserve(args) {
+  const { plan, evidence, options, artifacts } = args;
+  const reserved = reserveChannel(args);
+  const download = artifacts.download ?? options.state.catalog.downloads.find(item =>
+    item.host === plan.components.host.id && item.channel === plan.channel);
+  evidence.github = { id: plan.generation, repo: evidence.gate.repo, sha: plan.sha, tag: `air-v${plan.version}`,
+    prerelease: plan.channel === 'preview', download };
+  return reserved;
 }
 
 function fake(root, hooks = {}) {
@@ -81,7 +91,7 @@ function fake(root, hooks = {}) {
     assert.equal(ctx.evidence.privateMarker, 'fixture-never-public');
     assert.ok(existsSync(join(root, '.channel-lock')));
     if (method === 'prepare' && ctx.initialize) {
-      assert.equal(current(root), 'generations/1');
+      assert.equal(current(root), `generations/${ctx.plan.generation}`);
       write(join(root, 'web/assets/old.js'), '// RC.2');
       write(join(root, 'web/startup/dark-100x100.png'), 'RC.2');
     }
@@ -92,6 +102,7 @@ function fake(root, hooks = {}) {
 
 async function publish(root, changes, hooks) {
   const args = candidate(root, changes);
+  reserve(args);
   const f = fake(root, hooks);
   const receipt = await publishChannel(args, f.adapter);
   return { args, receipt, calls: f.calls };
@@ -110,9 +121,18 @@ test('首次显式发布的顺序、证据隔离、回执与切换后读回', as
   const other = fake(root);
   await assert.rejects(publishChannel({ ...args, initialize: false }, other.adapter), /首次发布须显式初始化/);
   assert.deepEqual(other.calls, []);
+  assert.deepEqual(reserve(args), channelReceipt(root, 1));
+  let accepted = false;
+  args.onAccepted = () => {
+    accepted = channelReceipt(root, 1).status === 'pending' && !readDistribution(root).pending;
+    throw new Error('launcher disconnected');
+  };
   const f = fake(root, {
     async preflight() {
+      assert.ok(accepted);
       assert.equal(channelReceipt(root, 1).status, 'pending');
+      assert.throws(() => abandonChannel(root, args.job), /发布锁/);
+      assert.throws(() => reserveChannel(args), /发布锁/);
       assert.equal(existsSync(join(root, 'web/current')), false);
       assert.throws(() => readChannelState(root), /人工对账/);
       await assert.rejects(publishChannel(args, other.adapter), /发布锁/);
@@ -133,10 +153,30 @@ test('首次显式发布的顺序、证据隔离、回执与切换后读回', as
   assert.ok(!Object.hasOwn(readChannelState(root), 'versionWater'));
   assert.equal(lstatSync(join(root, 'web/current/catalog.json')).mode & 0o777, 0o444);
   assert.equal(lstatSync(join(root, 'web/versions/1/assets/main.js')).mode & 0o777, 0o444);
-  assert.equal(lstatSync(join(root, 'private/cores/1/arm64.zip')).mode & 0o777, 0o400);
+  assert.deepEqual(receipt.github, args.evidence.github);
+  assert.equal(receipt.job, args.job);
+  for (const path of ['private/cores', 'private/wrappers', 'web/downloads']) assert.ok(!existsSync(join(root, path)));
+  assert.deepEqual(privateState(root).owned, { pwa: [1], relay: [1], generations: [1] });
+  await assert.rejects(publishChannel(args, other.adapter));
+  assert.throws(() => abandonChannel(root, args.job));
+  assert.deepEqual(other.calls, []);
   assert.equal(lstatSync(join(root, 'private/state.json')).mode & 0o777, 0o600);
   assert.ok(!readFileSync(join(root, 'web/current/catalog.json'), 'utf8').includes('fixture-never-public'));
   assert.ok(readFileSync(join(root, 'private/state.json'), 'utf8').includes('fixture-never-public'));
+});
+
+test('RC.3 弃发后首次初始化使用顺延的全套构建及代次，保留独立失败回执', async t => {
+  const root = fixture(t);
+  const first = candidate(root);
+  reserveChannel(first);
+  const abandoned = abandonChannel(root, first.job);
+  const { receipt } = await publish(root);
+  checkSuccess(receipt);
+  assert.equal(receipt.version, '1.0.0-rc.4');
+  assert.equal(current(root), 'generations/2');
+  assert.deepEqual(readChannelState(root).highWater, { pwa: 2, relay: 2, host: 2 });
+  assert.deepEqual(channelReceipt(root, 1), abandoned);
+  assert.deepEqual(channelReceipt(root, 2), receipt);
 });
 
 test('拒绝过期候选；预检失败留下回执并消耗组件编号，指针不动', async t => {
@@ -151,14 +191,73 @@ test('拒绝过期候选；预检失败留下回执并消耗组件编号，指�
   assert.equal(channelReceipt(root, 2).status, 'failed');
   assert.equal(current(root), 'generations/1');
   assert.equal(readChannelState(root).highWater.pwa, 2);
-  assert.ok(!Object.hasOwn(readChannelState(root), 'versionWater'));
+  assert.deepEqual(readChannelState(root).versionWater, { preview: '1.0.0-rc.4' });
+  assert.equal(readDistribution(root).floor.generation, 2);
+  assert.equal(failed.receipt.github.tag, 'air-v1.0.0-rc.4');
+  assert.equal(failed.receipt.github.download.version, '1.0.0-rc.3');
   const next = await publish(root, { force: 'pwa' });
   checkSuccess(next.receipt);
-  assert.equal(next.receipt.version, failed.receipt.version);
+  assert.equal(next.receipt.version, '1.0.0-rc.5');
+  assert.equal(next.receipt.generation, 3);
+  assert.deepEqual(channelReceipt(root, 2), failed.receipt);
   assert.equal(next.args.plan.components.pwa.id, 3);
   assert.notEqual(next.receipt.attempt, failed.receipt.attempt);
   const attemptPath = join(root, 'private/receipts', `${failed.receipt.attempt}.json`);
   assert.equal(JSON.parse(readFileSync(attemptPath, 'utf8')).receipt.status, 'failed');
+});
+
+test('已有目录时两渠道互斥，弃发推进独立水位；历史晋升、复用附件及归档不串代', async t => {
+  const root = fixture(t);
+  const first = await publish(root);
+  checkSuccess(first.receipt);
+  const before = readChannelState(root);
+  const stable = candidate(root, { channel: 'stable' });
+  const preview = candidate(root, { force: 'host' });
+  const pending = reserveChannel(preview);
+  assert.throws(() => reserveChannel(stable));
+  assert.throws(() => reserveChannel({ ...stable, resume: pending.job }));
+  const failed = abandonChannel(root, pending.job);
+  assert.deepEqual(readChannelState(root), before);
+  assert.throws(() => reserveChannel(stable), /水位/);
+  assert.equal(readDistribution(root).floor.highWater.host, 2);
+  const sourceRecord = { sha, version: first.receipt.version };
+  const promote = candidate(root, { channel: 'stable', promote: sourceRecord.version, sourceRecord });
+  assert.throws(() => reserveChannel({ ...promote, promoteGeneration: 2 }));
+  promote.promoteGeneration = 1;
+  reserve(promote);
+  const f = fake(root);
+  const wrong = { ...promote.evidence, github: { ...promote.evidence.github, download: first.receipt.github.download } };
+  await assert.rejects(publishChannel({ ...promote, evidence: wrong }, f.adapter), /GitHub/);
+  assert.deepEqual(f.calls, []);
+  checkSuccess(await publishChannel(promote, f.adapter));
+  assert.deepEqual(channelReceipt(root, 2), failed);
+  assert.equal(channelReceipt(root, 3).channel, 'stable');
+  assert.equal(readChannelState(root).highWater.host, 2);
+  const next = candidate(root, { force: 'pwa' });
+  reserve(next);
+  const reused = next.evidence.github.download;
+  next.evidence.github.download = { ...reused, version: next.plan.version };
+  await assert.rejects(publishChannel(next, f.adapter), /GitHub/);
+  next.evidence.github.download = reused;
+  checkSuccess(await publishChannel(next, f.adapter));
+  assert.deepEqual(channelReceipt(root, 4).github.download, first.receipt.github.download);
+  assert.deepEqual(channelReceipt(root, 2), failed);
+});
+
+test('站点存在时分发记录缺失或倒退必须对账，不能按空站预留或重新初始化', async t => {
+  const root = fixture(t);
+  const path = join(root, '.channel-distribution/state.json');
+  checkSuccess((await publish(root)).receipt);
+  const stale = readFileSync(path);
+  checkSuccess((await publish(root, { force: 'relay' })).receipt);
+  const args = candidate(root, { force: 'pwa' });
+  writeFileSync(path, stale);
+  assert.throws(() => readDistribution(root), /对账/);
+  assert.throws(() => reserveChannel(args), /对账/);
+  rmSync(join(root, '.channel-distribution'), { recursive: true });
+  assert.throws(() => readDistribution(root), /对账/);
+  assert.throws(() => reserveChannel({ ...args, initialize: true }), /对账/);
+  assert.equal(channelReceipt(root, 2).status, 'success');
 });
 
 test('已可见失败重发上代的内容而不重用代次，保留失败探测资源直到后续成功', async t => {
@@ -183,6 +282,7 @@ test('已可见失败重发上代的内容而不重用代次，保留失败探�
   const recovery = { ...failed.receipt, generation: 3, attemptedGeneration: 2, version: '1.0.0-rc.3', sha };
   assert.deepEqual(channelReceipt(root, 2), failed.receipt);
   assert.deepEqual(channelReceipt(root, 3), recovery);
+  assert.equal(readDistribution(root).floor.generation, 3);
   assert.deepEqual(readChannelState(root).catalog, { ...old.catalog, generation: 3 });
   assert.deepEqual(readChannelState(root).versionWater, { preview: '1.0.0-rc.4' });
   assert.deepEqual(privateState(root).versionWater, { preview: '1.0.0-rc.4' });
@@ -234,6 +334,7 @@ test('首个 Stable 曝光失败保留正式水位；恢复与归档回执不伪
 test('首次 prepare 失败恢复前序，且禁止假装空站二次初始化', async t => {
   const root = fixture(t);
   const args = candidate(root);
+  reserve(args);
   const f = fake(root, {
     prepare() { throw new Error('failed to activate temporary service'); },
     rollback({ restored, previous }) { assert.equal(restored, null); assert.equal(previous, null); },
@@ -281,6 +382,7 @@ test('损坏摘要、越界和链接不能进入 prepare；保留文件也按摘
     },
   ]) {
     const args = candidate(root, { force: 'pwa' });
+    reserve(args);
     tamper(args);
     const f = fake(root);
     const receipt = await publishChannel(args, f.adapter);
@@ -289,16 +391,16 @@ test('损坏摘要、越界和链接不能进入 prepare；保留文件也按摘
     assert.deepEqual(f.calls, ['preflight']);
     assert.equal(current(root), 'generations/1');
   }
-  const zip = join(root, 'private/cores/1/x64.zip');
-  chmodSync(zip, 0o600);
-  writeFileSync(zip, 'core fixture mutated');
-  chmodSync(zip, 0o400);
+  const asset = join(root, 'web/versions/1/assets/main.js');
+  chmodSync(asset, 0o600);
+  writeFileSync(asset, 'pwa fixture mutated');
+  chmodSync(asset, 0o444);
   const failed = await publish(root, { force: 'relay' });
   assert.equal(failed.receipt.status, 'failed');
   assert.deepEqual(failed.calls, ['preflight']);
 });
 
-test('已预置并探测的渠道 ZIP 路径只可重用相同字节', async t => {
+test('首个 Stable 在切换前失败，已公开的附件和产品号仍然保留在失败回执中', async t => {
   const root = fixture(t);
   checkSuccess((await publish(root)).receipt);
   const stable = { channel: 'stable' };
@@ -309,44 +411,37 @@ test('已预置并探测的渠道 ZIP 路径只可重用相同字节', async t =
   assert.equal(current(root), 'generations/1');
   assert.equal(first.receipt.status, 'failed');
   assert.deepEqual(first.calls, ['preflight', 'prepare', 'probe', 'rollback']);
-  const args = candidate(root, stable);
-  const original = first.args.artifacts.download.arm64;
-  const changed = 'different immutable contents';
-  write(join(args.stage, 'downloads/1/stable/arm64.zip'), changed);
-  args.artifacts.download.arm64 = summary(changed);
-  const rejected = await publishChannel(args, fake(root).adapter);
-  assert.equal(rejected.status, 'failed');
-  assert.equal(rejected.phase, 'files');
-  checkSuccess((await publish(root, stable)).receipt);
-  assert.deepEqual(readChannelState(root).catalog.downloads.find(row => row.channel === 'stable').arm64, original);
+  assert.equal(first.receipt.github.download.version, '1.0.0');
+  assert.equal(readChannelState(root).catalog.downloads.length, 1);
+  const next = await publish(root, stable);
+  checkSuccess(next.receipt);
+  assert.equal(next.receipt.version, '1.0.1');
+  assert.equal(next.receipt.github.download.version, '1.0.1');
+  assert.deepEqual(channelReceipt(root, 2), first.receipt);
 });
 
 test('回收按两个渠道共同引用，先调用适配器，失败不破坏已确认发布', async t => {
   const root = fixture(t);
   checkSuccess((await publish(root)).receipt);
   checkSuccess((await publish(root, { channel: 'stable' })).receipt);
-  for (let i = 2; i <= 5; i++) checkSuccess((await publish(root, { force: 'host' })).receipt);
-  const preview = join(root, 'web/downloads/1/preview');
-  const stable = join(root, 'web/downloads/1/stable');
-  const core = join(root, 'private/cores/1');
-  function inspect({ retired }) {
-    assert.deepEqual(retired.downloads, [{ host: 1, channel: 'preview' }]);
-    assert.deepEqual(retired.builds.host, []);
-    assert.ok(existsSync(preview));
-  }
-  const pending = await publish(root, { force: 'host' }, {
-    collect(ctx) { inspect(ctx); throw new Error('route removal failed'); },
+  for (let i = 2; i <= 6; i++) checkSuccess((await publish(root, { force: 'pwa' })).receipt);
+  const preview = join(root, 'web/versions/2');
+  const stable = join(root, 'web/versions/1');
+  let inspected;
+  const pending = await publish(root, { force: 'pwa' }, {
+    collect({ retired }) { inspected = retired; throw new Error('route removal failed'); },
   });
+  assert.deepEqual(inspected, { builds: { pwa: [2], relay: [] } });
   assert.equal(pending.receipt.status, 'success');
   assert.equal(pending.receipt.cleanup, 'pending');
   assert.ok(existsSync(preview));
   const next = await publish(root, { force: 'relay' }, {
-    collect({ retired }) { assert.ok(retired.downloads.some(entry => entry.host === 1 && entry.channel === 'preview')); },
+    collect({ retired }) { assert.deepEqual(retired.builds.pwa, [2, 3]); },
   });
   checkSuccess(next.receipt);
   assert.ok(!existsSync(preview));
   assert.ok(existsSync(stable));
-  assert.ok(existsSync(core));
+  assert.equal(next.receipt.github.download.version, '1.0.0-rc.3');
   assert.ok(existsSync(join(root, 'web/assets/old.js')));
   assert.equal(readChannelState(root).catalog.channels.preview.length, 5);
 });
@@ -355,6 +450,7 @@ test('确认时进程中断留下指针、回执和锁；不自动夺锁或把�
   const root = fixture(t);
   checkSuccess((await publish(root)).receipt);
   const args = candidate(root, { force: 'relay' });
+  reserve(args);
   const module = new URL('../lib/channel-transaction.mjs', import.meta.url).href;
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import { publishChannel } from ${JSON.stringify(module)};

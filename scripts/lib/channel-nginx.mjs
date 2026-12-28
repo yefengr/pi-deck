@@ -104,11 +104,6 @@ ${shell.join('\n\n')}
         add_header Cache-Control "${IMMUTABLE}";
     }
 
-    location ~ ^/downloads/${BUILD_ID}/(?:preview|stable)/(?:arm64|x64)\.zip$ {
-        try_files $uri =404;
-        add_header Cache-Control "${IMMUTABLE}";
-    }
-
 ${relays.length ? `${relays.join('\n\n')}\n\n` : ''}    location / { return 404; }
 }
 `;

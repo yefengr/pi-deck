@@ -1,0 +1,229 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
+  readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, join } from 'node:path';
+import test from 'node:test';
+import { downloadUrl } from '../../packages/protocol/dist/release/index.js';
+import { prepareDownloads, verifyDownloads } from '../lib/channel-downloads.mjs';
+import { wrapMacCore } from '../lib/channel-mac-bundle.mjs';
+import { fileSummary, SITE } from '../lib/channel-mac-format.mjs';
+import { assembleChannel, catalogDigest, planChannel } from '../lib/channel-plan.mjs';
+
+const repo = 'yefengr/pi-air';
+const arches = ['arm64', 'x64'];
+const first = 'a'.repeat(40);
+const next = 'b'.repeat(40);
+const digest = 'f'.repeat(64);
+const inputs = { pwa: digest, relay: digest, host: digest };
+const pair = fn => Object.fromEntries(arches.map(arch => [arch, fn(arch)]));
+
+function zipCore(root, arch, data = 'test-only payload') {
+  const cwd = mkdtempSync(join(root, 'sample-'));
+  mkdirSync(join(cwd, 'app'));
+  const core = { schema: 1, site: SITE, data: 1, build: 1, arch };
+  writeFileSync(join(cwd, 'app/files.json'), JSON.stringify({ core, installer: [], app: [] }));
+  writeFileSync(join(cwd, 'app/bytes'), data);
+  const file = join(cwd, 'core.zip');
+  execFileSync('/usr/bin/zip', ['-q', '-X', '-MM', '-6', file, '-@'], { cwd, input: 'app/bytes\napp/files.json\n',
+    env: { HOME: root, PATH: '/usr/bin:/bin:/usr/sbin:/sbin', TZ: 'UTC', LC_ALL: 'C' } });
+  chmodSync(file, 0o600);
+  return file;
+}
+
+function fixture(t) {
+  const scratch = mkdtempSync(join(realpathSync(tmpdir()), 'channel-downloads-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const stage = join(scratch, 'stage');
+  const coreDir = join(stage, 'cores', '1');
+  for (const path of [stage, dirname(coreDir), coreDir]) mkdirSync(path, { mode: 0o700 });
+  const samples = pair(arch => zipCore(scratch, arch));
+  const staged = pair(arch => {
+    const output = join(coreDir, `${arch}.zip`);
+    copyFileSync(samples[arch], output);
+    return output;
+  });
+  const options = { state: null, channel: 'preview', inputs, sha: first };
+  const plan = planChannel(options);
+  const base = { id: 1, input: digest, outer: 4 };
+  const peer = { ...base, control: 1, session: 2 };
+  const builds = { host: { ...peer, data: 1, payloads: pair(arch => fileSummary(samples[arch])) },
+    pwa: { ...peer, cache: 1, indexSha256: digest }, relay: { ...base, imageSha256: digest } };
+  const args = { repo, plan, state: null, builds, stage, scratch };
+  const prepare = deps => prepareDownloads(args, deps);
+  return { scratch, stage, coreDir, samples, staged, options, plan, builds, args, prepare };
+}
+
+function follow(f, { download }, channel, from = f.options) {
+  const state = assembleChannel(from, f.plan, { builds: f.builds, download });
+  const options = { state, inputs, channel, sha: channel === 'preview' ? next : first,
+    ...(channel === 'preview' ? { force: 'pwa' } : { promote: '1.0.0-rc.3' }) };
+  return { ...f.args, options, state, plan: planChannel(options), builds: {} };
+}
+
+function isolatedOutputs({ scratch }) {
+  return readdirSync(scratch).filter(name => name.startsWith('host-downloads-'));
+}
+
+function withoutNetwork() {
+  return { fetch: () => assert.fail('不得访问网络') };
+}
+
+test('新建 Host 双架构确定性封装，核心移出 SSH 候选，下载绑定本轮承载版本与 SHA', async t => {
+  const f = fixture(t);
+  writeFileSync(join(f.stage, 'relay.tar'), 'site payload untouched');
+  const { download, files } = await f.prepare(withoutNetwork());
+  assert.deepEqual(readdirSync(f.stage), ['relay.tar']);
+  assert.equal(isAbsolute(files.arm64) && isAbsolute(files.x64), true);
+  assert.ok(files.arm64.startsWith(`${f.scratch}/host-downloads-`));
+  assert.equal(download.host, 1);
+  assert.equal(download.channel, 'preview');
+  assert.equal(download.version, '1.0.0-rc.3');
+  assert.equal(download.sha, first);
+  const state = assembleChannel(f.options, f.plan, { builds: f.builds, download });
+  assert.deepEqual(state.catalog.downloads, [download]);
+  for (const arch of arches) {
+    assert.equal(lstatSync(files[arch]).mode & 0o777, 0o600);
+    const expected = wrapMacCore({ source: f.samples[arch], expected: f.builds.host.payloads[arch], channel: 'preview',
+      arch, build: 1, output: join(f.scratch, `expected-${arch}.zip`) });
+    assert.deepEqual(fileSummary(files[arch]), expected);
+    assert.deepEqual(download[arch], expected);
+  }
+});
+
+test('拒绝额外文件、错构建、链接、非私有目录和错摘要，不留下待发 ZIP', async t => {
+  for (const [name, change, message] of [
+    ['额外架构', f => writeFileSync(join(f.coreDir, 'bad.zip'), 'bad'), /正好包含/u],
+    ['额外构建', f => mkdirSync(join(f.stage, 'cores', '2'), { mode: 0o700 }), /只包含/u],
+    ['符号链接文件', f => { rmSync(f.staged.x64); symlinkSync(f.samples.x64, f.staged.x64); }, /普通文件/u],
+    ['硬链接文件', f => { rmSync(f.staged.x64); linkSync(f.samples.x64, f.staged.x64); }, /普通文件/u],
+    ['符号链接目录', f => { const path = join(f.scratch, 'moved'); renameSync(f.coreDir, path); symlinkSync(path, f.coreDir); }, /私有目录/u],
+    ['泄露目录权限', f => chmodSync(f.coreDir, 0o755), /私有目录/u],
+    ['泄露文件权限', f => chmodSync(f.staged.x64, 0o644), /私有普通文件/u],
+    ['工作目录在待上传目录内', f => { f.args.scratch = join(f.stage, 'unexpected'); mkdirSync(f.args.scratch, { mode: 0o700 }); }, /不得位于/u],
+    ['等长但摘要被篡改', f => {
+      const bytes = readFileSync(f.staged.x64);
+      bytes[8] ^= 1;
+      writeFileSync(f.staged.x64, bytes);
+    }, /核心 ZIP 与构建记录不符/u],
+  ]) {
+    await t.test(name, async inner => {
+      const f = fixture(inner);
+      change(f);
+      await assert.rejects(f.prepare(withoutNetwork()), message);
+      assert.deepEqual(isolatedOutputs(f), []);
+    });
+  }
+});
+
+test('同渠道复用不包装、不取包，沿用原承载条目；SSH 候选不得夹带核心', async t => {
+  const f = fixture(t);
+  const source = await f.prepare(withoutNetwork());
+  const args = follow(f, source, 'preview');
+  assert.equal(args.plan.wrapHost, false);
+  assert.equal(args.plan.version, '1.0.0-rc.4');
+  assert.deepEqual(await prepareDownloads({ ...args, verifySource: () => assert.fail() }, withoutNetwork()), { download: source.download });
+  mkdirSync(join(f.stage, 'cores'), { mode: 0o700 });
+  await assert.rejects(prepareDownloads(args, withoutNetwork()), /SSH 候选中携带核心/u);
+});
+
+test('跨渠道先校验承载来源，再匿名完整下载两件并仅从精确核心重封，结果与本地直封相同', async t => {
+  const f = fixture(t);
+  const source = await f.prepare(withoutNetwork());
+  const args = follow(f, source, 'stable');
+  assert.equal(args.plan.components.host.action, 'reuse');
+  assert.equal(args.plan.wrapHost, true);
+  let checked = false;
+  const verifySource = async proof => {
+    assert.deepEqual(proof, { repo, download: source.download });
+    checked = true;
+  };
+  const calls = [];
+  const fetch = async (url, options) => {
+    assert.equal(checked, true);
+    assert.equal(options.headers.range, undefined);
+    const arch = arches.find(item => url === downloadUrl(repo, source.download, item));
+    assert.ok(arch, url);
+    calls.push(arch);
+    return new Response(readFileSync(source.files[arch]));
+  };
+  const { download, files } = await prepareDownloads({ ...args, verifySource }, { fetch });
+  assert.deepEqual(calls.sort(), arches);
+  assert.deepEqual(readdirSync(f.stage), []);
+  assert.deepEqual([download.channel, download.version, download.sha], ['stable', '1.0.0', first]);
+  for (const arch of arches) {
+    const expected = wrapMacCore({ source: f.samples[arch], expected: f.builds.host.payloads[arch], channel: 'stable',
+      arch, build: 1, output: join(f.scratch, `direct-${arch}.zip`) });
+    assert.deepEqual(fileSummary(files[arch]), expected);
+    assert.deepEqual(download[arch], expected);
+    assert.notDeepEqual(download[arch], source.download[arch]);
+  }
+  assert.deepEqual(assembleChannel(args.options, args.plan, { download }).catalog.downloads, [source.download, download]);
+});
+
+test('跨渠道来源拒绝不取包；附件错误或 ZIP 无法恢复原核心则停止并清理', async t => {
+  const f = fixture(t);
+  const source = await f.prepare(withoutNetwork());
+  const args = follow(f, source, 'stable');
+  const before = isolatedOutputs(f);
+  const deny = async () => { throw new Error('Tag mismatch'); };
+  await assert.rejects(prepareDownloads({ ...args, verifySource: deny }, withoutNetwork()), /Tag mismatch/u);
+  const verifySource = async () => {};
+  await assert.rejects(prepareDownloads({ ...args, verifySource }, { fetch: async url => {
+    if (url === downloadUrl(repo, source.download, 'arm64')) return new Response(readFileSync(source.files.arm64));
+    return new Response(null, { status: 404 });
+  } }), /未返回/u);
+  assert.deepEqual(isolatedOutputs(f), before);
+
+  // GitHub 外层摘要可以完全相符，但只有精确还原已知核心才允许晋升。
+  const foreign = zipCore(f.scratch, 'x64', 'a different core');
+  const wrapped = join(f.scratch, 'foreign.zip');
+  const x64 = wrapMacCore({ source: foreign, expected: fileSummary(foreign), channel: 'preview', arch: 'x64', build: 1, output: wrapped });
+  const catalog = { ...args.state.catalog, downloads: [{ ...source.download, x64 }] };
+  const state = { ...args.state, catalog, digest: catalogDigest(catalog) };
+  await assert.rejects(prepareDownloads({ ...args, state, verifySource }, { fetch: async url => new Response(readFileSync(
+    url === downloadUrl(repo, source.download, 'arm64') ? source.files.arm64 : wrapped,
+  )) }), /无法逐字节还原核心/u);
+  assert.deepEqual(isolatedOutputs(f), before);
+});
+
+test('仅 Preview 复用发 Range，两个请求都收口；新包装和 Stable 复用做完整校验', async t => {
+  const f = fixture(t);
+  const source = await f.prepare(withoutNetwork());
+  const [preview, stable] = ['preview', 'stable'].map(channel => follow(f, source, channel));
+  const promoted = await prepareDownloads({ ...stable, verifySource: async () => {} }, {
+    fetch: async url => new Response(readFileSync(url.endsWith('-arm64.zip') ? source.files.arm64 : source.files.x64)),
+  });
+  const scenarios = [
+    [f.plan, source, false], [preview.plan, source, true], [stable.plan, promoted, false],
+    [{ ...stable.plan, version: '1.0.1', sha: next, wrapHost: false }, promoted, false],
+  ];
+  for (const [plan, { download, files }, range] of scenarios) {
+    const calls = [];
+    await verifyDownloads({ repo, plan, download }, { fetch: async (url, options) => {
+      const arch = arches.find(item => downloadUrl(repo, download, item) === url);
+      calls.push(arch);
+      assert.equal(options.headers.range, range ? 'bytes=0-3' : undefined);
+      const body = readFileSync(files[arch]);
+      return range ? new Response(body.subarray(0, 4), { status: 206, headers: { 'Content-Range': `bytes 0-3/${body.length}` } }) :
+        new Response(body);
+    } });
+    assert.deepEqual(calls.sort(), arches);
+  }
+  await assert.rejects(verifyDownloads({ repo, plan: stable.plan, download: source.download }, withoutNetwork()), /与计划渠道或构建不符/u);
+
+  const x64InFlight = Promise.withResolvers();
+  let done = false;
+  const result = verifyDownloads({ repo, plan: f.plan, download: source.download }, { fetch: async url => {
+    if (url.endsWith('-arm64.zip')) return new Response(null, { status: 404 });
+    await x64InFlight.promise;
+    return new Response(readFileSync(source.files.x64));
+  } }).finally(() => { done = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(done, false);
+  x64InFlight.resolve();
+  await assert.rejects(result, /未返回/u);
+  assert.equal(done, true);
+});

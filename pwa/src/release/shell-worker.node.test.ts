@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { downloadUrl } from "@pi-air/protocol/release";
+import { RELEASE_REPO } from "./repository";
 import { confirmedCacheKey, LEGACY_WINDOW_MESSAGE, RELEASE_SHELL_MESSAGE } from "./resource-paths";
 
 const origin = "http://127.0.0.1:4173";
@@ -90,10 +92,14 @@ describe("versioned shell worker", () => {
     await expect(load(path)).rejects.toThrow("Offline");
     await cache.put(confirmedCacheKey(1), new Response("confirmed"));
     expect(await (await load(path))?.text()).toBe("checked");
+    const external = downloadUrl(RELEASE_REPO, { host: 1, channel: "stable", version: "1.0.0" }, "arm64");
     const before = network.mock.calls.length;
-    for (const request of [load(path, { cache: "no-store" }), load("/releases/catalog.json"), load("/downloads/1/stable/arm64.zip")]) {
-      expect(await request).toBeUndefined();
-    }
+    expect(await load(path, { cache: "no-store" })).toBeUndefined();
+    expect(await load("/releases/catalog.json")).toBeUndefined();
+    expect(await load("/downloads/1/stable/arm64.zip")).toBeUndefined();
+    expect(await load(external, { mode: "navigate" })).toBeUndefined();
+    // 即使外站路径碰巧与受管资源一致，也不应进入版本缓存处理。
+    expect(await load(new URL(path, external).href)).toBeUndefined();
     expect(network.mock.calls).toHaveLength(before);
   });
 

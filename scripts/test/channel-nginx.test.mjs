@@ -28,3 +28,10 @@ test('只为当前和候选的 Relay 并集生成精确代理，顺序与输入�
   assert.equal(config.split('proxy_pass http://$relay/health;').length, 3);
   assert.equal(config.split('if ($args != "") { return 400; }').length, 5);
 });
+
+test('配置不再开放站点安装包路径，版本目录仍由固定入口提供', () => {
+  const config = channelNginx([]);
+  assert.doesNotMatch(config, /\/downloads\//);
+  assert.match(config, /location \/ \{ return 404; \}/);
+  assert.match(config, /location = \/releases\/catalog\.json \{[\s\S]*?try_files \/current\/catalog\.json =404;/);
+});

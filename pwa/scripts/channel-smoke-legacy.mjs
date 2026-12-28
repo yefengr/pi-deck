@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { expect } from "playwright/test";
 import { RELEASE_SHELL_MESSAGE } from "../src/release/resource-paths.ts";
-import { SETTINGS, PREVIEW, clickConfirm, expectSelection, openPage, withOffline } from "./channel-smoke-browser.mjs";
+import { SETTINGS, PREVIEW, clickConfirm, downloadGroup, expectDownloads, expectSelection, openPage, withOffline } from "./channel-smoke-browser.mjs";
 import { FIRST_PREVIEW, LEGACY_ASSET, LEGACY_ASSET_TEXT } from "./channel-smoke-site.mjs";
 import { expectCaches, expectPairing, seedLegacy, storageSnapshot } from "./channel-smoke-storage.mjs";
 
@@ -85,6 +85,7 @@ export async function legacyMigration(context, site) {
   }), RELEASE_SHELL_MESSAGE), { timeout: 12_000 }).toBe(true);
   await page.reload({ waitUntil: "commit" });
   await expect(migrateButton(page)).toBeVisible();
+  await expectDownloads(downloadGroup(page, FIRST_PREVIEW), site, 1, "preview", FIRST_PREVIEW);
   site.state.legacyAssetMissing = true;
   const frozen = await page.evaluate(async path => (await fetch(path)).text(), LEGACY_ASSET);
   assert.equal(frozen, LEGACY_ASSET_TEXT, "新 Worker 接管后应继续支持 RC.2 旧资产");
@@ -118,6 +119,7 @@ export async function legacyWithoutWorker(context, site) {
   await oldTab.close();
   site.state.legacy = false;
   const page = await openPage(context, site.origin + SETTINGS);
+  await expectDownloads(downloadGroup(page, FIRST_PREVIEW), site, 1, "preview", FIRST_PREVIEW);
   const declined = await clickConfirm(migrateButton(page), true, false);
   assert.match(declined[1], /未启用离线服务.*关闭其他 Pi Air 页面/);
   await expect(migrateButton(page)).toBeEnabled();

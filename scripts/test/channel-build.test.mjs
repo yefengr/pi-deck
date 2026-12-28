@@ -165,7 +165,8 @@ function mockBuilder({ cwd, stage, home }, overrides = {}) {
 }
 
 function firstCatalog(config, plan, artifacts) {
-  const download = { host: 1, channel: 'preview', arm64: proof('wrapped arm'), x64: proof('wrapped intel') };
+  const download = { host: plan.components.host.id, channel: plan.channel, version: plan.version, sha: plan.sha,
+    arm64: proof('wrapped arm'), x64: proof('wrapped intel') };
   return assembleChannel(config, plan, { ...artifacts, download });
 }
 
@@ -203,6 +204,24 @@ test('初次候选用指定检出的协议和打包入口；两种 Host 架构�
   assert.equal(firstCatalog(config, args.plan, artifacts).catalog.channels.preview[0].version, '1.0.0-rc.3');
 });
 
+test('空站构建按已结算水位分配新编号，拒绝已放弃的编号和缺失的水位', async t => {
+  const { args, config } = await fixture(t);
+  const floor = { generation: 1, highWater: { pwa: 7, relay: 1, host: 3 }, versionWater: { preview: '1.0.0-rc.3' } };
+  const options = { ...config, floor };
+  const plan = planChannel(options);
+  const mock = mockBuilder(args);
+  await assert.rejects(buildCandidate({ ...args, floor }, mock.deps), /构建编号未按候选基线分配/u);
+  await assert.rejects(buildCandidate({ ...args, plan }, mock.deps), /构建编号未按候选基线分配/u);
+  await assert.rejects(buildCandidate({ ...args, floor: null, plan }, mock.deps), /分发结算水位无效/u);
+  assert.deepEqual(mock.calls, []);
+  assert.deepEqual(await readdir(args.stage), []);
+  const artifacts = await buildCandidate({ ...args, floor, plan }, mock.deps);
+  const result = firstCatalog(options, plan, artifacts);
+  assert.deepEqual(result.highWater, { pwa: 8, relay: 2, host: 4 });
+  assert.equal(result.catalog.generation, 2);
+  assert.deepEqual(await readdir(join(args.stage, 'cores/4')), ['arm64.zip', 'x64.zip']);
+});
+
 test('晋升仅复用，不生成壳、ZIP、镜像，也不读取未用于构建的运行时目录', async t => {
   const { args, config } = await fixture(t);
   const mock = mockBuilder(args);
@@ -222,11 +241,12 @@ test('强制只重建 PWA 不触碰 Host 和 Relay', async t => {
   const state = firstCatalog(config, args.plan, await buildCandidate(args, mockBuilder(args).deps));
   const stage = join(dirname(args.stage), 'force');
   await mkdir(stage, { mode: 0o700 });
-  const next = { ...args, state, stage, plan: planChannel({ ...config, state, force: 'pwa' }) };
+  const floor = { generation: 2, highWater: { pwa: 7, relay: 1, host: 1 }, versionWater: { preview: '1.0.0-rc.4' } };
+  const next = { ...args, state, floor, stage, plan: planChannel({ ...config, state, floor, force: 'pwa' }) };
   const mock = mockBuilder(next);
   const { builds } = await buildCandidate(next, mock.deps);
   assert.deepEqual(Object.keys(builds), ['pwa']);
-  assert.equal(builds.pwa.id, 2);
+  assert.equal(builds.pwa.id, 8);
   assert.deepEqual((await readdir(stage)).sort(), ['shell', 'versions']);
   assert.deepEqual(mock.calls.map(([, argv]) => argv[0]), ['pwa/scripts/channel-build.mjs']);
 });
