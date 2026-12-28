@@ -4,35 +4,21 @@ import { macRuntime, must, SYSTEM_PATH } from './air-mac.mjs';
 import { CLI, NODE, NODE_VERSION, WORKER } from './channel-mac-format.mjs';
 import { HostReleaseError } from './release-host.mjs';
 
-// 不依赖工作树或全局模块解析。主动加载原生模块，防止 SDK 的延迟加载掩盖错误。
+// 从调用方所在目录解析，不允许上级目录的依赖补齐缺包。
 const probe = `
-import { createRequire } from 'node:module';
 import { realpathSync } from 'node:fs';
-import { dirname, join, sep } from 'node:path';
+import { sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { strict as assert } from 'node:assert';
-const [host, arch, phase] = process.argv.slice(1);
+const [host, arch, ...specs] = process.argv.slice(1);
 assert.equal(process.platform, 'darwin');
 assert.equal(process.arch, arch);
 assert.equal(process.versions.node, '${NODE_VERSION}');
-function local(path) {
+for (const spec of specs) {
+  const path = fileURLToPath(import.meta.resolve(spec));
   assert(path.startsWith(host + sep));
   assert.equal(realpathSync.native(path), path);
-  return path;
-}
-function resolve(specifier) { return local(fileURLToPath(import.meta.resolve(specifier))); }
-if (phase === 'native') {
-  const tui = dirname(dirname(resolve('@earendil-works/pi-tui')));
-  const file = local(join(tui, 'native/darwin/prebuilds/darwin-' + arch, 'darwin-platform.node'));
-  const addon = createRequire(import.meta.url)(file);
-  assert.equal(typeof addon.getFilePaths, 'function');
-} else {
-  // SDK 按需加载提供商；仅导入 SDK 无法发现提供商目录漏包。
-  for (const spec of ['@earendil-works/pi-coding-agent', '@yefengr/pi-provider-manager/managed', '@yefengr/pi-worktree/managed',
-    'openai', '@anthropic-ai/sdk']) {
-    resolve(spec);
-    await import(spec);
-  }
+  await import(spec);
 }
 `;
 
@@ -47,11 +33,14 @@ export async function probeMac(app, arch, scratch, runtime = macRuntime()) {
   let part = 'Node / Worker';
   try {
     await run(['--check', join(app, WORKER)], home);
-    part = 'Pi TUI 原生组件';
+    // TUI 是 SDK 的依赖，只验证其 JavaScript 入口，不调用终端原生助手。
     const args = ['--input-type=module', '--eval', probe, host, arch];
-    await run([...args, 'native'], join(host, 'node_modules/@earendil-works/pi-coding-agent'));
+    part = 'Pi TUI JavaScript';
+    await run([...args, '@earendil-works/pi-tui'], join(host, 'node_modules/@earendil-works/pi-coding-agent'));
     part = 'Pi SDK / 扩展';
-    await run([...args, 'sdk'], dirname(join(app, WORKER)));
+    // SDK 按需加载提供商；仅导入 SDK 无法发现提供商目录漏包。
+    await run([...args, '@earendil-works/pi-coding-agent', '@yefengr/pi-provider-manager/managed',
+      '@yefengr/pi-worktree/managed', 'openai', '@anthropic-ai/sdk'], dirname(join(app, WORKER)));
     part = 'CLI';
     must((await run([join(app, CLI), '--help'], home)).startsWith('pi-air '), '入口不可用');
   } catch {

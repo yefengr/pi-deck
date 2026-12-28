@@ -60,7 +60,7 @@ node scripts/test/channel-mac-smoke.mjs arm64 /path/to/node-v24.22.3-darwin-arm6
 node scripts/test/channel-mac-smoke.mjs x64 /path/to/node-v24.22.3-darwin-x64.tar.xz
 ```
 
-每种架构独立执行，需要本机能运行目标程序。Apple 芯片上用 Rosetta 跑 x64 不算原生 Intel 验收。自动验证覆盖 ZIP、原生模块、配对、SDK 对话和停服，不模拟用户在系统设置中点按授权。安装事务可用 `node --test scripts/test/channel-mac-*.test.mjs` 做故障演练。真实浏览器下载包、系统隔离与手动授权另验，参见[随包说明](../scripts/channel-install.md)。试用站点切换前，禁止把测试产物用于 RC.2 升级。
+每种架构独立执行，需要本机能运行目标程序。Apple 芯片上用 Rosetta 跑 x64 不算原生 Intel 验收。自动验证核对 ZIP 保留 Pi TUI 的 JavaScript 依赖、不含可选的 `darwin-platform.node`，并覆盖配对、SDK 对话、工具调用和停服，不模拟用户在系统设置中点按授权。安装事务可用 `node --test scripts/test/channel-mac-*.test.mjs` 做故障演练。真实浏览器下载包、系统隔离与手动授权另验，参见[随包说明](../scripts/channel-install.md)。试用站点切换前，禁止把测试产物用于 RC.2 升级。
 
 ## 先在本机验收
 

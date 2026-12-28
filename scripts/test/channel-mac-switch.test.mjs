@@ -26,7 +26,7 @@ async function installation(t, kind = 'managed', build = 3) {
     assert.equal(options.env.PATH, PATH);
     assert.ok(options.env.HOME.startsWith(scratch));
     assert.equal(file, join(scratch, 'next/app', NODE));
-    if (args.includes('native') && f.blocked) throw new Error('native');
+    if (f.brokenImport && args.includes(f.brokenImport)) throw new Error('import failed');
     if (args.includes('--help')) { events.push('prepared'); return 'pi-air --help'; }
     return '';
   };
@@ -106,15 +106,27 @@ for (const kind of ['new', 'rc2', 'managed']) {
   });
 }
 
-test('未获原生组件授权在停机前失败；停机后出现 unknown 不换包', async t => {
-  for (const key of ['blocked', 'unknown']) {
+for (const [spec, message] of [
+  ['@earendil-works/pi-tui', /Pi TUI JavaScript 预检未通过/u],
+  ['@earendil-works/pi-coding-agent', /Pi SDK \/ 扩展 预检未通过/u],
+]) {
+  test(`${spec} 的 JavaScript 预检失败不停止原服务`, async t => {
     const f = await installation(t);
-    f[key] = true;
-    await assert.rejects(f.perform(), key === 'blocked' ? /原生组件/u : /未知/u);
-    assert.deepEqual(f.events, key === 'blocked' ? [] : ['prepared', 'stop']);
+    f.brokenImport = spec;
+    await assert.rejects(f.perform(), message);
+    assert.deepEqual(f.events, []);
     assert.equal(await readFile(f.node, 'utf8'), 'fixture Node');
     assert.equal(hasTransaction(f.ctx), false);
-  }
+  });
+}
+
+test('停机后出现 unknown 不换包', async t => {
+  const f = await installation(t);
+  f.unknown = true;
+  await assert.rejects(f.perform(), /未知/u);
+  assert.deepEqual(f.events, ['prepared', 'stop']);
+  assert.equal(await readFile(f.node, 'utf8'), 'fixture Node');
+  assert.equal(hasTransaction(f.ctx), false);
 });
 
 for (const kind of ['rc2', 'managed']) test(`${kind} 注册失败时恢复原程序、入口和 plist，保留停机`, async t => {

@@ -67,10 +67,21 @@ test('离线 ZIP → 独立 Node → 隔离 LaunchAgent → 同源目录 → 真
     const record = verifyApp(process.cwd()+'/app',undefined,true);
     console.log(JSON.stringify(record));`], { cwd: dir, env, timeout: 45_000 });
   const manifest = JSON.parse(result);
+  const files = JSON.parse(readFileSync(join(sourceApp, 'files.json'), 'utf8')).app.map(([name]) => name);
+  assert.ok(files.some(name => name.endsWith('/@earendil-works/pi-tui/dist/index.js')));
+  assert.ok(!files.some(name => name.endsWith('/darwin-platform.node')));
   t.diagnostic(`Host #${manifest.build} ${manifest.channel} ${manifest.arch}, test driver ${process.arch}`);
   const bin = join(dir, 'pi-air');
   writeFileSync(bin, cliScript(dir), { mode: 0o700 });
-  const f = await fixture(t, { bin });
+  const f = await fixture(t, {
+    bin,
+    modelToolCall: (body, count) => {
+      if (count === 1 && body.tools?.some(tool => tool.function?.name === 'read')) {
+        return { name: 'read', args: { path: 'smoke.txt' } };
+      }
+    },
+  });
+  writeFileSync(join(f.project, 'smoke.txt'), 'air-offline-tool-result');
   const app = join(f.scratch, 'app');
   renameSync(sourceApp, app);
   chmodSync(app, 0o700);
@@ -97,7 +108,8 @@ test('离线 ZIP → 独立 Node → 隔离 LaunchAgent → 同源目录 → 真
     assert.equal(status.relay_supported, true);
     assert.equal((await f.cli('doctor')).sdk_ok, true);
     try {
-      await pairAndTalk(f, f.server.port, { beforeStart: () => t.diagnostic('pairing & discovery OK') });
+      await pairAndTalk(f, f.server.port, { expectedRequests: 2, beforeStart: () => t.diagnostic('pairing & discovery OK') });
+      assert.match(f.inputs[1].text, /air-offline-tool-result/u);
     } catch (error) {
       t.diagnostic(`model requests: ${f.inputs.length}; slot states: ${f.state().slots.map(slot => slot.state).join(',')}`);
       throw error;
