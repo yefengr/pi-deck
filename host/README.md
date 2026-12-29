@@ -36,7 +36,9 @@ Host 自带锁定版 Pi SDK，不依赖全局 `pi` 可执行文件，不内置�
 - 当前包未经 Apple 公证。仅当确认来源、摘要和文件名称无误时，才考虑在被拦截后一小时内前往**系统设置 → 隐私与安全 → 安全性 → 仍要打开**。安装脚本和 Node 可能分别提示。如果旧版安装包反复提示无法打开 `darwin-platform.node`，请停止重试，下载不含该组件的新版 Host 包并解压到新目录。若系统报告恶意软件或损坏，或未出现对应授权入口，请停止操作并反馈，不要关闭系统防护。
 - 使用独立数据目录的 Pi Deck 和终端 Pi 可以继续运行，但请另开 Mac 终端或双击安装器，不要从这些会话里启动安装。不要让其他程序共用 `~/.pi-air/`。安装器在停服前检查其他 Pi Air 进程和目录写入冲突，停服后再核对文件占用与会话状态。
 - 已有 RC.2 或独立版可用同一安装器更换程序、换渠道或安装数据格式兼容的早期构建。服务会正常停启，任务和传输可能中断；请选择合适的时间。保留原有身份、配对、项目和会话，不例行备份用户数据。若停稳检查失败，不替换旧版。中断后按提示用同一包核对恢复，不要重复 `init`。
-- 使用 `~/.pi-air/bin/pi-air status`，或将 `~/.pi-air/bin` 加到 `PATH` 前面。`host_running` 表示本机服务已启动，`host_build` 是当前受管构建号。`relay_online` 为连接状态，`relay_supported` 为 `null` 表示尚未获得有效目录，为 `false` 表示当前渠道已无匹配协议，需更新 Host。联网后自动跟随所选渠道兼容的 Relay，不会自行更换程序。
+- 安装器会创建 `~/.local/bin/pi-air` 软链接，指向 `~/.pi-air/bin/pi-air`。升级时保留正确的链接，重跑同一安装包可补齐缺失的链接。遇到同名冲突会提示，不会覆盖。若 `~/.local/bin` 不在 `PATH` 中，可自行配置 `export PATH="$HOME/.local/bin:$PATH"`；安装器不会修改 shell 配置。
+- 只想移除快捷命令时，在支持该选项的离线包解压目录执行 `./install.command --unlink`。它只移除经核验的 `~/.local/bin/pi-air` 链接，保留 `~/.pi-air/bin/pi-air`、后台服务和数据。`pi-air service uninstall` 则停止并注销服务，保留两个命令入口。两者都不是卸载整个程序。
+- 运行 `pi-air status` 或 `~/.pi-air/bin/pi-air status`。`host_running` 表示本机服务已启动，`host_build` 是当前受管构建号。`relay_online` 为连接状态，`relay_supported` 为 `null` 表示尚未获得有效目录，为 `false` 表示当前渠道已无匹配协议，需更新 Host。联网后自动跟随所选渠道兼容的 Relay，不会自行更换程序。
 
 ### RC.2 试用包（含 `install-air.mjs`）
 
@@ -176,7 +178,7 @@ pi-air service install --relay wss://air-relay.example.com
 pi-air service start
 pi-air service status
 pi-air service stop         # 仅停止本次登录中的常驻服务
-pi-air service uninstall    # 不再自动启动，保留身份、配对与会话
+pi-air service uninstall    # 停止并注销常驻服务，保留命令、身份、配对与会话
 ```
 
 - `install` 只写 plist，不立即启动；常驻进程固定当前 Node 与 CLI 的绝对路径，移动或重装后用新入口重新 `stop → install → start`。正常清理窗口调整后也须重新安装 plist，应用配套的服务退出期限；仅换包不会更新已安装的 LaunchAgent。

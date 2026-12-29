@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { macRuntime, must, SYSTEM_PATH, withInstallLock } from './lib/air-mac.mjs';
 import { NODE, NODE_VERSION, verifyApp } from './lib/channel-mac-format.mjs';
 import { hasTransaction, resumeMac, switchMac } from './lib/channel-mac-switch.mjs';
-import { inspectTarget } from './lib/channel-mac-target.mjs';
+import { ensureLocalCommand, inspectTarget, unlinkLocalCommand } from './lib/channel-mac-target.mjs';
 import { hasManagedEnvironment, HostReleaseError } from './lib/release-host.mjs';
 
 const BUNDLE = dirname(fileURLToPath(import.meta.url));
@@ -39,7 +39,21 @@ async function confirm() {
   finally { reader.close(); }
 }
 
-export async function installMac({ runtime = macRuntime(), dir = BUNDLE, ask = confirm, log = console.log } = {}) {
+function finishCommand(ctx, log) {
+  let visible;
+  try { visible = ensureLocalCommand(ctx); }
+  catch {
+    log('未能确认快捷命令，请检查 ~/.local/bin/pi-air 的冲突和目录权限。可使用 ~/.pi-air/bin/pi-air status。');
+    return;
+  }
+  log('命令入口：~/.local/bin/pi-air → ~/.pi-air/bin/pi-air。');
+  if (visible) log('可在终端运行 pi-air status 查看状态。');
+  else log('当前 PATH 未包含 ~/.local/bin。若已能运行 pi-air status，无需改动；否则可配置 export PATH="$HOME/.local/bin:$PATH"，或运行 ~/.pi-air/bin/pi-air status。');
+}
+
+export async function installMac({ args = [], runtime = macRuntime(), dir = BUNDLE, ask = confirm, log = console.log } = {}) {
+  const unlink = args.length === 1 && args[0] === '--unlink';
+  must(args.length === 0 || unlink, '用法：./install.command（安装）或 ./install.command --unlink（仅移除快捷命令）');
   const ctx = targetContext(runtime, dir);
   const source = join(dir, 'app');
   const manifest = verifyApp(source, undefined, true);
@@ -47,12 +61,20 @@ export async function installMac({ runtime = macRuntime(), dir = BUNDLE, ask = c
   must(['0', '1', ''].includes(arm) && manifest.arch === (arm === '1' ? 'arm64' : 'x64'), '请选择匹配这台 Mac 芯片的离线包');
   await withInstallLock(ctx, async () => {
     const recovering = hasTransaction(ctx);
+    if (unlink) {
+      must(!recovering, '上次切换尚未完成，请先用原安装包恢复，再移除快捷命令。');
+      log(unlinkLocalCommand(ctx)
+        ? '已移除 ~/.local/bin/pi-air。服务和数据未变，仍可使用 ~/.pi-air/bin/pi-air。'
+        : '~/.local/bin/pi-air 不存在，无需移除。');
+      return;
+    }
     const prior = recovering ? undefined : await inspectTarget(ctx);
     if (prior?.kind === 'managed') {
       must(prior.manifest.data === manifest.data, '数据格式不兼容，请先查看对应版本的迁移说明');
       if (isDeepStrictEqual(prior.manifest, manifest)) {
         verifyApp(join(ctx.productRoot, 'app'), manifest);
-        log('当前渠道与构建已安装，无需重复操作。');
+        log('当前渠道与构建已安装，无需更换程序。');
+        finishCommand(ctx, log);
         return;
       }
     }
@@ -70,16 +92,18 @@ export async function installMac({ runtime = macRuntime(), dir = BUNDLE, ask = c
     if (result.restored) { log('已恢复旧入口。请核对原服务状态，再决定是否重新安装。'); return; }
     const relay = result.relay ? '已连接' : result.supported === false ? '该渠道已不支持当前协议，请更新 Host' : '尚未连接，将自动重试';
     log(`本机 Host 已启动，身份与构建核验通过。Relay：${relay}；Git：${result.git ? '可用' : '未检测到，使用 Git 功能前请先安装'}。`);
-    log('命令入口：~/.pi-air/bin/pi-air，建议将 ~/.pi-air/bin 放在 PATH 前面。');
+    finishCommand(ctx, log);
   });
 }
 
 if (import.meta.main) {
+  const args = process.argv.slice(2);
   try {
-    must(process.argv.length === 2, '请在解压目录无参数运行 install.command');
-    await installMac();
+    await installMac({ args });
   } catch (error) {
-    console.error(error instanceof HostReleaseError ? error.message : '安装未确认完成，请核对离线包、目录权限和原服务状态，保留现场。');
+    const fallback = args[0] === '--unlink' ? '未能确认移除快捷命令，请核对离线包和目录权限。'
+      : '安装未确认完成，请核对离线包、目录权限和原服务状态，保留现场。';
+    console.error(error instanceof HostReleaseError ? error.message : fallback);
     process.exitCode = 1;
   }
 }

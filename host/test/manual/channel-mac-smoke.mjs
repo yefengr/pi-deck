@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
 import { join, resolve } from 'node:path';
@@ -53,6 +53,34 @@ async function siteFor(t, port, { build, channel }) {
   return `http://127.0.0.1:${site.address().port}`;
 }
 
+function checkShellCommand(dir, env) {
+  const productRoot = join(dir, '.pi-air');
+  const app = join(productRoot, 'app');
+  mkdirSync(join(productRoot, 'bin'), { recursive: true, mode: 0o700 });
+  renameSync(join(dir, 'app'), app);
+  writeFileSync(join(productRoot, 'bin/pi-air'), cliScript(productRoot), { mode: 0o700 });
+  const options = { cwd: dir, env: { ...env, PATH: `${dir}/.local/bin:${env.PATH}` }, encoding: 'utf8', timeout: 20_000 };
+  // 用解压出的安装器和自带 Node，确认实际 shell 能经快捷入口调用 CLI。
+  execFileSync(join(app, NODE), ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import {lstatSync} from 'node:fs';
+    import {ensureLocalCommand, unlinkLocalCommand} from './lib/channel-mac-target.mjs';
+    const home = process.env.HOME;
+    const productRoot = home + '/.pi-air';
+    const ctx = {home, productRoot, command: productRoot + '/bin/pi-air',
+      uid:process.getuid(), dev:lstatSync(home).dev, runtime:{env:process.env}};
+    assert.ok(ensureLocalCommand(ctx));
+    assert.ok(unlinkLocalCommand(ctx));
+    assert.equal(lstatSync(home + '/.local/bin/pi-air', {throwIfNoEntry:false}), undefined);
+    assert.ok(ensureLocalCommand(ctx));`], options);
+  for (const [shell, flags] of [['/bin/zsh', ['-f']], ['/bin/bash', ['--noprofile', '--norc']]]) {
+    const output = execFileSync(shell, [...flags, '-c', 'command -v pi-air && pi-air --help'], options);
+    assert.ok(output.startsWith(`${dir}/.local/bin/pi-air\npi-air `));
+    assert.match(output, /uninstall 停止并注销常驻服务，保留程序、命令入口和数据/u);
+  }
+  return app;
+}
+
 test('离线 ZIP → 独立 Node → 隔离 LaunchAgent → 同源目录 → 真实 Relay 与 SDK Worker', { timeout: 150_000 }, async t => {
   assert.equal(process.platform, 'darwin');
   const source = resolve(process.env.AIR_TEST_ZIP);
@@ -61,18 +89,17 @@ test('离线 ZIP → 独立 Node → 隔离 LaunchAgent → 同源目录 → 真
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const env = { HOME: dir, TMPDIR: dir, PATH: '/usr/bin:/bin:/usr/sbin:/sbin' };
   execFileSync('/usr/bin/ditto', ['-x', '-k', '--qtn', source, dir], { env, timeout: 60_000 });
-  const sourceApp = join(dir, 'app');
-  const result = execFileSync(join(sourceApp, NODE), ['--input-type=module', '-e', `
+  const result = execFileSync(join(dir, 'app', NODE), ['--input-type=module', '-e', `
     import {verifyApp} from './lib/channel-mac-format.mjs';
     const record = verifyApp(process.cwd()+'/app',undefined,true);
     console.log(JSON.stringify(record));`], { cwd: dir, env, timeout: 45_000 });
   const manifest = JSON.parse(result);
+  const sourceApp = checkShellCommand(dir, env);
   const files = JSON.parse(readFileSync(join(sourceApp, 'files.json'), 'utf8')).app.map(([name]) => name);
   assert.ok(files.some(name => name.endsWith('/@earendil-works/pi-tui/dist/index.js')));
   assert.ok(!files.some(name => name.endsWith('/darwin-platform.node')));
   t.diagnostic(`Host #${manifest.build} ${manifest.channel} ${manifest.arch}, test driver ${process.arch}`);
-  const bin = join(dir, 'pi-air');
-  writeFileSync(bin, cliScript(dir), { mode: 0o700 });
+  const bin = join(dir, '.local/bin/pi-air');
   const f = await fixture(t, {
     bin,
     modelToolCall: (body, count) => {
@@ -85,7 +112,7 @@ test('离线 ZIP → 独立 Node → 隔离 LaunchAgent → 同源目录 → 真
   const app = join(f.scratch, 'app');
   renameSync(sourceApp, app);
   chmodSync(app, 0o700);
-  writeFileSync(bin, cliScript(f.scratch));
+  writeFileSync(join(dir, '.pi-air/bin/pi-air'), cliScript(f.scratch));
   // 单独跑生产预检，覆盖程序换路径后的首次启动（Rosetta 会重新翻译）。
   await probeMac(app, manifest.arch, dir);
   f.world.PATH = env.PATH;
