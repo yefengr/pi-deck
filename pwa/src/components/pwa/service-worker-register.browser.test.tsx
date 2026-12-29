@@ -372,7 +372,11 @@ productionTest("removes registration listeners on unmount so stale events cannot
 
 test.runIf(process.env.NODE_ENV !== "production")("keeps the development cleanup path invisible and unregisters only once per session", async () => {
   const unregister = vi.fn(async () => true);
-  const getRegistrations = vi.fn(async () => [{ unregister }]);
+  const pushUnregister = vi.fn(async () => true);
+  const getRegistrations = vi.fn(async () => [
+    { scope: `${location.origin}/app`, unregister },
+    { scope: `${location.origin}/app/_push/opaque/`, unregister: pushUnregister },
+  ]);
   Object.defineProperty(navigator, "serviceWorker", {
     configurable: true,
     value: { getRegistrations },
@@ -382,6 +386,7 @@ test.runIf(process.env.NODE_ENV !== "production")("keeps the development cleanup
   try {
     await vi.waitFor(() => expect(getRegistrations).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => expect(unregister).toHaveBeenCalledTimes(1));
+    expect(pushUnregister).not.toHaveBeenCalled();
     await expect.element(firstScreen.getByRole("status")).not.toBeInTheDocument();
   } finally {
     await firstScreen.unmount();

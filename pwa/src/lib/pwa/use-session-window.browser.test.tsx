@@ -1,7 +1,7 @@
 import { useLayoutEffect } from "react";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-react";
-import { decodeControlRequest, encodeControlEvent, encodeControlResponse, type SlotSummary, type ControlResponse } from "@pi-air/protocol/control";
+import { CONTROL_VERSION, decodeControlRequest, encodeControlEvent, encodeControlResponse, type SlotSummary, type ControlResponse } from "@pi-air/protocol/control";
 import type { OwnerRoute, RouteToOwner } from "@pi-air/protocol/outer";
 import type { TimelineSessionSummary } from "./timeline-store";
 import { useUnifiedSessions } from "./use-unified-sessions";
@@ -44,12 +44,12 @@ class Hosts {
     for (const cb of this.listeners) cb({ ...route, ct, delivery_id: crypto.randomUUID(), target_owner_id: this.ownerId });
   }
   notice(device: string) {
-    this.emit(this.routes.get(device)!, encodeControlEvent({ type: "session_pins_changed", control_version: 1 }));
+    this.emit(this.routes.get(device)!, encodeControlEvent({ type: "session_pins_changed", control_version: CONTROL_VERSION }));
   }
   sendRoute(route: OwnerRoute) {
     const request = decodeControlRequest(route.ct);
     const device = route.device_id;
-    const head = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id };
+    const head = { control_version: CONTROL_VERSION, in_reply_to: request.request_id, target_channel_id: request.channel_id };
     let reply: ControlResponse;
     if (request.type === "list_projects") reply = { ...head, type: "list_projects_result", status: "ok", result: { items: [{ project_id: project, name: "Project" }] } };
     else if (request.type === "list_slots") {

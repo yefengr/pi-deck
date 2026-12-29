@@ -64,7 +64,7 @@ const identity: OwnerKeyPair = { privateKey: new Uint8Array(32), publicKey: new 
 const a: PwaDeviceRecord = { id: "a", deviceId: "a", pairedAt: "2026-12-01", relayUrl };
 const b: PwaDeviceRecord = { ...a, id: "b", deviceId: "b" };
 const onlineB: ControlFrame = { type: "device_state", device_id: b.deviceId, online: true, control_runtime_id: "123e4567-e89b-42d3-a456-426614174003",
-  control_version: 1, session_version: 2, host_build: 0, endpoints: [] };
+  control_version: 2, session_version: 2, host_build: 0, endpoints: [] };
 const offlineA: ControlFrame = { type: "device_state", device_id: a.deviceId, online: false };
 const offlineB: ControlFrame = { ...offlineA, device_id: b.deviceId };
 const noop = () => undefined;

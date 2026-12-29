@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { expect } from "playwright/test";
 import { downloadName, downloadUrl, releaseTag } from "@pi-air/protocol/release";
 import { RELEASE_REPO } from "../src/release/repository.ts";
+import { AIR_PUSH_SCOPE, AIR_PUSH_SCRIPT } from "../src/release/resource-paths.ts";
 import { fixtureZip, sha256 } from "./channel-smoke-site.mjs";
 
 export const SETTINGS = "/app/settings";
@@ -113,6 +114,23 @@ async function clickDownload(link, entry, arch) {
     assert(!headers.referer && !headers.authorization && !headers.cookie, "外链请求不得携带来源或凭据");
     return await readFile(await download.path());
   } finally { await page.unroute(url, fulfill); }
+}
+
+export async function expectPushRoutes(context, site, present) {
+  const script = await context.request.get(`${site.origin}/${AIR_PUSH_SCRIPT}`, { maxRedirects: 0 });
+  assert.equal(script.status(), present ? 200 : 404);
+  const headers = script.headers();
+  assert.equal(headers["content-type"], present ? "application/javascript" : "text/plain");
+  assert.equal(headers["cache-control"], "no-cache");
+  assert.equal(headers["service-worker-allowed"], present ? AIR_PUSH_SCOPE : undefined);
+  const body = await script.body();
+  if (!present) assert.doesNotMatch(body.toString(), /<html>/i);
+  for (const path of [AIR_PUSH_SCOPE.slice(0, -1), AIR_PUSH_SCOPE, `${AIR_PUSH_SCOPE}probe/settings`]) {
+    const response = await context.request.get(site.origin + path, { maxRedirects: 0 });
+    assert.equal(response.status(), 404, path);
+    assert.doesNotMatch(await response.text(), /PI_AIR_RELEASE_SHELL|rc2-marker/, path);
+  }
+  return sha256(body);
 }
 
 export async function expectSingleVersionCache(page, selection) {

@@ -1,5 +1,6 @@
-import { useCallback, useLayoutEffect, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { isAppPath } from "@/release/resource-paths";
 
 export const APP_PATH = "/app";
 export const SETTINGS_PATH = "/app/settings";
@@ -33,7 +34,7 @@ function trimTrailingSlash(pathname: string): string {
 export function routeForPath(pathname: string): AppRoute {
   const path = trimTrailingSlash(pathname);
   if (path === SETTINGS_PATH) return "settings";
-  if (path === APP_PATH || !path.startsWith(`${APP_PATH}/`)) return "workspace";
+  if (path === APP_PATH || !isAppPath(path)) return "workspace";
   return "unknown";
 }
 
@@ -58,10 +59,6 @@ function withoutSettings(state: unknown): Record<string, unknown> {
   const rest = { ...(state as Record<string, unknown>) };
   delete rest.piAirSettings;
   return rest;
-}
-
-function underApp(pathname: string): boolean {
-  return pathname === APP_PATH || pathname.startsWith(`${APP_PATH}/`);
 }
 
 /**
@@ -90,15 +87,24 @@ export function normalizeInitialRoute(): SettingsRoute {
  */
 export function useSettingsRoute() {
   const [route, setRoute] = useState<SettingsRoute>(() => normalizeInitialRoute());
+  const returningToSession = useRef(false);
+  const exitForNotification = useCallback(() => {
+    const entry = settingsEntry(window.history.state);
+    if (!entry || returningToSession.current) return;
+    returningToSession.current = true;
+    window.history.go(entry.worktrees ? -2 : -1);
+  }, []);
 
   useLayoutEffect(() => {
     const onPopState = (event: PopStateEvent) => {
       const entry = settingsEntry(event.state);
+      const notification = returningToSession.current;
+      returningToSession.current = false;
       const nativeTransition = event.hasUAVisualTransition === true;
       const updateRoute = () => setRoute((current) => {
         if (entry && current.open) return entry.worktrees === current.worktrees ? current : { ...current, worktrees: entry.worktrees };
         if (entry) return { open: true, ...entry, animate: !nativeTransition, change: current.change + 1 };
-        return current.open ? { open: false, origin: current.origin, animate: !nativeTransition, change: current.change + 1 } : current;
+        return current.open ? { open: false, origin: notification ? null : current.origin, animate: !nativeTransition, change: current.change + 1 } : current;
       });
       // UA 已提供视觉转场：在事件返回前提交目标界面，不再叠加应用转场。
       if (nativeTransition) flushSync(updateRoute);
@@ -112,7 +118,7 @@ export function useSettingsRoute() {
     if (settingsEntry(window.history.state)) return;
     const search = `${window.location.search}${window.location.hash}`;
     // /app 下使用真实子路径；其他地址只写 history state，不改变 URL。
-    window.history.pushState({ piAirSettings: { origin } }, "", underApp(window.location.pathname) ? `${SETTINGS_PATH}${search}` : undefined);
+    window.history.pushState({ piAirSettings: { origin } }, "", isAppPath(window.location.pathname) ? `${SETTINGS_PATH}${search}` : undefined);
     setRoute((current) => ({ open: true, origin, animate: true, change: current.change + 1 }));
   }, []);
 
@@ -132,7 +138,7 @@ export function useSettingsRoute() {
     window.history.back();
   }, []);
 
-  return { route, openSettings, openWorktrees, closeSettings };
+  return { route, openSettings, openWorktrees, closeSettings, exitForNotification };
 }
 
 /** 清除本地数据等需要重新载入时回到工作区，不停留在设置页。 */

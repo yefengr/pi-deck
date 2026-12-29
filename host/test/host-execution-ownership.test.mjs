@@ -170,7 +170,7 @@ for (const stop of [true, false]) test(`派生实例 starting 时撤销来源：
 test('直接工作树写请求尚在 Git 预检，撤权后立即重配也不得继续', async t => {
   const f = await setup(t, true);
   try {
-    const request = { type: 'create_worktree', control_version: 1, request_id: randomUUID(), project_id: f.project_id,
+    const request = { type: 'create_worktree', control_version: 2, request_id: randomUUID(), project_id: f.project_id,
       channel_id: 'remote', worktree: { name: 'remote', mode: 'new-branch', branch: 'remote', base_ref: 'main' } };
     const pending = assert.rejects(f.supervisor.worktrees.write(ownerId, request));
     await f.revoke();

@@ -693,5 +693,6 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     latestEntryVisible: (uncertain && !viewport.followingOutput) || viewport.latestEntryVisible,
     unreadOutput: uncertain && !viewport.followingOutput ? 0 : viewport.unreadOutput,
     showLatest: reading.latest,
+    forceLatest: reading.forceLatest,
   };
 }

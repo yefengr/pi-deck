@@ -53,7 +53,7 @@ export class AgentRetry {
     this.changed();
   }
 
-  cancel(frame: Cancel, owner: string): CancelResult {
+  cancel(frame: Cancel, owner: string, beforeAbort?: () => void): CancelResult {
     const result: CancelResult = { ...this.scope(frame.channel_id, frame.subscription_id), type: 'retry_cancel_result',
       in_reply_to: frame.id, retry_id: frame.retry_id, result: 'forbidden' };
     const subscription = this.subscriptions.get(frame.channel_id);
@@ -62,6 +62,7 @@ export class AgentRetry {
     if (!waiting || waiting.id !== frame.retry_id || !this.session.isRetrying) return { ...result, result: 'not_waiting' };
     if (waiting.cancelRequested) return { ...result, result: 'not_waiting' };
     waiting.cancelRequested = true;
+    beforeAbort?.();
     this.session.abortRetry();
     return { ...result, result: 'accepted' };
   }

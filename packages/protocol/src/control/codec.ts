@@ -7,9 +7,10 @@ import {
   controlRequestSchema,
   controlResponseSchema,
   pairOkSchema,
+  pairReplySchema,
   pairRequestSchema,
 } from "./schema.js";
-import type { ControlEvent, ControlRequest, ControlResponse, PairOk, PairRequest } from "./schema.js";
+import type { ControlEvent, ControlRequest, ControlResponse, PairOk, PairReply, PairRequest } from "./schema.js";
 
 export const CONTROL_CODEC_ERROR_CODES = {
   invalid: "invalid",
@@ -119,4 +120,12 @@ export function encodePairOk(ok: PairOk): string {
 
 export function decodePairOk(ct: string): PairOk {
   return decodeWith(pairOkSchema, decodePayload(ct, LIMITS.pairingBytes));
+}
+
+export function encodePairReply(reply: PairReply): string {
+  return encodePayload(decodeWith(pairReplySchema, reply), LIMITS.pairingBytes);
+}
+
+export function decodePairReply(ct: string): PairReply {
+  return decodeWith(pairReplySchema, decodePayload(ct, LIMITS.pairingBytes));
 }

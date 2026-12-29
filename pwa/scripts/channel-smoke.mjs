@@ -5,11 +5,12 @@ import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import {
   SETTINGS, PANEL, PREVIEW, STABLE_LABEL, SWITCH_FAILED, checkNow, clickConfirm, closeEveryPage,
-  downloadGroup, expectDownloads, expectSelection, expectSingleVersionCache, openPage, switchButton, withOffline,
+  downloadGroup, expectDownloads, expectPushRoutes, expectSelection, expectSingleVersionCache, openPage, switchButton, withOffline,
 } from "./channel-smoke-browser.mjs";
 import { legacyMigration, legacyOffline, legacyWithoutWorker } from "./channel-smoke-legacy.mjs";
 import { CATALOG, FIRST_PREVIEW, NEXT_PREVIEW, STABLE, startSite } from "./channel-smoke-site.mjs";
 import { expectCaches, seedCaches, storageSnapshot } from "./channel-smoke-storage.mjs";
+import { AIR_PUSH_SCOPE, AIR_PUSH_SCRIPT } from "../src/release/resource-paths.ts";
 
 const DESKTOP = { viewport: { width: 1280, height: 900 } };
 const MOBILE = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1 };
@@ -28,6 +29,7 @@ async function cacheAndSwitch(context, site) {
   const url = site.origin + SETTINGS;
   let page = await openPage(context, url);
   const original = await expectSelection(page, PREVIEW, FIRST_PREVIEW, 1, true);
+  const pushSha = await expectPushRoutes(context, site, true);
   assert.equal((await storageSnapshot(page)).pairing.device, undefined);
   await expectDownloads(downloadGroup(page, FIRST_PREVIEW), site, 1, "preview", FIRST_PREVIEW);
   assert.equal((await context.request.get(`${site.origin}/downloads/1/preview/arm64.zip`, { maxRedirects: 0 })).status(), 404);
@@ -104,6 +106,59 @@ async function cacheAndSwitch(context, site) {
   assert.equal(stable.generation, rolledBack.generation + 1);
   expectCaches(await storageSnapshot(page), true);
   await expectDownloads(downloadGroup(page, STABLE), site, 1, "stable", STABLE);
+  assert.equal(await expectPushRoutes(context, site, true), pushSha, "产品切版不能换用另一份站点推送脚本");
+}
+
+async function isolatedPushRegistration(context, site) {
+  await expectPushRoutes(context, site, true);
+  const app = await openPage(context, `${site.origin}${SETTINGS}`);
+  await expectSelection(app, PREVIEW, FIRST_PREVIEW, 1, true);
+  await app.waitForFunction(() => navigator.serviceWorker.controller?.scriptURL.endsWith("/sw.js"));
+  const scope = `${AIR_PUSH_SCOPE}smoke/`;
+  const script = `/${AIR_PUSH_SCRIPT}`;
+  await app.evaluate(async ({ scope, script }) => {
+    const container = navigator.serviceWorker;
+    await container.register(script, { scope });
+  }, { scope, script });
+  await expect.poll(() => app.evaluate(async path => (await navigator.serviceWorker.getRegistration(path))?.active?.scriptURL, scope))
+    .toBe(site.origin + script);
+  assert.equal((await app.evaluate(() => navigator.serviceWorker.controller?.scriptURL)), `${site.origin}/sw.js`);
+  assert.equal(await app.evaluate(async script => Boolean(await caches.match(script)), script), false);
+
+  const page = await context.newPage();
+  assert.equal((await page.goto(`${site.origin}${AIR_PUSH_SCOPE}probe/settings`)).status(), 404);
+  await withOffline(context, site, async () => {
+    await assert.rejects(page.goto(`${site.origin}${AIR_PUSH_SCOPE}probe/settings?offline=1`, { waitUntil: "commit" }), /ERR_INTERNET_DISCONNECTED|ERR_CONNECTION_RESET|ERR_FAILED/);
+  });
+  await page.close();
+
+  site.state.pushUnavailable = true;
+  await expectPushRoutes(context, site, false);
+  assert.equal(await app.evaluate(async scope => {
+    const registration = await navigator.serviceWorker.getRegistration(scope);
+    const active = registration?.active;
+    if (!active) return false;
+    try { await registration.update(); return false; }
+    catch { return registration.active === active; }
+  }, scope), true, "服务器回退不应撤销已安装的独立注册");
+  site.state.pushUnavailable = false;
+  site.state.pushRevision = 2;
+  assert.equal(await app.evaluate(async scope => {
+    const registration = await navigator.serviceWorker.getRegistration(scope);
+    const active = registration?.active;
+    if (!active) return false;
+    await registration.update();
+    const next = registration.installing ?? registration.waiting;
+    if (next && next !== active && next.state !== "activated") {
+      await new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error("通知脚本未激活")), 8_000);
+        next.addEventListener("statechange", () => {
+          if (next.state === "activated") { clearTimeout(timeout); resolve(); }
+        });
+      });
+    }
+    return registration.active !== null && registration.active !== active;
+  }, scope), true, "推送脚本应在原作用域刷新");
 }
 
 async function retiredVersion(context, site) {
@@ -194,6 +249,7 @@ async function run(output, screenshots) {
     try {
       const scenarios = [
         ["真实 SW 冷启、故障、切版和下载", DESKTOP, cacheAndSwitch],
+        ["固定通知脚本更新、回退和离线路由隔离", DESKTOP, isolatedPushRegistration],
         ["五版本保留期下架后从缓存重启", DESKTOP, retiredVersion],
         ["RC.2 旧缓存离线继续使用", DESKTOP, legacyOffline],
         ["RC.2 同源迁移、窗口核对、配对保留", DESKTOP, legacyMigration],

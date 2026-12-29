@@ -6,7 +6,7 @@ import { LIMITS } from "../outer/limits.js";
 import { decodeServerFrameV2 } from "../session/codec.js";
 import { MAX_ID_CHARS } from "../session/schema.js";
 import {
-  RESOURCE_CHUNK_BYTES, controlEventFitsRelayFrame, controlRequestFitsRelayFrame, controlResponseFitsRelayFrame,
+  CONTROL_VERSION, RESOURCE_CHUNK_BYTES, controlEventFitsRelayFrame, controlRequestFitsRelayFrame, controlResponseFitsRelayFrame,
   decodeControlEvent, decodeControlRequest, decodeControlResponse, encodeControlEvent, encodeControlRequest,
   encodeControlResponse, matchesSessionResourceResponse, type SessionResourceEvent,
 } from "./index.js";
@@ -20,9 +20,9 @@ const TARGET = { slot_id: SLOT, session_id: SESSION } as const;
 const INNER = { protocol_version: 2, session_id: SESSION } as const;
 const TX_HEAD = { ...INNER, id: INNER_ID, channel_id: CHANNEL } as const;
 const RX_HEAD = { ...INNER, in_reply_to: INNER_ID, target_channel_id: CHANNEL } as const;
-const REQUEST = { ...TARGET, type: "session_resource", control_version: 1, request_id: "r".repeat(MAX_ROUTE_TOKEN_CHARS), channel_id: CHANNEL } as const;
-const RESPONSE = { type: "session_resource_result", control_version: 1, in_reply_to: REQUEST.request_id, target_channel_id: CHANNEL, status: "ok" } as const;
-const EVENT = { ...TARGET, type: "session_resource_event", control_version: 1, target_channel_id: CHANNEL } as const;
+const REQUEST = { ...TARGET, type: "session_resource", control_version: CONTROL_VERSION, request_id: "r".repeat(MAX_ROUTE_TOKEN_CHARS), channel_id: CHANNEL } as const;
+const RESPONSE = { type: "session_resource_result", control_version: CONTROL_VERSION, in_reply_to: REQUEST.request_id, target_channel_id: CHANNEL, status: "ok" } as const;
+const EVENT = { ...TARGET, type: "session_resource_event", control_version: CONTROL_VERSION, target_channel_id: CHANNEL } as const;
 const TOOL_REF = { call_entry_id: INNER_ID, tool_call_id: INNER_ID };
 const TOOL_OPEN = { ...TX_HEAD, type: "tool_details_open", leaf_id: "leaf", group_id: "group", tool_ref: { call_entry_id: "entry", tool_call_id: "call" } } as const;
 const TOOL_RX = { ...RX_HEAD, leaf_id: INNER_ID, group_id: INNER_ID, tool_ref: TOOL_REF, revision: Number.MAX_SAFE_INTEGER } as const;

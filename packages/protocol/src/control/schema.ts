@@ -1,6 +1,10 @@
 import { SESSION_STATUS_BRANCH_CHARS } from '../session/session-status.js';
 import { projectModelChoiceSchema, providerBindingSchema, providerSelectionSchema, providerOperationSchema, providerResultSchema } from "./providers.js";
 import { providerQuotaSchema } from "./provider-quota.js";
+import {
+  completionListFields, completionPageSchema, completionReadFields, notificationBindingOperationSchema,
+  notificationBindingSchema, pageActivityFields, pageActivityResultSchema,
+} from "./notifications.js";
 import { sessionResourceEventFrameSchema, sessionResourceReplyFrameSchema, sessionResourceRequestFrameSchema } from "./session-resource.js";
 import { z } from "zod";
 import {
@@ -36,7 +40,7 @@ import {
   worktreeSummarySchema,
 } from "./worktrees.js";
 
-export const CONTROL_VERSION = 1 as const;
+export const CONTROL_VERSION = 2 as const;
 /** Host list pages are capped; clients cannot ask for a different page size. */
 export const MAX_CONTROL_PAGE_ITEMS = 32;
 export const MAX_LAUNCH_COMMANDS = 256;
@@ -124,7 +128,12 @@ export const sessionPinsChangedSchema = z.strictObject({
   control_version: controlVersionSchema,
   except_channel_id: tokenSchema.optional(),
 });
-export const controlEventSchema = z.discriminatedUnion("type", [providerQuotaEventSchema, sessionResourceEventSchema, sessionPinsChangedSchema]);
+export const completionsChangedSchema = z.strictObject({
+  type: z.literal("completions_changed"), control_version: controlVersionSchema, revision: safeIntegerSchema,
+});
+export const controlEventSchema = z.discriminatedUnion("type", [
+  providerQuotaEventSchema, sessionResourceEventSchema, sessionPinsChangedSchema, completionsChangedSchema,
+]);
 export type ControlEvent = z.infer<typeof controlEventSchema>;
 
 export const slotStateSchema = z.enum([
@@ -218,6 +227,8 @@ export const controlErrorCodeSchema = z.enum([
   "capacity",
   "runtime_error",
   "missing_credentials",
+  "notification_storage",
+  "notification_unconfigured",
   "shutting_down",
 ]);
 export type ControlErrorCode = z.infer<typeof controlErrorCodeSchema>;
@@ -349,7 +360,24 @@ export const getOperationResultRequestSchema = z.strictObject({
   target_request_id: tokenSchema,
 });
 
+export const notificationBindingRequestSchema = z.strictObject({
+  type: z.literal("notification_binding"), ...requestBaseShape, operation: notificationBindingOperationSchema,
+});
+export const pageActivityRequestSchema = z.strictObject({
+  type: z.literal("page_activity"), ...requestBaseShape, ...pageActivityFields,
+}).refine(({ active, pairing_id }) => !active || pairing_id !== undefined, "activity probes cannot become active");
+export const completionListRequestSchema = z.strictObject({
+  type: z.literal("completion_list"), ...requestBaseShape, ...completionListFields,
+}).refine(({ cursor, slot_ids }) => cursor === undefined || slot_ids === undefined, "cursor and slot_ids cannot be combined");
+export const completionReadRequestSchema = z.strictObject({
+  type: z.literal("completion_read"), ...requestBaseShape, ...completionReadFields,
+});
+
 export const controlRequestSchema = z.union([
+  notificationBindingRequestSchema,
+  pageActivityRequestSchema,
+  completionListRequestSchema,
+  completionReadRequestSchema,
   z.strictObject({...requestBaseShape,type:z.literal("provider_manage"),project_id:uuidSchema,operation:providerOperationSchema}),
   listProjectsRequestSchema,
   listSlotsRequestSchema,
@@ -528,7 +556,23 @@ export const stopSlotErrorResponseSchema = errorResponse("stop_slot_result");
 export const getOperationResultOkResponseSchema = okResponse("get_operation_result_result", operationResultSchema);
 export const getOperationResultErrorResponseSchema = errorResponse("get_operation_result_result");
 
+export const notificationBindingOkResponseSchema = okResponse("notification_binding_result", notificationBindingSchema);
+export const notificationBindingErrorResponseSchema = errorResponse("notification_binding_result");
+export const pageActivityOkResponseSchema = okResponse("page_activity_result", pageActivityResultSchema);
+export const pageActivityErrorResponseSchema = errorResponse("page_activity_result");
+export const completionListOkResponseSchema = okResponse("completion_list_result", completionPageSchema);
+export const completionListErrorResponseSchema = errorResponse("completion_list_result");
+export const completionReadOkResponseSchema = okResponse("completion_read_result", completionPageSchema.refine(
+  ({ items, next_cursor }) => items.length <= 1 && next_cursor === undefined,
+  "a completion read returns at most one record without a cursor",
+));
+export const completionReadErrorResponseSchema = errorResponse("completion_read_result");
+
 export const controlResponseSchema = z.union([
+  notificationBindingOkResponseSchema, notificationBindingErrorResponseSchema,
+  pageActivityOkResponseSchema, pageActivityErrorResponseSchema,
+  completionListOkResponseSchema, completionListErrorResponseSchema,
+  completionReadOkResponseSchema, completionReadErrorResponseSchema,
   okResponse("provider_manage_result",providerResultSchema),errorResponse("provider_manage_result"),
   listProjectsOkResponseSchema,
   listProjectsErrorResponseSchema,
@@ -581,6 +625,17 @@ export const pairOkSchema = z.strictObject({
   hostname: displayNameSchema.optional(),
 });
 export type PairOk = z.infer<typeof pairOkSchema>;
+
+export const pairErrorSchema = z.strictObject({
+  type: z.literal("pair_error"),
+  control_version: controlVersionSchema,
+  in_reply_to: tokenSchema,
+  device_id: identitySchema,
+  code: z.literal("notification_storage"),
+});
+export type PairError = z.infer<typeof pairErrorSchema>;
+export const pairReplySchema = z.discriminatedUnion("type", [pairOkSchema, pairErrorSchema]);
+export type PairReply = z.infer<typeof pairReplySchema>;
 
 /** Pairing offers are host-local; this keeps the epoch value schema in one place. */
 export const pairingExpiresAtSchema = safeIntegerSchema;

@@ -1,7 +1,10 @@
+import { AIR_PUSH_SCOPE, AIR_PUSH_SCRIPT, isAppPath, isPushPath } from "../src/release/resource-paths.ts";
+
 const APP_PATH = "/app";
 const INDEX_PATH = "/index.html";
 const MANIFEST_PATH = "/manifest.webmanifest";
 const SERVICE_WORKER_PATH = "/sw.js";
+const PUSH_WORKER_PATH = `/${AIR_PUSH_SCRIPT}`;
 
 const NO_CACHE = "no-cache";
 const IMMUTABLE_CACHE = "public, max-age=31536000, immutable";
@@ -12,7 +15,7 @@ const IMMUTABLE_CACHE = "public, max-age=31536000, immutable";
  * @param {string} pathname
  */
 function isAppPage(pathname) {
-  return pathname === APP_PATH || (pathname.startsWith(`${APP_PATH}/`) && pathname.length > APP_PATH.length + 1);
+  return pathname !== `${APP_PATH}/` && isAppPath(pathname);
 }
 
 /**
@@ -40,10 +43,11 @@ function redirectLocation(pathname, search) {
  * @returns {Record<string, string>}
  */
 function responseHeaders(response, pathname) {
-  if (pathname === SERVICE_WORKER_PATH) {
+  if (pathname === SERVICE_WORKER_PATH || pathname === PUSH_WORKER_PATH) {
     return {
       "Cache-Control": NO_CACHE,
       "Content-Type": "application/javascript; charset=utf-8",
+      ...(pathname === PUSH_WORKER_PATH ? { "Service-Worker-Allowed": AIR_PUSH_SCOPE } : {}),
     };
   }
   if (pathname === MANIFEST_PATH) {
@@ -132,6 +136,12 @@ export function pwaRoutingPlugin() {
       }
 
       const { pathname, search } = url;
+      if (isPushPath(pathname)) {
+        response.statusCode = 404;
+        response.setHeader("Content-Type", "text/plain; charset=utf-8");
+        response.end("Not Found\n");
+        return;
+      }
       if (pathname === "/") {
         redirect(response, 307, redirectLocation(APP_PATH, search));
         return;

@@ -49,7 +49,7 @@ function setup(t, { drift = false, persistent = false } = {}) {
   const bindings = new ProjectLaunchBindings(store, identities);
   t.after(() => { bindings.close(); store.close(); fs.rmSync(home, { recursive: true, force: true }); });
   const create = (options = {}) => new ProjectLaunchInspector({ bindings, agentDir, env: { HOME: home }, ...options });
-  const request = (type, extra = {}) => ({ type, control_version: 1, project_id: project.project_id,
+  const request = (type, extra = {}) => ({ type, control_version: 2, project_id: project.project_id,
     request_id: 'r'.repeat(96), channel_id: 'c'.repeat(96), ...extra });
   return { home, cwd, store, project, agentDir, bindings, identities, create, request, probes: () => probes };
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { decodePairOk, encodePairRequest } from "@pi-air/protocol/control";
+import { decodePairReply, encodePairRequest } from "@pi-air/protocol/control";
 import type { PairingTarget } from "@pi-air/protocol/outer";
 import { RelayClient } from "@/lib/pi-air/relay-client";
 import { createPairRequest, normalizePairCode } from "@/lib/pi-air/pairing";
@@ -8,7 +8,7 @@ import { makePwaDeviceId, type PwaDeviceRecord } from "@/lib/pwa/db";
 
 const PAIRING_REPLAY_MS = 5_000;
 const PAIRING_TIMEOUT_MS = 15_000;
-export type PairingErrorCode = "invalid_code" | "unknown_code" | "expired_code" | "consumed_code" | "stale_target" | "rate_limited" | "relay_unavailable" | "protocol_mismatch" | "timed_out" | "failed";
+export type PairingErrorCode = "invalid_code" | "unknown_code" | "expired_code" | "consumed_code" | "stale_target" | "rate_limited" | "relay_unavailable" | "protocol_mismatch" | "notification_storage" | "timed_out" | "failed";
 type DevicePairingState = "idle" | "scanning" | "pairing";
 export type DevicePairingResult = { device: PwaDeviceRecord };
 export type UseDevicePairingOptions = {
@@ -71,11 +71,12 @@ export function pairDevice(relay: RelayClient, code: string, relayUrl: string, s
         || route.device_id !== target.device_id || route.target.control_runtime_id !== target.control_runtime_id
         || route.pair_attempt_id !== target.pair_attempt_id || route.target_owner_id !== relay.ownerId) return;
       try {
-        const ok = decodePairOk(route.ct);
-        if (ok.in_reply_to !== requestId || ok.device_id !== target.device_id) return;
+        const reply = decodePairReply(route.ct);
+        if (reply.in_reply_to !== requestId || reply.device_id !== target.device_id) return;
+        if (reply.type === "pair_error") { finish(reply.code); return; }
         finish(undefined, {
-          id: makePwaDeviceId(ok.device_id), deviceId: ok.device_id, relayUrl,
-          pairedAt: new Date().toISOString(), ...(ok.hostname ? { hostname: ok.hostname } : {}),
+          id: makePwaDeviceId(reply.device_id), deviceId: reply.device_id, relayUrl,
+          pairedAt: new Date().toISOString(), ...(reply.hostname ? { hostname: reply.hostname } : {}),
         });
       } catch { /* 畸形或不属于本预约的帧丢弃；RelayClient 统一归还 credit。 */ }
     }));
@@ -116,7 +117,8 @@ export function useDevicePairing({ getOwnerRelay, relayUrl, onPaired, onError }:
     } catch (reason) {
       if (attempt.current !== controller) return;
       const message = reason instanceof Error ? reason.message : undefined;
-      const code: PairingErrorCode = message === "stale_target" || message === "expired_code" || message === "protocol_mismatch" || message === "timed_out" ? message : "failed";
+      const code: PairingErrorCode = message === "stale_target" || message === "expired_code" || message === "protocol_mismatch"
+        || message === "notification_storage" || message === "timed_out" ? message : "failed";
       setError(code); callbacks.current.onError?.(code); setState("scanning");
     } finally { if (attempt.current === controller) attempt.current = null; }
   }, [getOwnerRelay]);

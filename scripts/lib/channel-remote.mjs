@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { planChannel } from './channel-plan.mjs';
 import {
-  abandonChannel, channelReceipt, publishChannel, readChannelState, readDistribution, reserveChannel,
+  abandonChannel, buildsNewShell, channelReceipt, publishChannel, readChannelState, readDistribution, reserveChannel,
 } from './channel-transaction.mjs';
 import { checkRoot, checkStage, directory, need } from './channel-transaction-files.mjs';
 import { pathsFor, readJson, readState } from './channel-transaction-state.mjs';
@@ -57,7 +57,7 @@ export function reserveJob(root, stage, spec) {
 export async function activateJob(root, stage, spec, adapter, onAccepted) {
   const args = candidate(root, stage, spec);
   // 历史晋升不能将整个站点壳倒退到来源版本。
-  if (!spec.builds.pwa || args.options.promote) {
+  if (!buildsNewShell(args)) {
     const shell = join(pathsFor(root).generations, String(args.options.state.catalog.generation), 'shell');
     directory(shell);
     cpSync(shell, join(stage, 'shell'), { recursive: true, errorOnExist: true, force: false });

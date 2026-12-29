@@ -1,12 +1,12 @@
 import { expect, test } from 'vitest';
 import {
-  controlRequestSchema, decodeControlRequest, decodeControlResponse, encodeControlRequest,
+  CONTROL_VERSION, controlRequestSchema, decodeControlRequest, decodeControlResponse, encodeControlRequest,
   encodeControlResponse, providerResultSchema, providerSelectionSchema,
 } from './index.js';
 
 const id = '10000000-0000-4000-8000-000000000001';
 const revision = 'a'.repeat(64);
-const head = { type: 'provider_manage', control_version: 1, request_id: 'request', channel_id: 'page', project_id: id } as const;
+const head = { type: 'provider_manage', control_version: CONTROL_VERSION, request_id: 'request', channel_id: 'page', project_id: id } as const;
 
 test('分组按模型唯一，订阅和 API 来源互斥，不接受旧组账号或重复批次', () => {
   const accepts = (mutation: object) => controlRequestSchema.safeParse({ ...head, operation: { kind: 'update', revision, mutation } }).success;
@@ -50,7 +50,7 @@ test('额度指令仅接受订阅、续租、取消和刷新，不接受旧字�
 test('额度请求的成功结果只回执订阅 UUID，不返回整组额度', () => {
   const receipt = { quotaSubscriptionId: id };
   const response = {
-    type: 'provider_manage_result', control_version: 1, target_channel_id: 'page',
+    type: 'provider_manage_result', control_version: CONTROL_VERSION, target_channel_id: 'page',
     in_reply_to: 'request', status: 'ok', result: receipt,
   } as const;
   expect(decodeControlResponse(encodeControlResponse(response))).toEqual(response);

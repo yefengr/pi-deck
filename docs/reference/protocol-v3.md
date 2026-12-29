@@ -1,4 +1,4 @@
-# Pi Air：Outer 4 / Control 1 / Session 2
+# Pi Air：Outer 4 / Control 2 / Session 2
 
 外层服务是 Relay；设备控制端和受管会话均由同一个 Host 主连接承载。Relay 是认证与路由的信任方，不提供端到端认证或加密。它只计量和转发 `ct` 字符串，不解码、记录或持久化。配对和会话仍需要受信任的 Relay；非 loopback 的 Host 连接只使用 WSS。
 
@@ -7,7 +7,7 @@
 | 域 | 版本 | 消费者 |
 | --- | --- | --- |
 | Relay 信封 | `hello.protocol_version: 4` | `@pi-air/protocol/outer`；拒绝其他外层版本（包括 RC.2 的 Outer 3），无自动回退 |
-| 设备配对和控制 | `control_version: 1` | `@pi-air/protocol/control`；根据 `purpose` 选配对或控制解码器；`ct` 是 UTF-8 JSON 的标准 canonical Base64 |
+| 设备配对和控制 | `control_version: 2` | `@pi-air/protocol/control`；根据 `purpose` 选配对或控制解码器；`ct` 是 UTF-8 JSON 的标准 canonical Base64 |
 | 会话 | `protocol_version: 2` | `@pi-air/protocol/session`；保留现有会话编解码与持久 marker，移除会话域旧配对帧 |
 
 JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝重复键、孤立 UTF-16 代理项；整数必须用非负十进制整数字面量，不能用 `-0`、指数或小数。JSON 整数范围 `0..9007199254740991`；`expires_at`、`started_at` 用毫秒 epoch。以下字段通用于各节：
@@ -76,12 +76,12 @@ Host 容量预检同时核算完整快照及在线发现投影，含两个内层
 
 1. 本机 CLI 发布 `pairing_offer {control_runtime_id,code,expires_at}`。一次性码为 8 位 `[0-9A-HJKMNP-TV-Z]` 大写字符，默认 120 秒，允许 1–300 秒。Relay 拒绝已过期的 offer；若到期时间超过 Relay 当前时间加 300 秒，钳位到该上限，避免主机时钟偏快导致整张 offer 被拒。解析限速 12 次／300 秒（按连接和 Owner 身份），另有全局窗口 8192 次和至多 4096 个活跃预约，同一 offer 最多 32 个预约。
 2. Owner 发 `resolve_pairing_code {request_id,code}`。Relay 核对预约仍绑定当前 Host 连接及控制代后，成功回 `pairing_target {in_reply_to,device_id,control_runtime_id,pair_attempt_id,control_version,session_version}`，不附 `host_build`。不可用只回 `{in_reply_to,found:false}`。预约绑定当前 Owner 连接、当前 Host 连接、控制代和 TTL；不授予控制或会话权限。原连接同码同 resolve `request_id` 重放时返回同一有效预约。
-3. Owner 发送前检查预约中的两个内层协议号；任一不匹配则提示并停止，不发送 `pair_request`。匹配时在 `purpose:pairing` 的 `route` 使用预约，并封装 `pair_request {control_version:1,request_id,code}`。Host 以注入的 Owner 身份核对本机记录，先原子写 ACL，再等待对应连接和版本的生效确认。已授权且当前 ACL 已确认时不用重复写。最后向原预约连接回 `pair_ok {control_version:1,in_reply_to,device_id,hostname?}`；`hostname` 是按展示文字规则处理过的本机名，不参与认证，清洗后为空则省略；没有 `session_name`，不触发 `session_hello`。
+3. Owner 发送前检查预约中的两个内层协议号；任一不匹配则提示并停止，不发送 `pair_request`。匹配时在 `purpose:pairing` 的 `route` 使用预约，并封装 `pair_request {control_version:2,request_id,code}`。Host 以注入的 Owner 身份核对本机记录，先原子写 ACL，再等待对应连接和版本的生效确认。已授权且当前 ACL 已确认时不用重复写；重新配对还须先使原 Owner 的旧通知绑定失效。成功向原预约连接回 `pair_ok {control_version:2,in_reply_to,device_id,hostname?}`；无法安全清除旧绑定时回 `pair_error {control_version:2,in_reply_to,device_id,code:'notification_storage'}`，原授权不变。`hostname` 是按展示文字规则处理过的本机名，不参与认证，清洗后为空则省略；没有 `session_name`，不触发 `session_hello`。
 4. TTL 内同原连接、同预约、同码、同内层 `request_id` 可重放并拿到同结果，不重复写 ACL。不同请求不能认领。过期、断开、接管或撤销使旧预约失效；用新码重新配对。响应丢失不逆转已耐久化授权。
 
 ## 5. 控制内层
 
-请求共用 `{control_version:1,request_id,channel_id}`；响应共用 `{control_version:1,in_reply_to,target_channel_id}`。响应名是请求名加 `_result`（含 `get_operation_result_result`）。成功使用 `{status:'ok',result}`；失败用 `{status:'error',error:{code}}`。只在设备、控制代、页面通道、请求 ID 和预期响应类型全匹配时结算。
+请求共用 `{control_version:2,request_id,channel_id}`；响应共用 `{control_version:2,in_reply_to,target_channel_id}`。响应名是请求名加 `_result`（含 `get_operation_result_result`）。成功使用 `{status:'ok',result}`；失败用 `{status:'error',error:{code}}`。只在设备、控制代、页面通道、请求 ID 和预期响应类型全匹配时结算。
 
 | 请求 | 额外字段 | `result` |
 | --- | --- | --- |
@@ -106,7 +106,7 @@ Host 容量预检同时核算完整快照及在线发现投影，含两个内层
 
 - `list_projects` 与 `list_slots` 每页最多 32 项。项目仍按小写 UUID 升序，游标是上一页最后一项 UUID。
 - `set_session_pin` 设置明确的目标状态，不做翻转。Host 只接受已授权 Owner 对当前 `slot_id,session_id` 的操作，槽位换会话返回 `stale`；`unknown` 不可新增置顶，但可取消已有置顶。所有终端共享。置顶由 Host 分配 `pinned_at`（Unix 毫秒，非负安全整数），重复置顶不改变时间，取消置顶时省略。会话换代保留置顶，同一槽位切换到不同原生会话时清除。不写 Pi 文件、不启动或保活 Worker。
-- 置顶变更时，Host 向本控制代次已读列表且仍有授权的每个 Owner 发送一次 Control 事件 `{type:'session_pins_changed',control_version:1,except_channel_id?}`。Relay 分发给该 Owner 的所有连接；仅发起 Owner 的事件带发起页通道，供该页忽略。其他页面核对 Owner、设备和控制代次后重读清单。事件不含会话信息，不结算写入请求。发起端校验定向回包的会话和目标状态后刷新；断线、超时不自动重发，重连重读列表。
+- 置顶变更时，Host 向本控制代次已读列表且仍有授权的每个 Owner 发送一次 Control 事件 `{type:'session_pins_changed',control_version:2,except_channel_id?}`。Relay 分发给该 Owner 的所有连接；仅发起 Owner 的事件带发起页通道，供该页忽略。其他页面核对 Owner、设备和控制代次后重读清单。事件不含会话信息，不结算写入请求。发起端校验定向回包的会话和目标状态后刷新；断线、超时不自动重发，重连重读列表。
 - 槽位先排序再分页：已置顶项按 `pinned_at` 倒序，其余按 `created_at` 倒序。不区分运行状态，未知创建时间排在所有已知时间（含 `0`）之后，各组同时间按槽位 UUID 升序。`cursor`／`next_cursor` 是 `[A-Za-z0-9_:-]{1,96}` 的不透明 token，表示上一页最后一项当时的排序键；续页从原排序键之后读取。列表是实时的，跨页期间排序键变化的项可能移动，由客户端按槽位 ID 合并、刷新重取。游标非法或锚点已删除时返回 `invalid_cursor`。
 - `slot_ids` 用于核实已发现端点、当前查看目标或取消置顶后移出已加载页的会话身份，接受 1–32 个不重复槽位 UUID，不能与 `cursor` 同时传入。请求沿用同一 Owner 授权，只返回指定且仍登记的槽位，不返回 `next_cursor`。客户端仍须核对设备、槽位与运行代，不能只凭发现端点推断会话 ID。
 - 不能从远端传入本机路径、命令或环境参数。
@@ -123,7 +123,7 @@ Host 容量预检同时核算完整快照及在线发现投影，含两个内层
 
 `quotas` 操作为 `{kind:'quotas',action:'subscribe'|'renew'|'unsubscribe'|'refresh',groupId,subscriptionId}`，不接受 URL、密钥、脚本或请求头；不保留旧 `refresh?:boolean` 格式。一次性回执 `{quotaSubscriptionId}` 仅表示指令已接受，不包含额度，也不等待查询结束。订阅和刷新绑定发起 Owner、控制连接、通道、项目与组；续租和取消只能作用于同一归属。租期 30 分钟，页面每 10 分钟续租；续租不返回快照、不触发查询。打开、切组和重连仅订阅 Host 当前内存结果，手动刷新才立即查询当前组。
 
-额度另用独立 Control 事件 `{type:'provider_quota',control_version:1,target_channel_id,subscription_id,project_id,group_id,sequence,update}`，不能重复结算原请求。`sequence` 是当前订阅严格递增的安全整数；`update` 为：
+额度另用独立 Control 事件 `{type:'provider_quota',control_version:2,target_channel_id,subscription_id,project_id,group_id,sequence,update}`，不能重复结算原请求。`sequence` 是当前订阅严格递增的安全整数；`update` 为：
 
 - `{kind:'reset',ids:UUID[]}`：最多 256 个互异目标 ID，给出当前组展示顺序；首批和成员变化先重置，再逐项发送。
 - `{kind:'item',entry:{id,name,value},refreshing:boolean}`：单项当前值及刷新状态。刷新开始可保留已有值，完成后即使数值未变也发送 `refreshing:false`。
@@ -137,10 +137,29 @@ Host 容量预检同时核算完整快照及在线发现投影，含两个内层
 
 Session v2 的 `provider_select` 同时绑定 channel、session 和 leaf。`action_ok`、`models_list` 与 `session_status.status` 中的 `provider_binding` 描述实际分组、渠道、生图账号和失效状态。切组不更改共享默认组。
 
+### 通知绑定、页面活跃与完成记录
+
+这些操作仍通过认证的控制链路发送，Owner 取自 Relay 的认证路由。字段以[通知 schema](../../packages/protocol/src/control/notifications.ts)为准。
+
+| 请求 | 额外字段 | `result` |
+| --- | --- | --- |
+| `notification_binding` | `operation`：`{kind:'get'}`；`{kind:'put',pairing_id,key_id,expected_version,mutation_id,binding_id,subscription}`；或 `{kind:'delete',pairing_id,expected_version,mutation_id}` | `{pairing_id,version,key_id,public_key,binding_id?,configured}` |
+| `page_activity` | `sequence,active,idle_ms,pairing_id?` | `{revision,pairing_id}` |
+| `completion_list` | `cursor?` 或 `slot_ids?`，互斥 | `{revision,items:CompletionRecord[],next_cursor?}` |
+| `completion_read` | `slot_id,session_id,result_id,revision` | `{revision,items:CompletionRecord[]}`，仅返回目标当前零或一条 |
+
+- 订阅为 `{endpoint,p256dh,auth}`。`endpoint` 限 2048 字符、绝对 HTTPS URL，不含用户信息或片段；Host 再核对受支持的服务和路径。`p256dh` 与返回的 VAPID `public_key` 为 65 字节，`auth` 为 16 字节，均使用无填充的 canonical base64url。绑定只读写当前 Owner，不回送订阅秘密或 VAPID 私钥。`binding_id` 缺省表示无订阅；未配置时仍可查询或删除，不能新增订阅。修改核对配对代与 `expected_version`，替换还核对 `key_id`。最后一次变更以相同 `mutation_id` 和参数重试时幂等；按过期版本写入返回 `stale`，须重新查询。
+- `page_activity` 不带 `pairing_id` 时仅可用 `active:false` 探测，不创建活跃租约。后续上报带回本控制代内的活动 `pairing_id`（与持久订阅的同名字段不是同一代），按 Owner、页面 `channel_id` 和递增 `sequence` 归属。`sequence` 为正安全整数，`idle_ms` 为 `0..300000`。Host 按 5 分钟操作剩余时间和 45 秒短租约的较小值计时。撤权、重配或控制换代使旧活动失效。
+- `CompletionRecord` 共用 `{project_id,slot_id,session_id,revision,completed_at,unread,result_id}`。`kind:'run'` 加 `{group_id,status:'complete'|'interrupted'|'error',empty}`；`kind:'fault'` 加 `{reason:'startup'|'blocked'}`。`completed_at` 为 Unix 毫秒，记录修订为正安全整数，页修订和绑定版本为非负安全整数。配对、密钥版本、变更、绑定、项目、槽位和原生会话标识均为 UUID；`result_id`、`group_id` 沿用 Session 的 ID 规则。记录不含正文预览。
+- 列表最多 32 项，按槽位 UUID 升序；`next_cursor` 是上一页最后一项的 `slot_id`。`slot_ids` 接受 1–32 个不重复槽位 UUID。标记已读须精确匹配槽位、会话、结果和修订；重复或过期提交只返回当前记录，不清掉较新的结果。
+- 在线事件 `{type:'completions_changed',control_version:2,revision}` 只提示重新查询，不排除发起页、不携带会话信息、不结算原请求。丢失事件时可用 `page_activity_result` 的完成修订或重连查询补核。
+
+系统通知另用 Host 直发的标准 Web Push，不经 Relay 转发。加密前的独立 JSON 载荷为 `{v:1,device_id,project_id,slot_id,session_id,pairing_id,binding_id,result_id,title,body}`，不是 Control 帧。此处 `pairing_id` 是持久订阅绑定代；`title`、`body` 分别限 1–240 和 1–1400 UTF-16 码元，整个 JSON 最多 3072 UTF-8 字节。发送端与专用 Service Worker 均校验，订阅失效或身份无法核验时不展示详情或交接目标。
+
 ### 会话只读资源
 
-- Control v1 的 `session_resource` 在请求信封中携带槽位、原生会话和 [Session v2 子帧](../../packages/protocol/src/control/session-resource.ts)。内外通道和会话须相同，`request_id` 与子帧 `id` 独立。`session_resource_result` 先按设备、控制代、Owner、通道、请求和响应类型匹配，再核对结果中的槽位、会话、子帧目标通道和 `in_reply_to`。不对 Worker 直发文件或工具详情读请求。
-- 文件和仅用于工具详情续租的 `ping` 直接返回对应子帧。`tool_details_open` / `tool_details_close` 成功结果仅确认请求；初始、增量及最终内容和详情错误统一通过 `session_resource_event {control_version:1,target_channel_id,slot_id,session_id,frame}` 发送，子帧限 `tool_details_chunk` / `tool_details_error`，允许先于确认到达。按原订阅、分支、组和 `tool_ref` 关联，预览不入最终缓存。
+- Control v2 的 `session_resource` 在请求信封中携带槽位、原生会话和 [Session v2 子帧](../../packages/protocol/src/control/session-resource.ts)。内外通道和会话须相同，`request_id` 与子帧 `id` 独立。`session_resource_result` 先按设备、控制代、Owner、通道、请求和响应类型匹配，再核对结果中的槽位、会话、子帧目标通道和 `in_reply_to`。不对 Worker 直发文件或工具详情读请求。
+- 文件和仅用于工具详情续租的 `ping` 直接返回对应子帧。`tool_details_open` / `tool_details_close` 成功结果仅确认请求；初始、增量及最终内容和详情错误统一通过 `session_resource_event {control_version:2,target_channel_id,slot_id,session_id,frame}` 发送，子帧限 `tool_details_chunk` / `tool_details_error`，允许先于确认到达。按原订阅、分支、组和 `tool_ref` 关联，预览不入最终缓存。
 - Daemon 使用已有授权和原生分支投影；活动实例只提供当前叶和按需预览。读取不启动 Worker。文件与详情每块原始数据最多 **24 KiB**，仍按完整编码后的 Control 与 Relay 帧核算预算。换支、撤权或控制连接失效不能继续交付旧结果；正常追加、仅 Worker 停止或更换不使独立读取失效。
 
 ### 工作树和只读历史
@@ -175,7 +194,7 @@ Session v2 的 `provider_select` 同时绑定 channel、session 和 leaf。`acti
 
 ### 控制错误与操作结果
 
-错误码：`not_found`、`request_conflict`、`unauthorized`、`invalid_cursor`、`stale`、`slot_unknown`、`slot_active`、`project_unavailable`、`worktree_dirty`、`worktree_locked`、`worktree_unsafe`、`worktree_setup_required`、`worktree_setup_failed`、`worktree_unavailable`、`worktree_conflict`、`capacity`、`runtime_error`、`missing_credentials`、`shutting_down`。未知方向、版本、内层域或无法关联到请求的畸形帧直接拒绝，不合成业务响应。
+错误码：`not_found`、`request_conflict`、`unauthorized`、`invalid_cursor`、`stale`、`slot_unknown`、`slot_active`、`project_unavailable`、`worktree_dirty`、`worktree_locked`、`worktree_unsafe`、`worktree_setup_required`、`worktree_setup_failed`、`worktree_unavailable`、`worktree_conflict`、`capacity`、`runtime_error`、`missing_credentials`、`notification_storage`、`notification_unconfigured`、`shutting_down`。未知方向、版本、内层域或无法关联到请求的畸形帧直接拒绝，不合成业务响应。
 
 启动与恢复均先 fsync 持久意图再 spawn。以认证 Owner + `request_id` 去重，比对操作类型和规范化参数；不比较临时 `channel_id`。查结果只读且按同一认证 Owner 隔离。`not_found` 或 `unknown` 都不是未执行的证明；不自动重发启动、恢复或消息。停止要求所见 Worker 代；无法确认旧写入者退出的 `unknown` 槽位禁止恢复。Owner 撤销为本机操作，在线或离线先持久化授权变更；在线时同步 Relay，阻止该端新准入和旧通道输出。未交接的直接远程启动或工作树操作按原操作者收口；Host 重启恢复和当前轮的受管派生走内部入口，不使用来源 Owner 作为恢复或执行凭据。设备码、额度订阅、历史快照和文件传输仍按各自协议绑定发起方。
 

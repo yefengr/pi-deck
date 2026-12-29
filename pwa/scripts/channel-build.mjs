@@ -4,8 +4,9 @@ import { copyFile, lstat, mkdir, readFile, readdir, rm, writeFile } from "node:f
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
-import { createPwaConfig, pwaAlias } from "../vite.config.ts";
-import { isResourcePath, ROOT_ICONS, versionPath } from "../src/release/resource-paths.ts";
+import { createPwaConfig } from "../vite.config.ts";
+import { AIR_PUSH_SCRIPT, isResourcePath, ROOT_ICONS, versionPath } from "../src/release/resource-paths.ts";
+import { buildIife, buildPushWorker } from "./build-push-worker.mjs";
 import { renderShellHtml } from "./channel-html.mjs";
 import { STARTUP_IMAGE_DIR, startupImages } from "./startup-images.mjs";
 
@@ -90,28 +91,8 @@ async function buildProduct(id, outDir) {
   });
 }
 
-export async function buildIife(entry) {
-  const result = await build({
-    root: PWA_ROOT, configFile: false, envDir: false, publicDir: false, logLevel: "warn",
-    resolve: { alias: pwaAlias },
-    build: {
-      target: "es2022", write: false,
-      // IIFE 禁止拆块；Rolldown 将内联动态导入记作引用自身的块。
-      lib: { entry, name: "PiAirRelease", formats: ["iife"] },
-    },
-  });
-  const outputs = Array.isArray(result) ? result : [result];
-  const [script, extra] = outputs.flatMap((out) => out.output ?? []);
-  if (!script || extra || script.type !== "chunk" || !script.isEntry ||
-      script.imports.length || script.dynamicImports.some((name) => name !== script.fileName) ||
-      script.referencedFiles?.length || !script.code.trim()) {
-    throw new Error("稳定入口必须打包为单个无外部依赖的 IIFE");
-  }
-  return script.code;
-}
-
 async function buildShellScript(name) {
-  return buildIife(join(PWA_ROOT, "src/release", `${name}.ts`));
+  return name === "air-push" ? buildPushWorker() : buildIife(join(PWA_ROOT, "src/release", `${name}.ts`));
 }
 
 export async function buildChannel(args, { product = buildProduct, script = buildShellScript } = {}) {
@@ -144,6 +125,7 @@ export async function buildChannel(args, { product = buildProduct, script = buil
     const shell = renderShellHtml(await readFile(join(PWA_ROOT, INDEX), "utf8"), await script("selector"), legacyHtml);
     await writeFile(join(shellDir, INDEX), shell, { flag: "wx" });
     await writeFile(join(shellDir, "sw.js"), await script("shell-worker"), { flag: "wx" });
+    await writeFile(join(shellDir, AIR_PUSH_SCRIPT), await script("air-push"), { flag: "wx" });
     await copyPublic(MANIFEST, shellDir);
     return { id, cache: CACHE_FORMAT, indexSha256 };
   } catch (error) {

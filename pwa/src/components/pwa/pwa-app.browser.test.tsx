@@ -3,7 +3,7 @@ import Dexie from "dexie";
 import { Profiler } from "react";
 import { flushSync } from "react-dom";
 import { page, userEvent } from "vitest/browser";
-import { decodeControlRequest, decodePairRequest, encodeControlEvent, encodeControlResponse, encodePairOk, type ControlResponse, type LaunchWireModel, type ProjectModelChoice, type ProviderBinding, type ProviderQuotaEvent, type ProviderSnapshot, type SlotSummary } from "@pi-air/protocol/control";
+import { CONTROL_VERSION, decodeControlRequest, decodePairRequest, encodeControlEvent, encodeControlResponse, encodePairOk, type ControlResponse, type LaunchWireModel, type ProjectModelChoice, type ProviderBinding, type ProviderQuotaEvent, type ProviderSnapshot, type SlotSummary } from "@pi-air/protocol/control";
 import type { OwnerRoute, RouteToOwner } from "@pi-air/protocol/outer";
 import { SESSION_RELOAD_BUSY, SESSION_RELOAD_FAILED, SESSION_WITHDRAW_QUEUE_NOT_EMPTY, type ClientFrame, type ServerFrame } from "@/lib/pi-air/protocol-v2/frames";
 import type { ThinkingLevel, WireModel } from "@/lib/pi-air/types";
@@ -77,6 +77,7 @@ type TestChannel = { endpointId: string; channelId: string; frames: ClientFrame[
 type LaunchPreview = Extract<ControlResponse, { type: "inspect_project_launch_result"; status: "ok" }>["result"];
 type ModelPage = Extract<ControlResponse, { type: "list_project_models_result"; status: "ok" }>["result"];
 const harness = vi.hoisted(() => ({
+  clickOwner: "", pairedAt: "", notificationFault: false, failedReply: false, readReply: false,
   relays: [] as TestRelay[], channels: [] as TestChannel[], slots: [] as SlotSummary[], paginate: false, deferStart: false, deferSlots: false,
   secondProjects: "empty" as "empty" | "loading" | "error" | "ready", extraProject: false, deferModelPages: false, deferLaunchCommands: false,
   launchCatalogFailure: false, deferOperationQuery: false, deferResume: false,
@@ -114,7 +115,7 @@ vi.mock("@/lib/pi-air/relay-client", () => ({
       this.controls.push(frame);
       if (frame.type === "resolve_pairing_code") queueMicrotask(() => this.emit("control", {
         type: "pairing_target", in_reply_to: frame.request_id, device_id: DEVICE, control_runtime_id: CONTROL, pair_attempt_id: "attempt_1",
-        control_version: 1, session_version: 2,
+        control_version: CONTROL_VERSION, session_version: 2,
       }));
       return true;
     }
@@ -123,14 +124,26 @@ vi.mock("@/lib/pi-air/relay-client", () => ({
       queueMicrotask(() => {
         if (route.purpose === "pairing") {
           const request = decodePairRequest(route.ct);
-          this.emit("route", { ...route, target_owner_id: this.ownerId, delivery_id: "pair_delivery", ct: encodePairOk({ type: "pair_ok", control_version: 1, in_reply_to: request.request_id, device_id: DEVICE, hostname: "test-host" }) });
+          this.emit("route", { ...route, target_owner_id: this.ownerId, delivery_id: "pair_delivery", ct: encodePairOk({ type: "pair_ok", control_version: CONTROL_VERSION, in_reply_to: request.request_id, device_id: DEVICE, hostname: "test-host" }) });
           return;
         }
         if (route.purpose !== "control") return;
         const request = decodeControlRequest(route.ct);
-        const head = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id, status: "ok" as const };
+        const head = { control_version: CONTROL_VERSION, in_reply_to: request.request_id, target_channel_id: request.channel_id, status: "ok" as const };
         let response: ControlResponse;
-        if (request.type === "list_projects" && route.device_id === SECOND_DEVICE) {
+        if (request.type === "page_activity") {
+          response = { ...head, type: "page_activity_result", result: { pairing_id: CONTROL, revision: harness.notificationFault ? 1 : 0 } };
+        } else if (request.type === "completion_list" || request.type === "completion_read") {
+          if (request.type === "completion_read") harness.readReply = true;
+          const revision = harness.readReply ? 2 : harness.notificationFault || harness.failedReply ? 1 : 0;
+          const identity = { slot_id: SLOT, project_id: PROJECT, session_id: SESSION, completed_at: 1, revision, unread: !harness.readReply };
+          response = { ...head, type: `${request.type}_result`, result: { revision,
+            items: harness.notificationFault ? [{ ...identity, kind: "fault", result_id: CURSOR, reason: "blocked" }]
+              : harness.failedReply ? [{ ...identity, kind: "run", result_id: "failure-end", group_id: "failure", status: "error", empty: false }] : [] } };
+        } else if (request.type === "notification_binding") {
+          response = { ...head, type: "notification_binding_result", result: { pairing_id: CONTROL, binding_id: CURSOR,
+            key_id: PROJECT, version: 1, public_key: "A".repeat(87), configured: true } };
+        } else if (request.type === "list_projects" && route.device_id === SECOND_DEVICE) {
           if (harness.secondProjects === "loading") return;
           response = harness.secondProjects === "error"
             ? { ...head, status: "error", type: "list_projects_result", error: { code: "project_unavailable" } }
@@ -216,18 +229,81 @@ beforeEach(async () => {
   await Promise.all(db.tables.map((table) => table.clear()));
   const identity = await generateOwnerKeyPair();
   await db.identities.put({ id: "owner", publicKey: toStoredKey(identity.publicKey), secretKey: toStoredKey(identity.privateKey), createdAt: Date.now() });
-  await db.devices.put({ id: makePwaDeviceId(DEVICE), deviceId: DEVICE, hostname: "test-host", relayUrl: metadata.content, pairedAt: new Date().toISOString() });
+  harness.notificationFault = harness.failedReply = harness.readReply = false;
+  harness.clickOwner = publicKeyToRelayId(identity.publicKey);
+  harness.pairedAt = new Date().toISOString();
+  await db.devices.put({ id: makePwaDeviceId(DEVICE), deviceId: DEVICE, hostname: "test-host", relayUrl: metadata.content, pairedAt: harness.pairedAt });
 });
 afterEach(() => { metadata.remove(); });
 
 function discovery(endpoints = false, control = CONTROL) {
-  return { type: "device_state", device_id: DEVICE, online: true, control_runtime_id: control, control_version: 1, session_version: 2, host_build: 0,
+  return { type: "device_state", device_id: DEVICE, online: true, control_runtime_id: control, control_version: CONTROL_VERSION, session_version: 2, host_build: 0,
     endpoints: endpoints ? [{ endpoint_id: SLOT, runtime_instance_id: RUNTIME, metadata: { name: "Test session" } }] : [] };
 }
 async function discoverDevice(endpoints: boolean) {
   await vi.waitFor(() => expect(harness.relays[0]?.subscriptions).toContainEqual([DEVICE]));
   harness.relays[0].emit("control", discovery(endpoints));
 }
+function startupNotification() {
+  return { ownerId: harness.clickOwner, pairedAt: harness.pairedAt, clickedAt: Date.now(), payload: { v: 1 as const,
+    device_id: DEVICE, project_id: PROJECT, slot_id: SLOT, session_id: SESSION, result_id: CURSOR,
+    pairing_id: CONTROL, binding_id: CURSOR, title: "Pi Air", body: "Pi Air" } };
+}
+
+test("notification validates the exact slot and shows a blocked result without history or a Worker", async () => {
+  harness.notificationFault = true;
+  harness.slots = [{ slot_id: SLOT, project_id: PROJECT, session_id: SESSION, state: "unknown" }];
+  const screen = await renderPwa(<PwaApp startupClick={startupNotification()} />);
+  try {
+    await discoverDevice(false);
+    await expect.poll(() => document.querySelector("[data-completion-id]")?.getAttribute("data-completion-id")).toBe(CURSOR);
+    const requests = controlTraffic().map(({ request }) => request);
+    expect(requests).toContainEqual(expect.objectContaining({ type: "list_slots", slot_ids: [SLOT] }));
+    expect(requests.some(r => ["start_slot", "resume_slot", "read_session_history"].includes(r.type))).toBe(false);
+    expect(harness.channels).toHaveLength(0);
+  } finally { await screen.unmount(); }
+});
+
+test.each([true, false])("notification with Relay online and Host offline requires matching cached project: %s", async matches => {
+  const scope = { deviceId: DEVICE, endpointId: SLOT, sessionId: SESSION, leafId: null };
+  await mergeTimelineEvents(scope, [{ session_id: SESSION, leaf_id: null, event_id: "reply", event_seq: 1, group_id: "turn", timestamp: 1,
+    kind: "assistant", status: "complete", blocks: [{ type: "text", text: "Cached notification result" }] }]);
+  await saveTimelineSessionDetails(scope, { name: "Cached target" });
+  await getPwaDatabase().slots.put({ ...slot, id: SLOT, deviceId: DEVICE, updatedAt: Date.now(), project_id: matches ? PROJECT : OTHER_PROJECT });
+  const screen = await renderPwa(<PwaApp startupClick={startupNotification()} />);
+  try {
+    await vi.waitFor(() => expect(harness.relays[0]?.subscriptions).toContainEqual([DEVICE]));
+    harness.relays[0].emit("control", { type: "device_state", device_id: DEVICE, online: false });
+    const text = matches ? "Cached notification result" : "The session linked to this notification is unavailable.";
+    await expect.element(screen.getByText(text, { exact: true })).toBeVisible();
+    expect(harness.channels).toHaveLength(0);
+  } finally { await screen.unmount(); }
+});
+
+test("a rejected cold notification resumes a different saved session, never the replacement in the clicked slot", async () => {
+  const db = await openPwaDatabase();
+  await db.settings.put({ key: "workspace_session", value: [DEVICE, CURSOR, NEW_SESSION].join("\0") });
+  const screen = await renderPwa(<PwaApp startupClick={startupNotification()} />);
+  try {
+    await vi.waitFor(() => expect(harness.relays[0]?.subscriptions).toContainEqual([DEVICE]));
+    announceSendSessions(true, { ...slot, session_id: OTHER_PROJECT });
+    await waitForControl(({ request }) => request.type === "list_slots" && request.slot_ids?.[0] === SLOT);
+    await waitForSendPeer(CURSOR);
+    expect(harness.channels.map(ch => ch.endpointId)).toEqual([CURSOR]);
+  } finally { await screen.unmount(); }
+});
+
+test("notification cannot select the replacement session in a reused slot", async () => {
+  harness.slots = [{ ...slot, session_id: OTHER_PROJECT }];
+  const screen = await renderPwa(<PwaApp startupClick={startupNotification()} />);
+  try {
+    await discoverDevice(true);
+    await waitForControl(({ request }) => request.type === "list_slots" && request.slot_ids?.[0] === SLOT);
+    await waitForNewTarget(screen);
+    expect(harness.channels).toHaveLength(0);
+  } finally { await screen.unmount(); }
+});
+
 async function waitForNewTarget(screen: Awaited<ReturnType<typeof renderPwa>>) {
   await expect.element(screen.getByTestId("chat-target-computer")).toHaveTextContent("test-host");
   await expect.element(screen.getByTestId("chat-target-project")).toHaveTextContent("Demo");
@@ -250,7 +326,7 @@ async function waitForControl(match: (ticket: ControlTicket) => boolean) {
   return ticket!;
 }
 function replyModelPage({ route, request }: ControlTicket, items: LaunchWireModel[] | null, next_cursor?: string) {
-  const head = { control_version: 1 as const, type: "list_project_models_result" as const, target_channel_id: request.channel_id, in_reply_to: request.request_id };
+  const head = { control_version: CONTROL_VERSION, type: "list_project_models_result" as const, target_channel_id: request.channel_id, in_reply_to: request.request_id };
   replyControl(harness.relays[0], route, items
     ? { ...head, status: "ok", result: { items, ...(next_cursor ? { next_cursor } : {}) } }
     : { ...head, status: "error", error: { code: "invalid_cursor" } });
@@ -641,7 +717,7 @@ test.each(["online", "first send", "resumed"] as const)("%s shows a confirmed co
       replyCommands(channel, request.id, name);
     } else {
       const { route, request } = await waitForControl(({ request }) => request.type === "list_project_commands");
-      replyControl(harness.relays[0], route, { control_version: 1, type: "list_project_commands_result", target_channel_id: request.channel_id,
+      replyControl(harness.relays[0], route, { control_version: CONTROL_VERSION, type: "list_project_commands_result", target_channel_id: request.channel_id,
         in_reply_to: request.request_id, status: "ok", result: { commands: [{ name, source: "skill" }], truncated: false } });
     }
     await screen.getByRole("button", { name: text, exact: true }).click();
@@ -652,7 +728,7 @@ test.each(["online", "first send", "resumed"] as const)("%s shows a confirmed co
       const { route, request } = await waitForControl(({ request }) => request.type === "start_slot");
       expect(harness.channels).toHaveLength(0);
       harness.slots = [slot];
-      replyControl(harness.relays[0], route, { control_version: 1, type: "start_slot_result", target_channel_id: request.channel_id,
+      replyControl(harness.relays[0], route, { control_version: CONTROL_VERSION, type: "start_slot_result", target_channel_id: request.channel_id,
         in_reply_to: request.request_id, status: "ok", result: { operation: "start_slot", slot } });
       harness.relays[0].emit("control", discovery(true));
       channel = await waitForHello();
@@ -793,7 +869,7 @@ test.each([false, true])("independent reader transfers still require confirmatio
     const { request, route } = await waitForControl(({ request }) => request.type === "session_resource" && request.frame.type === "file_reference_open");
     if (request.type !== "session_resource" || request.frame.type !== "file_reference_open") throw new Error("Expected a file reference open");
     const transferId = "script-transfer";
-    replyControl(harness.relays[0], route, { type: "session_resource_result", control_version: 1, status: "ok",
+    replyControl(harness.relays[0], route, { type: "session_resource_result", control_version: CONTROL_VERSION, status: "ok",
       target_channel_id: request.channel_id, in_reply_to: request.request_id, result: { slot_id: SLOT, session_id: SESSION, frame: {
         protocol_version: 2, type: "file_opened", target_channel_id: request.frame.channel_id, in_reply_to: request.frame.id,
         session_id: SESSION, reference: request.frame.reference, file_version: "a".repeat(64), transfer_id: transferId,
@@ -928,7 +1004,7 @@ test("fast unpin confirmation keeps the row locked until its replacement at the 
     const ticket = await waitForControl(({ request }) => request.type === "set_session_pin");
     expect(ticket.request).toMatchObject({ pinned: false, slot_id: SLOT });
     const before = controlTraffic().length;
-    replyControl(relay, ticket.route, { control_version: 1, type: "set_session_pin_result", status: "ok",
+    replyControl(relay, ticket.route, { control_version: CONTROL_VERSION, type: "set_session_pin_result", status: "ok",
       target_channel_id: ticket.request.channel_id, in_reply_to: ticket.request.request_id, result: { slot_id: SLOT, session_id: SESSION } });
     const refresh = () => controlTraffic().slice(before).find(({ request }) => request.type === "list_slots");
     await vi.waitFor(() => expect(refresh()).toBeDefined());
@@ -938,7 +1014,7 @@ test("fast unpin confirmation keeps the row locked until its replacement at the 
     await expect.element(screen.getByRole("menuitem", { name: "Pin session", exact: true })).toHaveAttribute("aria-disabled", "true");
     await userEvent.keyboard("{Escape}");
     const { route, request } = refresh()!;
-    replyControl(relay, route, { control_version: 1, type: "list_slots_result", status: "ok", target_channel_id: request.channel_id,
+    replyControl(relay, route, { control_version: CONTROL_VERSION, type: "list_slots_result", status: "ok", target_channel_id: request.channel_id,
       in_reply_to: request.request_id, result: { items: recent, next_cursor: "older" } });
     await expect.element(target).not.toBeInTheDocument();
     await expect.element(rows.last()).toHaveTextContent("Recent 31");
@@ -967,7 +1043,7 @@ test("two rows have independent pending pin operations", async () => {
   };
   const confirmPin = ({ route, request }: ControlTicket, target: SlotSummary, pinnedAt: number) => {
     harness.slots = harness.slots.map(item => item.slot_id === target.slot_id ? { ...item, pinned_at: pinnedAt } : item);
-    replyControl(harness.relays[0], route, { control_version: 1, type: "set_session_pin_result", status: "ok",
+    replyControl(harness.relays[0], route, { control_version: CONTROL_VERSION, type: "set_session_pin_result", status: "ok",
       target_channel_id: request.channel_id, in_reply_to: request.request_id,
       result: { slot_id: target.slot_id, session_id: target.session_id, pinned_at: pinnedAt } });
   };
@@ -1167,7 +1243,7 @@ test.each(["live", "stopped"] as const)("a new Worker keeps the existing %s read
     } else {
       await screen.getByTestId("chat-session-row").getByRole("button").first().click();
       const { route, request } = await waitForControl(({ request }) => request.type === "read_session_history");
-      replyControl(harness.relays[0], route, { type: "read_session_history_result", control_version: 1, target_channel_id: request.channel_id,
+      replyControl(harness.relays[0], route, { type: "read_session_history_result", control_version: CONTROL_VERSION, target_channel_id: request.channel_id,
         in_reply_to: request.request_id, status: "ok", result: { slot_id: SLOT, session_id: SESSION, leaf_id: null, snapshot_id: "file-snapshot",
           head_seq: 1, start_seq: 1, end_seq: 1, fragments: [], events: [event] } });
     }
@@ -1264,7 +1340,7 @@ test("mobile navigation retains the failure badge until the error is uncovered o
   const triggerDot = () => trigger.querySelector(".pwa-notice-dot");
   const error = { session_id: SESSION, leaf_id: null, timestamp: 1, group_id: "failure" };
   try {
-    trigger.click();
+    await userEvent.click(trigger);
     await expect.poll(() => Boolean(sheet())).toBe(true);
     await expect.poll(() => sheet()?.hasAttribute("data-pwa-moving")).toBe(false);
     channel.emit({ protocol_version: 2, type: "timeline_event", session_id: SESSION, leaf_id: null, event: {
@@ -1273,15 +1349,21 @@ test("mobile navigation retains the failure badge until the error is uncovered o
     channel.emit({ protocol_version: 2, type: "timeline_event", session_id: SESSION, leaf_id: null, event: {
       ...error, kind: "run_end", status: "error", event_id: "failure-end", event_seq: 2,
     } });
+    harness.failedReply = true;
+    const relay = harness.relays[0];
+    relay.emit("route", { ...controlTraffic(relay)[0].route, target_owner_id: relay.ownerId, delivery_id: crypto.randomUUID(),
+      ct: encodeControlEvent({ type: "completions_changed", control_version: CONTROL_VERSION, revision: 1 }) });
     await expect.poll(() => Boolean(rowDot())).toBe(true);
+    expect(harness.readReply).toBe(false);
     expect(triggerDot()).not.toBeNull();
     const scroll = vi.fn();
     list.addEventListener("scroll", scroll);
-    document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await userEvent.keyboard("{Escape}");
     expect(sheet()).not.toBeNull();
     expect(rowDot()).not.toBeNull();
     await expect.poll(sheet).toBeNull();
-    await expect.poll(triggerDot).toBeNull();
+    await expect.poll(() => ({ focused: document.hasFocus(), activity: controlTraffic().some(({ request }) => request.type === "page_activity" && request.active), error: !!list.querySelector('.provider_error[data-viewport-row="only-error"]'), read: harness.readReply, dot: !!triggerDot() }), { timeout: 3000 }).toEqual({ focused: true, activity: true, error: true, read: true, dot: false });
+    expect(harness.readReply).toBe(true);
     expect(scroll).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(trigger);
   } finally { await screen.unmount(); }
@@ -2727,7 +2809,7 @@ test("worktree choice scopes drafts and attachments, preserves them after a busy
     await send.click();
     const { route, request } = await waitForControl(({ request }) => request.type === "start_slot");
     expect(request).toMatchObject({ project_id: PROJECT, worktree_id: tree.worktree_id });
-    replyControl(harness.relays[0], route, { type: "start_slot_result", control_version: 1, target_channel_id: request.channel_id,
+    replyControl(harness.relays[0], route, { type: "start_slot_result", control_version: CONTROL_VERSION, target_channel_id: request.channel_id,
       in_reply_to: request.request_id, status: "error", error: { code: "slot_active" } });
     await expect.element(input).toHaveValue("tree only");
     await expect.element(file).toBeVisible();
@@ -2738,7 +2820,7 @@ test("worktree choice scopes drafts and attachments, preserves them after a busy
     await send.click();
     const retry = await waitForControl(({ request: next }) => next.type === "start_slot" && next.request_id !== request.request_id);
     expect(retry.request).toMatchObject({ project_id: PROJECT, worktree_id: tree.worktree_id });
-    const head = { type: "start_slot_result", control_version: 1, target_channel_id: retry.request.channel_id,
+    const head = { type: "start_slot_result", control_version: CONTROL_VERSION, target_channel_id: retry.request.channel_id,
       in_reply_to: retry.request.request_id, status: "ok" } as const;
     replyControl(harness.relays[0], retry.route, { ...head, result: { operation: "start_slot", slot } });
     expect(harness.channels).toHaveLength(0);
@@ -2837,7 +2919,7 @@ test("worktree cleanup updates the current session in place and reads final hist
     await expect.element(screen.getByText("Local branch kept")).toBeVisible();
     await expect.element(screen.getByText("Worktree removed. History is read-only.")).toBeVisible();
     const second = await waitForControl(({ request }) => request.type === "read_session_history" && request.request_id !== first.request.request_id);
-    for (const { route, request } of [second, first]) replyControl(harness.relays[0], route, { type: "read_session_history_result", control_version: 1,
+    for (const { route, request } of [second, first]) replyControl(harness.relays[0], route, { type: "read_session_history_result", control_version: CONTROL_VERSION,
       target_channel_id: request.channel_id, in_reply_to: request.request_id, status: "ok", result: { slot_id: SLOT, session_id: SESSION,
         snapshot_id: "cleanup", head_seq: 1, start_seq: 1, end_seq: 1, leaf_id: null, fragments: [], events: [{
         event_id: "cleanup", event_seq: 1, session_id: SESSION, leaf_id: null, timestamp: 123, group_id: "cleanup-run", kind: "assistant", status: "complete",
@@ -3012,7 +3094,7 @@ test.each(["removed", "busy", "late"] as const)("worktree history uses ordinary 
       await back.click();
       await expect.element(source).toHaveAttribute("aria-current", "true");
     }
-    replyControl(harness.relays[0], route, { type: "read_session_history_result", control_version: 1, target_channel_id: request.channel_id,
+    replyControl(harness.relays[0], route, { type: "read_session_history_result", control_version: CONTROL_VERSION, target_channel_id: request.channel_id,
       in_reply_to: request.request_id, status: "ok", result: { slot_id: CURSOR, session_id: NEW_SESSION,
         snapshot_id: "child", head_seq: 1, start_seq: 1, end_seq: 1, leaf_id: null, fragments: [], events: [{
         event_id: "child-answer", event_seq: 1, session_id: NEW_SESSION, leaf_id: null, timestamp: 123, group_id: "child-run",
@@ -3168,7 +3250,7 @@ test("desktop chat keeps its status lane through uncached history, read failure 
     await expect.poll(() => card.textContent).toContain("previous-branch");
     for (const value of ["3 / 5", "Recorded group", "API Key · Offline API", "Image account"]) expect(card.textContent).toContain(value);
     await expect.poll(() => document.querySelector('[title*="Last confirmed model"]:is(button, [aria-label])')?.getAttribute('title')).toContain('Offline API');
-    replyControl(harness.relays[0], route, { type: "read_session_history_result", control_version: 1, target_channel_id: request.channel_id,
+    replyControl(harness.relays[0], route, { type: "read_session_history_result", control_version: CONTROL_VERSION, target_channel_id: request.channel_id,
       in_reply_to: request.request_id, status: "error", error: { code: "slot_unknown" } });
     await expect.element(screen.getByText("Could not read session history. Try again.", { exact: true })).toBeVisible();
     await expect.element(screen.getByText("No local history cached", { exact: true })).toBeVisible();
@@ -3542,7 +3624,7 @@ test.each([1536, 390])("status previews the current new session default without 
     else await expect.element(surface).toBeVisible();
     await expect.element(surface.getByText(ALPHA.name, { exact: true })).not.toBeInTheDocument();
     await expect.element(surface.getByText("medium", { exact: true })).not.toBeInTheDocument();
-    replyControl(harness.relays[0], route, { control_version: 1, type: "inspect_project_launch_result", in_reply_to: request.request_id,
+    replyControl(harness.relays[0], route, { control_version: CONTROL_VERSION, type: "inspect_project_launch_result", in_reply_to: request.request_id,
       target_channel_id: request.channel_id, status: "ok", result: { default_model: GAMMA_LAUNCH, thinking_level: "high", has_commands: true } });
     await show();
     await expect.element(surface.getByText(GAMMA.name, { exact: true })).toBeVisible();
@@ -3559,7 +3641,7 @@ test.each([1536, 390])("status previews the current new session default without 
 function publishTestBalance({ route, request }: ControlTicket, balance: number) {
   if (request.type !== "provider_manage" || request.operation.kind !== "quotas") throw new Error("Expected a quota request");
   const relay = harness.relays[0];
-  const head = { type: "provider_quota" as const, control_version: 1 as const, target_channel_id: request.channel_id,
+  const head = { type: "provider_quota" as const, control_version: CONTROL_VERSION, target_channel_id: request.channel_id,
     project_id: request.project_id, group_id: request.operation.groupId, subscription_id: request.operation.subscriptionId };
   const emit = (sequence: number, update: ProviderQuotaEvent["update"]) => relay.emit("route", {
     ...route, target_owner_id: relay.ownerId, delivery_id: `delivery_${crypto.randomUUID()}`, ct: encodeControlEvent({ ...head, sequence, update }),
@@ -3586,7 +3668,7 @@ test('a saved default may preview its group balance before inspection without su
     const { route, request } = await waitForControl(({ request }) => request.type === 'inspect_project_launch');
     await expect.element(card.getByText('60.00 USD')).toBeVisible();
     expect(controlTraffic().some(({ request }) => request.type === 'provider_manage')).toBe(false);
-    replyControl(harness.relays[0], route, { control_version: 1, type: 'inspect_project_launch_result', in_reply_to: request.request_id,
+    replyControl(harness.relays[0], route, { control_version: CONTROL_VERSION, type: 'inspect_project_launch_result', in_reply_to: request.request_id,
       target_channel_id: request.channel_id, status: 'ok', result: preview });
     const ticket = await waitForControl(({ request }) => request.type === 'provider_manage' && request.operation.kind === 'quotas');
     await expect.element(card.getByText('60.00 USD')).toBeVisible();
@@ -3677,7 +3759,7 @@ test("desktop launch status keeps its preview and quota lease until live status 
     harness.slots = [slot];
     const relay = harness.relays[0];
     relay.emit("control", discovery(true));
-    replyControl(relay, route, { type: "start_slot_result", control_version: 1, target_channel_id: request.channel_id,
+    replyControl(relay, route, { type: "start_slot_result", control_version: CONTROL_VERSION, target_channel_id: request.channel_id,
       in_reply_to: request.request_id, status: "ok", result: { operation: "start_slot", slot } });
     const channel = await waitForHello();
     readySession(channel, true);
@@ -3857,7 +3939,7 @@ function defaultSaves() {
   return controlTraffic().filter(({ request }) => request.type === "provider_manage" && request.operation.kind === "save_default");
 }
 function replyDefaultSave({ route, request }: ControlTicket, choice?: ProjectModelChoice) {
-  const head = { control_version: 1 as const, type: "provider_manage_result" as const, in_reply_to: request.request_id, target_channel_id: request.channel_id };
+  const head = { control_version: CONTROL_VERSION, type: "provider_manage_result" as const, in_reply_to: request.request_id, target_channel_id: request.channel_id };
   replyControl(harness.relays[0], route, { ...head, status: "ok", result: choice ? { projectDefault: choice } : { error: "Model unavailable" } });
 }
 
@@ -3951,7 +4033,7 @@ test("an unavailable project default blocks first send and restores the hidden d
     await expect.element(send).toBeEnabled();
     const { request, route } = await waitForControl(({ request }) => request.type === "inspect_project_launch");
     const choice: ProjectModelChoice = { groupId: MODEL_GROUP, provider: "pm", modelId: MANAGED_ALPHA.id, thinkingLevel: "high" };
-    replyControl(harness.relays[0], route, { control_version: 1, type: "inspect_project_launch_result", in_reply_to: request.request_id,
+    replyControl(harness.relays[0], route, { control_version: CONTROL_VERSION, type: "inspect_project_launch_result", in_reply_to: request.request_id,
       target_channel_id: request.channel_id, status: "ok", result: { default_unavailable: true, project_default: choice, provider_selection: MODEL_SELECTION, has_commands: true } });
     const warning = screen.getByText("Default model unavailable. Choose another model.", { exact: true });
     await expect.element(warning).toBeVisible();
@@ -4007,7 +4089,7 @@ test.each(['draft only', 'save replacement'] as const)('an invalid default can b
     const send = screen.getByTestId('chat-first-send');
     await input.fill(text);
     const { route, request } = await waitForControl(({ request }) => request.type === 'inspect_project_launch');
-    replyControl(harness.relays[0], route, { control_version: 1, type: 'inspect_project_launch_result', in_reply_to: request.request_id,
+    replyControl(harness.relays[0], route, { control_version: CONTROL_VERSION, type: 'inspect_project_launch_result', in_reply_to: request.request_id,
       target_channel_id: request.channel_id, status: 'ok', result: { default_unavailable: true, project_default: choice, provider_selection: selection, has_commands: false } });
     await expect.element(send).toBeDisabled();
     await modelSettings(screen).click();
@@ -4099,7 +4181,7 @@ test("launch catalog slash menu displays the project's commands, not live built-
     await expect.element(screen.getByText("Loading commands…", { exact: true })).toBeVisible();
     const { route, request } = await waitForControl(({ request }) => request.type === "list_project_commands");
     expect(request).toMatchObject({ project_id: PROJECT });
-    replyControl(harness.relays[0], route, { control_version: 1, type: "list_project_commands_result", target_channel_id: request.channel_id,
+    replyControl(harness.relays[0], route, { control_version: CONTROL_VERSION, type: "list_project_commands_result", target_channel_id: request.channel_id,
       in_reply_to: request.request_id, status: "ok", result: { commands: [{ name: "skill:review", source: "skill" }], truncated: true } });
     await expect.element(screen.getByRole("button", { name: "/skill:review", exact: true })).toBeEnabled();
     await expect.element(screen.getByText("Only part of the command list is shown.", { exact: true })).toBeVisible();
@@ -4169,7 +4251,7 @@ test.each([1440, 390])("global navigation preserves the 64-row anchor through st
       harness.slots.unshift({ ...target, pinned_at: 20 });
       const { route } = await waitForControl(({ request }) => request.type === "list_slots");
       relay().emit("route", { ...route, target_owner_id: relay().ownerId, delivery_id: crypto.randomUUID(),
-        ct: encodeControlEvent({ type: "session_pins_changed", control_version: 1 }) });
+        ct: encodeControlEvent({ type: "session_pins_changed", control_version: CONTROL_VERSION }) });
       await frame();
       await frame();
       await expect.poll(() => rows()[0].innerText).toContain("Review 3");
@@ -4195,7 +4277,7 @@ test("a slot replaced during mobile sheet exit cannot take over the old click or
     harness.slots = [slot, { ...second, session_id: crypto.randomUUID(), session_name: "Replacement" }];
     const { route } = await waitForControl(({ request }) => request.type === "list_slots");
     harness.relays[0].emit("route", { ...route, target_owner_id: harness.relays[0].ownerId, delivery_id: crypto.randomUUID(),
-      ct: encodeControlEvent({ type: "session_pins_changed", control_version: 1 }) });
+      ct: encodeControlEvent({ type: "session_pins_changed", control_version: CONTROL_VERSION }) });
     await expect.element(screen.getByRole("button", { name: "Replacement", exact: true })).toBeInTheDocument();
     await expect.poll(() => document.querySelector(".pwa-session-sheet")).toBeNull();
     await expect.element(draft).toHaveValue("Retain current draft");
@@ -4441,7 +4523,7 @@ test.each(["control channel changed", "start timed out"] as const)("a lost launc
     if (mode === "control channel changed") await expect.element(row).toHaveAttribute("data-liveness", "unverified");
     else await expect.element(row).not.toBeInTheDocument();
     harness.slots = [slot];
-    replyControl(relay, route, { type: "get_operation_result_result", control_version: 1, target_channel_id: request.channel_id,
+    replyControl(relay, route, { type: "get_operation_result_result", control_version: CONTROL_VERSION, target_channel_id: request.channel_id,
       in_reply_to: request.request_id, status: "ok", result: { operation: "start_slot", slot } });
     await expect.element(row).toHaveAttribute("data-liveness", mode === "control channel changed" ? "online" : "unverified");
     await expect.element(screen.getByRole("button", { name: "Check status", exact: true })).toBeEnabled();
@@ -4472,7 +4554,7 @@ test.each(["automatic", "manual", "resubmitted draft"] as const)("a settled star
     await screen.getByTestId("chat-first-send").click();
     const original = await waitForControl(({ request }) => request.type === "start_slot");
     if (startedAt === undefined) {
-      replyControl(relay, original.route, { type: "start_slot_result", control_version: 1, target_channel_id: original.request.channel_id,
+      replyControl(relay, original.route, { type: "start_slot_result", control_version: CONTROL_VERSION, target_channel_id: original.request.channel_id,
         in_reply_to: original.request.request_id, status: "error", error: { code: "not_found" } });
       await expect.element(check).toBeEnabled();
       await screen.getByTestId("chat-new").click();
@@ -4487,7 +4569,7 @@ test.each(["automatic", "manual", "resubmitted draft"] as const)("a settled star
     await expect.element(surface).toHaveTextContent("retry-branch");
     if (mode === "manual") {
       const [auto] = queries();
-      replyControl(relay, auto.route, { type: "get_operation_result_result", control_version: 1, target_channel_id: auto.request.channel_id,
+      replyControl(relay, auto.route, { type: "get_operation_result_result", control_version: CONTROL_VERSION, target_channel_id: auto.request.channel_id,
         in_reply_to: auto.request.request_id, status: "error", error: { code: "not_found" } });
       await check.click();
       await vi.waitFor(() => expect(queries()).toHaveLength(2));
@@ -4495,7 +4577,7 @@ test.each(["automatic", "manual", "resubmitted draft"] as const)("a settled star
     const { route, request } = queries().at(-1)!;
     expect(request).toMatchObject({ target_request_id: original.request.request_id });
     const bubble = document.querySelector(".pwa-message.user");
-    replyControl(relay, route, { type: "get_operation_result_result", control_version: 1, target_channel_id: request.channel_id,
+    replyControl(relay, route, { type: "get_operation_result_result", control_version: CONTROL_VERSION, target_channel_id: request.channel_id,
       in_reply_to: request.request_id, status: "error", error: { code: mode === "automatic" ? "runtime_error" : "missing_credentials" } });
     await expectColdFailure(screen, text);
     await expect.element(surface).toHaveTextContent("retry-branch");
@@ -4533,7 +4615,7 @@ test.each(["retry", "new session", "settings"] as const)("a settled start failur
     await screen.getByTestId("chat-first-send").click();
     const original = await waitForControl(({ request }) => request.type === "start_slot");
     const bubble = document.querySelector(".pwa-message.user");
-    replyControl(harness.relays[0], original.route, { type: "start_slot_result", control_version: 1,
+    replyControl(harness.relays[0], original.route, { type: "start_slot_result", control_version: CONTROL_VERSION,
       target_channel_id: original.request.channel_id, in_reply_to: original.request.request_id, status: "error", error: { code: "runtime_error" } });
     await expectColdFailure(screen, text);
     await expect.element(screen.getByTestId("chat-session-row")).not.toBeInTheDocument();
@@ -4579,7 +4661,7 @@ test("switching to another online session drops the optimistic launch and ignore
     const channel = await waitForHello();
     readySession(channel, true, crypto.randomUUID());
     await expect.element(screen.getByText(text, { exact: true })).not.toBeInTheDocument();
-    replyControl(relay, route, { type: "start_slot_result", control_version: 1, target_channel_id: request.channel_id,
+    replyControl(relay, route, { type: "start_slot_result", control_version: CONTROL_VERSION, target_channel_id: request.channel_id,
       in_reply_to: request.request_id, status: "ok", result: { operation: "start_slot", slot } });
     await expect.element(screen.getByRole("button", { name: "Another session", exact: true })).toHaveAttribute("aria-current", "true");
     expect(harness.channels).toHaveLength(1);
@@ -4604,7 +4686,7 @@ test.each(["ready", "minimal", "leave", "handshake failure"] as const)("only a m
     await vi.waitFor(() => expect(starts()).toHaveLength(1));
     const [{ route, request }] = starts();
     expect(request).toMatchObject({ project_id: PROJECT });
-    const success: ControlResponse = { type: "start_slot_result", control_version: 1, target_channel_id: request.channel_id,
+    const success: ControlResponse = { type: "start_slot_result", control_version: CONTROL_VERSION, target_channel_id: request.channel_id,
       in_reply_to: request.request_id, status: "ok", result: { operation: "start_slot", slot } };
     replyControl(relay, route, { ...success, in_reply_to: crypto.randomUUID() });
     harness.slots = [slot];
@@ -4720,7 +4802,7 @@ test("the first send immediately opens the conversation and keeps its bubble mou
     harness.slots = [slot];
     const relay = harness.relays[0];
     relay.emit("control", discovery(true));
-    replyControl(relay, route, { type: "start_slot_result", control_version: 1, target_channel_id: request.channel_id,
+    replyControl(relay, route, { type: "start_slot_result", control_version: CONTROL_VERSION, target_channel_id: request.channel_id,
       in_reply_to: request.request_id, status: "ok", result: { operation: "start_slot", slot } });
     const channel = await waitForHello();
     const hello = channel.frames.find(frame => frame.type === "session_hello")!;
@@ -5818,7 +5900,7 @@ test.each(["stay", "leave target"] as const)("recovery failure stays in A and on
       expect(workingActivity()).toBeNull();
       expect(badge()).toBeNull();
     }
-    replyControl(harness.relays[0], route, { type: "resume_slot_result", control_version: 1, target_channel_id: request.channel_id,
+    replyControl(harness.relays[0], route, { type: "resume_slot_result", control_version: CONTROL_VERSION, target_channel_id: request.channel_id,
       in_reply_to: request.request_id, status: "error", error: { code: "runtime_error" } });
     if (mode === "leave target") {
       await expect.element(otherButton).toHaveAttribute("aria-current", "true");
@@ -5856,7 +5938,7 @@ test.each(["/com", "/rel"])("rejected resume keeps the menu query %s editable", 
     await userEvent.keyboard(prefix);
     await screen.getByRole("button", { name: new RegExp(`^${prefix}`) }).click();
     const { route, request } = await waitForControl(({ request }) => request.type === "resume_slot");
-    replyControl(harness.relays[0], route, { type: "resume_slot_result", control_version: 1, status: "error", error: { code: "runtime_error" },
+    replyControl(harness.relays[0], route, { type: "resume_slot_result", control_version: CONTROL_VERSION, status: "error", error: { code: "runtime_error" },
       target_channel_id: request.channel_id, in_reply_to: request.request_id });
     await expect.element(input).not.toHaveAttribute("readonly");
     await expect.element(input).toHaveValue(prefix);
@@ -5996,7 +6078,7 @@ test.each(["stay in B", "return during sync", "branch changed before upload"] as
     await expect.element(screen.getByTestId("chat-session-row").filter({ has: page.getByRole("button", { name: "First", exact: true }) }))
       .toHaveAttribute("data-liveness", "online");
     expect(harness.channels.some(channel => channel.endpointId === SLOT)).toBe(false);
-    replyControl(harness.relays[0], route, { type: "resume_slot_result", control_version: 1, status: "ok", result: { operation: "resume_slot", slot: SEND_SOURCE },
+    replyControl(harness.relays[0], route, { type: "resume_slot_result", control_version: CONTROL_VERSION, status: "ok", result: { operation: "resume_slot", slot: SEND_SOURCE },
       target_channel_id: request.channel_id, in_reply_to: request.request_id });
     const first = await waitForSendPeer(SLOT);
     if (mode === "branch changed before upload") {
@@ -6066,7 +6148,7 @@ test("slot_active and an exact lookup only reconnect to the already resumed sess
     await input.fill("Keep the other draft");
     harness.slots = [{ ...slot, workspace: treeWorkspace }, other];
     const previousRequests = new Set(controlTraffic().map(({ request }) => request.request_id));
-    replyControl(harness.relays[0], route, { type: "resume_slot_result", control_version: 1, target_channel_id: request.channel_id,
+    replyControl(harness.relays[0], route, { type: "resume_slot_result", control_version: CONTROL_VERSION, target_channel_id: request.channel_id,
       in_reply_to: request.request_id, status: "error", error: { code: "slot_active" } });
     const exact = await waitForControl(({ request }) => request.type === "list_slots"
       && request.slot_ids?.includes(SLOT) === true && !previousRequests.has(request.request_id));
@@ -6100,7 +6182,7 @@ test.each([false, true])("a stopped message waits for withdrawal confirmation an
     await discoverDevice(false);
     await screen.getByTestId("chat-session-row").getByRole("button").first().click();
     const { route, request } = await waitForControl(({ request }) => request.type === "read_session_history");
-    replyControl(harness.relays[0], route, { type: "read_session_history_result", control_version: 1, target_channel_id: request.channel_id,
+    replyControl(harness.relays[0], route, { type: "read_session_history_result", control_version: CONTROL_VERSION, target_channel_id: request.channel_id,
       in_reply_to: request.request_id, status: "ok", result: { slot_id: SLOT, session_id: SESSION, leaf_id: null, snapshot_id: "question-snapshot",
         head_seq: 1, start_seq: 1, end_seq: 1, fragments: [], events: [event] } });
     await expect.poll(() => document.querySelector(".pwa-user-row article")?.textContent).toContain(event.blocks[0].text);
@@ -6161,7 +6243,7 @@ test.each([false, true])("stopped history shares the local entry budget and rene
     expect(initial.remainingEvents).toBe(289);
     expect(initial.requests).toBe(1);
     const respond = ({ route, request }: typeof first) => replyControl(harness.relays[0], route, {
-      type: "read_session_history_result", control_version: 1, target_channel_id: request.channel_id,
+      type: "read_session_history_result", control_version: CONTROL_VERSION, target_channel_id: request.channel_id,
       in_reply_to: request.request_id, status: "ok", result: {
         slot_id: SLOT, session_id: SESSION, leaf_id: null, snapshot_id: "budget-snapshot", head_seq: 50,
         start_seq: 19, end_seq: 50, earlier_cursor: "budget-earlier", checkpoint_match: true,
@@ -6366,7 +6448,7 @@ test("a direct resume timeout only checks the original request; reconciliation n
     expect(harness.channels).toHaveLength(0);
 
     const relay = harness.relays[0];
-    replyControl(relay, auto.route, { type: "get_operation_result_result", control_version: 1, status: "error", error: { code: "not_found" },
+    replyControl(relay, auto.route, { type: "get_operation_result_result", control_version: CONTROL_VERSION, status: "error", error: { code: "not_found" },
       target_channel_id: auto.request.channel_id, in_reply_to: auto.request.request_id });
     await expect.element(check).toBeEnabled();
     await expect.element(unconfirmed).toBeVisible();
@@ -6374,7 +6456,7 @@ test("a direct resume timeout only checks the original request; reconciliation n
     const manual = await waitForControl(({ request }) => request.type === "get_operation_result" && request.request_id !== auto.request.request_id);
     expect(manual.request).toMatchObject({ target_request_id: original.request.request_id });
     harness.slots = [slot];
-    replyControl(relay, manual.route, { type: "get_operation_result_result", control_version: 1, status: "ok", result: { operation: "resume_slot", slot },
+    replyControl(relay, manual.route, { type: "get_operation_result_result", control_version: CONTROL_VERSION, status: "ok", result: { operation: "resume_slot", slot },
       target_channel_id: manual.request.channel_id, in_reply_to: manual.request.request_id });
     await expect.element(unconfirmed).not.toBeInTheDocument();
     await expect.element(check).not.toBeInTheDocument();

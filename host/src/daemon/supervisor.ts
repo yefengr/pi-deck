@@ -15,6 +15,8 @@ import { restartSessions, settlePreviousWorkers } from './supervisor-restart.js'
 import { WorktreeService, type ManagedWorktreeActor } from './worktree-service.js';
 import { resolveLaunch, type LaunchSelection } from './project-model.js';
 import { runWorktreeTool, type WorktreeCall } from './worktree-delegation.js';
+import { CompletionReceiver } from './completion-receiver.js';
+import { notificationsFor } from './notifications.js';
 import { AirError, type Operation, type Slot, type Store } from './store.js';
 import {
   canonicalizeDirectory,
@@ -76,6 +78,8 @@ type StartSource =
   | (ManagedWorktreeActor & { kind: 'delegated'; sessionId: string; model: Delegation });
 
 type Runtime = {
+  completions?: CompletionReceiver;
+  retiringForFault?: boolean;
   provider?: {groupId:string|null;modelId:string};
   slotId: string;
   runtimeId: string;
@@ -315,6 +319,8 @@ export class Supervisor {
     const slotId = runtime.slotId;
     runtime.idle?.dispose();
     runtime.worktree?.cancel.abort();
+    if (cause === 'fault') runtime.retiringForFault = true;
+    else runtime.completions?.stop();
     runtime.phase = 'stopping';
     this.resources.clear(runtime.child);
     // 启动期间被停止：挂起的 start 以 slot_unknown 结束，而不是伪装成运行失败。
@@ -336,6 +342,7 @@ export class Supervisor {
       isDisposed: () => runtime.disposedSeen,
       timeoutMs: cause === 'fault' ? this.faultStopTimeoutMs : this.normalStopTimeoutMs,
     });
+    if (!outcome.exited) runtime.completions?.stop();
     this.releaseRuntime(runtime);
     const failure = terminationFailure(outcome);
     const clean = failure === undefined;
@@ -581,10 +588,20 @@ export class Supervisor {
       session: { id: plan.sessionId, path: undefined },
     };
     runtime.idle = this.watchIdle(runtime);
+    runtime.completions = this.watchCompletions(runtime);
     child.on('message', (message) => {
       if (this.runtimes.get(plan.slotId) === runtime) this.handleWorkerMessage(runtime, message);
+      else if (runtime.retiringForFault) {
+        // 运行代释放后只排空该子进程的通知，绝不恢复业务准入。
+        const late = parseWorkerMessage(message);
+        if (late?.type === 'completion_batch') runtime.completions?.receive(late);
+      }
     });
-    child.on('disconnect', () => this.resources.clear(child));
+    child.on('disconnect', () => {
+      this.resources.clear(child);
+      // Node IPC 的消息通过 nextTick 发布，等当前这一批全部交给监听器。
+      queueMicrotask(() => runtime.completions?.drain());
+    });
     child.on('exit', () => this.onChildExit(runtime));
     child.on('error', () => {
       this.safeOnError();
@@ -595,6 +612,31 @@ export class Supervisor {
     });
     this.runtimes.set(plan.slotId, runtime);
     return runtime;
+  }
+
+  private watchCompletions(runtime: Runtime): CompletionReceiver {
+    const verify = (sessionId: string) => {
+      if (this.shuttingDown || !runtime.started || sessionId !== runtime.session.id) return;
+      const slot = this.store.state.slots.find(s => s.slot_id === runtime.slotId);
+      if (!slot || slot.project_id !== runtime.projectId || slot.session_id !== sessionId ||
+          slot.sessionPath !== runtime.session.path || slot.workspaceLease || slot.stopRequested) return;
+      if (slot.runtime_instance_id !== runtime.runtimeId && !(runtime.retiringForFault && !slot.runtime_instance_id &&
+          (slot.state === 'unknown' || slot.state === 'stopped') && !this.runtimes.has(runtime.slotId))) return;
+      this.journal.checkExecutionLease(slot);
+      return slot;
+    };
+    return new CompletionReceiver((sessionId, result, cancelled) => {
+      try {
+        const slot = verify(sessionId);
+        if (slot) notificationsFor(this.store).complete(slot, result,
+          runtime.sessionName?.sessionId === sessionId ? runtime.sessionName.name : undefined, cancelled);
+      } catch { this.safeOnError(); }
+    }, (sessionId, retained) => {
+      try {
+        const slot = verify(sessionId);
+        if (slot) notificationsFor(this.store).ledger.invalidate(slot, retained);
+      } catch { this.safeOnError(); }
+    });
   }
 
   private watchIdle(runtime: Runtime): WorkerIdle {
@@ -760,6 +802,9 @@ export class Supervisor {
       return;
     }
     switch (message.type) {
+      case 'completion_batch':
+        if (runtime.started && message.sessionId === runtime.session.id && !this.shuttingDown) runtime.completions?.receive(message);
+        break;
       case 'idle_state':
         if (runtime.phase === 'starting') runtime.startingIdle = message;
         else if (this.currentRuntimeSlot(runtime)?.session_id === message.sessionId) runtime.idle?.report(message.sessionId, message.idle);
@@ -971,7 +1016,9 @@ export class Supervisor {
       }
       if (updated.workspaceLease || message.request.action === 'activate') this.resources.clear(runtime.child);
       if (message.request.action === 'activate') {
+        runtime.completions?.reset();
         runtime.session = { id: updated.session_id, path: updated.sessionPath };
+        notificationsFor(this.store).prune();
         runtime.sessionName = undefined;
         this.emitEndpoint(runtime.slotId);
       }
@@ -1099,6 +1146,8 @@ export class Supervisor {
   }
 
   private onChildExit(runtime: Runtime): void {
+    if (runtime.phase === 'ready' && runtime.started) runtime.retiringForFault = true;
+    runtime.completions?.exit();
     runtime.queue.clear();
     if (!runtime.started) {
       const reason = runtime.abortReason ?? new AirError('runtime_error');

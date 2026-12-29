@@ -9,10 +9,12 @@ let originalState: unknown;
 let originalUrl: string;
 
 function RouteHarness({ onCommit }: { onCommit?: (route: SettingsRoute) => void }) {
-  const { route, openSettings } = useSettingsRoute();
+  const { route, openSettings, openWorktrees, exitForNotification } = useSettingsRoute();
   useLayoutEffect(() => { onCommit?.(route); }, [onCommit, route]);
   return <>
     <button onClick={() => openSettings(origin)}>Open settings</button>
+    <button onClick={openWorktrees}>Worktrees</button>
+    <button onClick={exitForNotification}>Notification</button>
     <output data-testid="route">{JSON.stringify(route)}</output>
     {route.open ? <div data-testid="settings">Settings</div> : <div data-testid="workspace">Workspace</div>}
   </>;
@@ -34,6 +36,34 @@ beforeEach(() => {
 afterEach(() => {
   window.history.replaceState(originalState, "", originalUrl);
   vi.restoreAllMocks();
+});
+
+test.each(["/app/_push", "/app/_push/key/settings", "/app/%5Fpush%2Fkey/settings"])("does not rewrite the reserved path %s to product routes", async (path) => {
+  window.history.replaceState(null, "", `${path}?fixture=1`);
+  const screen = await render(<RouteHarness />);
+  try {
+    expect(window.location.pathname).toBe(path);
+    await screen.getByRole("button", { name: "Open settings" }).click();
+    expect(window.location.pathname).toBe(path);
+    expect(window.location.search).toBe("?fixture=1");
+  } finally {
+    await screen.unmount();
+  }
+});
+
+test.each([true, false])("notification leaves the whole settings stack without reopening navigation (worktrees: %s)", async nested => {
+  const screen = await render(<RouteHarness />);
+  const readRoute = () => JSON.parse(screen.getByTestId("route").element().textContent!) as SettingsRoute;
+  try {
+    await screen.getByRole("button", { name: "Open settings" }).click();
+    if (nested) await screen.getByRole("button", { name: "Worktrees" }).click();
+    expect(Boolean(readRoute().worktrees)).toBe(nested);
+    await screen.getByRole("button", { name: "Notification" }).click();
+    await expect.poll(readRoute).toMatchObject({ open: false, origin: null });
+    await screen.getByRole("button", { name: "Open settings" }).click();
+    window.history.back();
+    await expect.poll(readRoute).toMatchObject({ open: false, origin });
+  } finally { await screen.unmount(); }
 });
 
 test("commits native back before popstate dispatch returns", async () => {

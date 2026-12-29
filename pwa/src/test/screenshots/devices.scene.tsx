@@ -7,7 +7,7 @@ import { NEW_SESSION_DRAFT_KEY } from "@/lib/pwa/new-session-draft";
 import { previewTextSize, resetTextSizeStateForTest } from "@/lib/ui/text-size";
 import {
   DEMO_MAC, DEMO_PROJECT, DEMO_PROJECT_ID, DeviceSceneRelay, EXTRA_PROJECT, EXTRA_PROJECT_ID, OFFLINE_REPLY, OFFLINE_TITLE, RESUMED_PI, RUNNING,
-  RUNNING_PI, seedDeviceScene, STOPPED, STUDIO_MAC, STUDIO_PROJECT_ID, STUDIO_PROJECT_NAME, STUDIO_READY, TRAVEL_MAC, worktreeSceneOptions, type DeviceSceneHistory, type RelaySceneOptions,
+  RUNNING_PI, seedDeviceScene, UNKNOWN, STOPPED, STUDIO_MAC, STUDIO_PROJECT_ID, STUDIO_PROJECT_NAME, STUDIO_READY, TRAVEL_MAC, worktreeSceneOptions, type DeviceSceneHistory, type RelaySceneOptions,
 } from "./devices-fixtures";
 import { captureScene, prepareScene, renderScene, sceneTest, type SceneLayout } from "./scenes";
 import { createDemoImage } from "./shared/demo-data";
@@ -744,6 +744,29 @@ sceneTest("mobile", "移动端删除配对先要求确认，取消后仍保留�
   const navigation = page.getByRole("dialog", { name: /Pi Air.*工作区/ });
   await expect.element(navigation.getByRole("button").filter({ hasText: copy.chat.allComputers })).toHaveTextContent(copy.chat.computersOnline(2, 3));
 });
+
+for (const layout of ["desktop", "mobile"] as const) for (const completion of ["fault", "empty"] as const) {
+  sceneTest(layout, `会话终态：${completion}`, async () => {
+    const mobile = layout === "mobile";
+    const relay = await mountApp(layout, { dark: mobile, completion, slots: [{ ...UNKNOWN, session_name: RESUMED_PI }] });
+    relay.publishDiscovery();
+    const nav = mobile ? await openMobileNavigation() : desktopNavigation();
+    await nav.getByRole("button", { name: RESUMED_PI, exact: true }).click();
+    const marker = page.getByText(completion === "fault" ? copy.settings.notificationFaultBlocked : copy.settings.notificationEmpty);
+    await expect.element(marker).toBeVisible();
+    await expect.poll(() => {
+      const node = marker.element();
+      const { left, top, width, height } = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+    }).toBe(true);
+    noStartOrResume(relay);
+    if (completion === "fault") {
+      if (mobile) await captureScene("mobile-completion-fault");
+      else await captureScene("desktop-completion-fault");
+    } else if (mobile) await captureScene("mobile-completion-empty");
+    else await captureScene("desktop-completion-empty");
+  });
+}
 
 sceneTest("desktop", "电脑离线时仍可阅读本地正文，且不能恢复该会话", async () => {
   const relay = await mountApp("desktop", {}, "offline");

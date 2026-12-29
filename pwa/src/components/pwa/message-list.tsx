@@ -70,6 +70,7 @@ type MessageListProps = {
   onReadingChange?: (reading: boolean) => void;
   /** 时间线开头居中的一行说明，如「Pi 已切换到新会话」。 */
   topNotice?: string | null;
+  completionMarker?: React.ReactNode;
   /** 打开会话、尚无内容时为 true；列表保持挂载，骨架行按 skeletonVisible 显示。 */
   loading?: boolean;
   /** 已确认的在线空态可以先接入，写入能力仍按 isLive 与原有门槛决定。 */
@@ -133,7 +134,7 @@ function EarlierRecords({ loading, failed, offline }: { loading: boolean; failed
   </div>;
 }
 
-export function MessageList({ items, sourceKey, entry, timelineKey, commands, coldMessage, immediateWorking, hasEarlier, catchupLoading = false, loadingEarlier = false, onLoadEarlier, initialBudget, cachedPreview, resolvePosition, earlierAttempt, loadEarlierFailed = false, autoLoadEarlier = false, gapBefore, listRef, bottomSentinelRef, onScroll, onRetryFailed, onCheckStatus, onCancelQueued, onWithdrawMessage, withdrawDisabled, canCheckStatus = true, isLive = true, fileSourceCurrent = isLive, earlierLocal = false, projectionItems, onReadingChange, topNotice = null, loading = false, liveEmpty = isLive, skeletonVisible = false, running = false, compacting = false, notices = NO_NOTICES }: MessageListProps) {
+export function MessageList({ items, sourceKey, entry, timelineKey, commands, coldMessage, immediateWorking, hasEarlier, catchupLoading = false, loadingEarlier = false, onLoadEarlier, initialBudget, cachedPreview, resolvePosition, earlierAttempt, loadEarlierFailed = false, autoLoadEarlier = false, gapBefore, listRef, bottomSentinelRef, onScroll, onRetryFailed, onCheckStatus, onCancelQueued, onWithdrawMessage, withdrawDisabled, canCheckStatus = true, isLive = true, fileSourceCurrent = isLive, earlierLocal = false, projectionItems, onReadingChange, topNotice = null, completionMarker, loading = false, liveEmpty = isLive, skeletonVisible = false, running = false, compacting = false, notices = NO_NOTICES }: MessageListProps) {
   const { t } = useI18n();
   // 必须读取完整集合，不能在隐藏 custom 后丢失历史附件关联。
   const attachmentProjection = useMemo(() => projectAttachmentMetadata(projectionItems ?? items), [projectionItems, items]);
@@ -187,6 +188,7 @@ export function MessageList({ items, sourceKey, entry, timelineKey, commands, co
     {preparing && (skeleton || skeletonVisible) ? <div className="pwa-skeleton-rows" aria-busy="true"><span className="pwa-skeleton pwa-skeleton-user" /><span className="pwa-skeleton pwa-skeleton-line" /><span className="pwa-skeleton pwa-skeleton-line pwa-skeleton-short" /></div> : null}
     {topNotice ? <p className="pwa-timeline-notice" role="status">{topNotice}</p> : null}
     {loadingEmpty ? <div className="pwa-skeleton-rows" aria-busy="true"><span className="pwa-sr-only" role="status">{t.workspace.loading}</span>{skeletonVisible ? <><span className="pwa-skeleton pwa-skeleton-user" aria-hidden="true" /><span className="pwa-skeleton pwa-skeleton-line" aria-hidden="true" /><span className="pwa-skeleton pwa-skeleton-line pwa-skeleton-short" aria-hidden="true" /></> : null}</div> : <>{shownHint === "live" ? <div ref={slotRef} className="pwa-chat-empty-slot" data-leaving={leaving ? "" : undefined} inert={leaving || undefined} aria-hidden={leaving || undefined}><SessionEmptyContent /></div> : shownHint === "history" ? <div className="pwa-chat-empty"><p>{t.timeline.emptyHistory}</p></div> : null}<EmptyHintExitContext.Provider value={leaving}>{visibleItems.length === 0 ? <>{gaps.atEnd ? <GapNotice /> : null}{notices.map((notice) => <CompactionNoticeRow key={notice.id} notice={notice} />)}{liveCompacting ? <CompactionStatus /> : null}</> : <ConversationTimeline key={timelineKey ?? sourceKey} sourceKey={sourceKey} immediateWorking={immediateWorking} items={visibleItems} live={isLive} fileSourceCurrent={fileSourceCurrent} enterInitialPending={leaving} gapBefore={gaps.before} gapAtEnd={gaps.atEnd} completions={completions} running={liveRunning} compacting={liveCompacting} notices={notices} listRef={listRef} onReadingChange={onReadingChange} renderRecord={(item, onRead, userMessageIn, timelineKey) => renderItem(item, isLive ? onRetryFailed : undefined, isLive ? onCheckStatus : undefined, isLive ? onCancelQueued : undefined, canCheckStatus && isLive, attachmentProjection, fileSourceCurrent, onRead, userMessageIn, timelineKey, coldMessage, onWithdrawMessage, withdrawDisabled)} />}</EmptyHintExitContext.Provider></>}
+    {completionMarker}
     <div ref={bottomSentinelRef} aria-hidden="true" className="pwa-bottom-sentinel" />
     <TimelineStatusHandoff key={timelineKey ?? sourceKey} listRef={listRef} compacting={liveCompacting} running={liveRunning} notices={notices} completions={completions} />
   </div></MessageCommandCatalog>;

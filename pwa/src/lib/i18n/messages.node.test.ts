@@ -42,6 +42,15 @@ test("registered conversation terms stay English in both interface languages", (
   expect(zh.tools.groupRead(2)).toBe("读取 2 个文件");
 });
 
+test("notification status counts use the local language and singular or plural forms", () => {
+  expect(en.settings.notificationActive(1)).toBe("Active on 1 computer.");
+  expect(en.settings.notificationActive(2)).toBe("Active on 2 computers.");
+  expect(en.settings.notificationPending(1)).toBe("1 computer is waiting to sync.");
+  expect(en.settings.notificationPending(2)).toBe("2 computers are waiting to sync.");
+  expect(zh.settings.notificationActive(2)).toBe("已在 2 台电脑启用。");
+  expect(zh.settings.notificationPending(2)).toBe("2 台电脑待同步。");
+});
+
 test("every safe feedback message has a Chinese translation", () => {
   for (const message of safeFeedbackCatalog()) {
     expect(localizeFeedback(message, "zh-CN"), message).not.toBe(message);

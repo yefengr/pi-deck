@@ -58,9 +58,15 @@ class Worker {
   private readonly workspace = new WorkspaceLifecycle({
     current: () => this.ready && !this.stopping && this.runtime && this.conversation
       ? { runtime: this.runtime, conversation: this.conversation } : undefined,
-    send: (message) => this.send(message),
+    send: (message) => {
+      if (message.type === 'workspace_fault') this.conversation?.freezeCompletions();
+      return this.send(message);
+    },
     push: (owner, frame) => this.pushes.output(owner, frame),
-    activated: (path) => { this.leasedPath = path; },
+    activated: (path) => {
+      this.conversation?.freezeCompletions();
+      this.leasedPath = path;
+    },
     switched: (session) => this.projectSessionName(session.sessionId, readSessionName(session)),
   });
   private planning?: Promise<Awaited<ReturnType<typeof planSession>>>;
@@ -316,7 +322,8 @@ class Worker {
       (owner, frame) => this.pushes.output(owner, frame), process.env.PI_AIR_DATA_ROOT,
       (owner, execute) => this.runTurn(owner, execute), (sessionId, name) => this.projectSessionName(sessionId, name),
       () => this.idle?.changed(),
-      (sessionId) => { void this.send({ type: 'resource_branch_changed', sessionId }); });
+      (sessionId) => { void this.send({ type: 'resource_branch_changed', sessionId }); },
+      (snapshot) => { if (!this.stopping) void this.send(snapshot); });
     if (previous && this.workspace.transferring) await this.workspace.rebind(previous, next);
     else if (previous) throw new Error('unexpected native transition');
     this.conversation = next;
@@ -401,6 +408,7 @@ class Worker {
   async stop(): Promise<void> {
     if (this.stopping) return;
     this.stopping = true;
+    this.conversation?.freezeCompletions();
     this.stoppingSignal.abort();
     this.workspace.cancelWorktree(false);
     this.turn?.finishPermit?.(false);

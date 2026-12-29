@@ -59,6 +59,7 @@ export const RUNNING_PI = "控件状态检查";
 type Listener = (value: unknown) => void;
 export type RelaySceneOptions = {
   projects?: "empty" | "paged" | "loading";
+  completion?: "fault" | "empty";
   worktrees?: Record<string, WorktreePage>;
   slots?: readonly SlotSummary[];
   studioSlots?: readonly SlotSummary[];
@@ -149,7 +150,7 @@ export class DeviceSceneRelay {
     });
     const offline = ({ deviceId }: PwaDeviceRecord): DeviceState => ({ type: "device_state", device_id: deviceId, online: false });
     const online = ({ deviceId }: PwaDeviceRecord, slots: readonly SlotSummary[]): DeviceState => ({
-      type: "device_state", device_id: deviceId, online: true, control_runtime_id: CONTROL_RUNTIME, control_version: 1, session_version: 2, host_build: 0, endpoints: endpointsFrom(slots),
+      type: "device_state", device_id: deviceId, online: true, control_runtime_id: CONTROL_RUNTIME, control_version: 2, session_version: 2, host_build: 0, endpoints: endpointsFrom(slots),
     });
     const discovery = this.options.allOffline ? [DEMO_MAC, STUDIO_MAC, TRAVEL_MAC].map(offline) : [
       online(DEMO_MAC, this.slots), online(STUDIO_MAC, this.options.studioSlots ?? []), offline(TRAVEL_MAC),
@@ -174,7 +175,7 @@ export class DeviceSceneRelay {
         const wallet = '74d91006-3fc6-45d3-adc4-7b5a7d308be4';
         const account = '74d91006-3fc6-45d3-adc4-7b5a7d308be5';
         const emit = (sequence: number, update: ProviderQuotaEvent['update']) => this.emit('route', { ...reply,
-          delivery_id: `item_${sequence}`, ct: encodeControlEvent({ type: 'provider_quota', control_version: 1,
+          delivery_id: `item_${sequence}`, ct: encodeControlEvent({ type: 'provider_quota', control_version: 2,
             target_channel_id: request.channel_id, project_id: request.project_id, group_id: groupId,
             subscription_id: subscriptionId, sequence, update }) });
         emit(1, { kind: 'reset', ids: [wallet, account] });
@@ -194,9 +195,19 @@ export class DeviceSceneRelay {
   }
 
   private reply(request: ControlRequest, primary: boolean): ControlResponse | undefined {
-    const head = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id };
+    const head = { control_version: 2 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id };
     const ok = { ...head, status: "ok" as const };
     switch (request.type) {
+      case "page_activity": return { ...ok, type: "page_activity_result", result: { pairing_id: STARTED_ID, revision: 1 } };
+      case "completion_list":
+      case "completion_read": {
+        const mode = primary && this.options.completion;
+        const common = { slot_id: UNKNOWN.slot_id, session_id: UNKNOWN.session_id, project_id: UNKNOWN.project_id,
+          revision: 1, result_id: STARTED_ID, completed_at: 1, unread: false };
+        return { ...ok, type: `${request.type}_result`, result: { revision: 1, items: !mode ? [] : mode === "fault"
+          ? [{ ...common, kind: "fault", reason: "blocked" }]
+          : [{ ...common, kind: "run", group_id: "empty", status: "complete", empty: true }] } };
+      }
       case "list_projects":
         if (primary && this.options.projects === "loading") return;
         return { ...ok, type: "list_projects_result", result: {

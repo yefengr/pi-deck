@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { CONTROL_VERSION } from "@pi-air/protocol/control";
 import type { Endpoint } from "@pi-air/protocol/outer";
 import { isIncompatibleHost, lastDeviceProtocol, reduceDeviceDiscovery, type DiscoveredDevice, type DiscoveryFrame } from "./device-discovery";
 
@@ -16,7 +17,7 @@ function endpoint(endpointId: string, runtimeInstanceId: string, name = "worker"
 }
 
 function online(controlRuntimeId: string, endpoints: Endpoint[], id = deviceId): Extract<DiscoveryFrame, { type: "device_state"; online: true }> {
-  return { type: "device_state", device_id: id, online: true, control_runtime_id: controlRuntimeId, control_version: 1, session_version: 2, host_build: 0, endpoints };
+  return { type: "device_state", device_id: id, online: true, control_runtime_id: controlRuntimeId, control_version: CONTROL_VERSION, session_version: 2, host_build: 0, endpoints };
 }
 
 function offline(id = deviceId, controlRuntimeId = generationA): DiscoveryFrame {
@@ -97,7 +98,7 @@ test("incompatible observations suppress endpoints and stale generations never o
   let devices = reduceDeviceDiscovery(new Map(), online(generationA, [worker]));
   devices = reduceDeviceDiscovery(devices, { ...online(generationB, [worker]), session_version: 3, host_build: 56 });
   expect(devices.get(deviceId)?.endpoints).toEqual([]);
-  expect(lastDeviceProtocol(devices, deviceId)).toEqual({ control: 1, session: 3, build: 56 });
+  expect(lastDeviceProtocol(devices, deviceId)).toEqual({ control: CONTROL_VERSION, session: 3, build: 56 });
   expect(isIncompatibleHost(lastDeviceProtocol(devices, deviceId))).toBe(true);
   devices = reduceDeviceDiscovery(devices, upsert(generationB, worker));
   expect(devices.get(deviceId)?.endpoints).toEqual([]);

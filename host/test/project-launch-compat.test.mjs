@@ -41,7 +41,7 @@ function fixture(t) {
     const inspector = new ProjectLaunchInspector({ bindings, agentDir, env: { HOME: home }, ...options });
     inspectors.push(inspector);
     const responses = await Promise.all(['inspect_project_launch', 'list_project_models', 'list_project_commands']
-      .map((type) => inspector.execute({ type, control_version: 1, project_id, request_id: 'compat', channel_id: 'compat' })));
+      .map((type) => inspector.execute({ type, control_version: 2, project_id, request_id: 'compat', channel_id: 'compat' })));
     assert.ok(responses.every((response) => response.status === 'ok'));
     const text = JSON.stringify(responses);
     for (const secret of [root, 'fixture-secret', 'private-body']) assert.equal(text.includes(secret), false);

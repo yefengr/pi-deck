@@ -43,7 +43,7 @@ vi.mock("@/lib/pi-air/relay-client", () => ({
     subscribeDevices(ids: string[]) {
       this.emit("control", { type: "relay_info", version: "0.0.0-demo", relay_build: 0 });
       if (ids.includes(DEMO_DEVICE)) queueMicrotask(() => this.emit("control", {
-        type: "device_state", device_id: DEMO_DEVICE, online: true, control_runtime_id: DEMO_CONTROL, control_version: 1, session_version: 2, host_build: 0, endpoints: [],
+        type: "device_state", device_id: DEMO_DEVICE, online: true, control_runtime_id: DEMO_CONTROL, control_version: 2, session_version: 2, host_build: 0, endpoints: [],
       }));
       return this.state === "open";
     }
@@ -51,7 +51,7 @@ vi.mock("@/lib/pi-air/relay-client", () => ({
       if (frame.type === "resolve_pairing_code") {
         mock.resolveCode = (accepted) => this.emit("control", {
           type: "pairing_target", in_reply_to: frame.request_id,
-          ...(accepted ? { device_id: DEMO_DEVICE, control_runtime_id: DEMO_CONTROL, pair_attempt_id: DEMO_ATTEMPT, control_version: 1, session_version: 2 } : { found: false }),
+          ...(accepted ? { device_id: DEMO_DEVICE, control_runtime_id: DEMO_CONTROL, pair_attempt_id: DEMO_ATTEMPT, control_version: 2, session_version: 2 } : { found: false }),
         });
       }
       return this.state === "open";
@@ -61,11 +61,11 @@ vi.mock("@/lib/pi-air/relay-client", () => ({
       queueMicrotask(() => {
         if (route.purpose === "pairing") {
           const request = decodePairRequest(route.ct);
-          this.reply(route, encodePairOk({ type: "pair_ok", control_version: 1, in_reply_to: request.request_id, device_id: DEMO_DEVICE, hostname: DEMO_PAIRED_HOST }));
+          this.reply(route, encodePairOk({ type: "pair_ok", control_version: 2, in_reply_to: request.request_id, device_id: DEMO_DEVICE, hostname: DEMO_PAIRED_HOST }));
         } else if (route.purpose === "control") {
           const request = decodeControlRequest(route.ct);
           mock.routedActions.push(request.type);
-          const header = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id, status: "ok" as const };
+          const header = { control_version: 2 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id, status: "ok" as const };
           if (request.type === "list_projects") this.reply(route, encodeControlResponse({ ...header, type: "list_projects_result", result: { items: [PROJECT] } }));
           else if (request.type === "list_slots") this.reply(route, encodeControlResponse({ ...header, type: "list_slots_result", result: { items: [] } }));
           else {

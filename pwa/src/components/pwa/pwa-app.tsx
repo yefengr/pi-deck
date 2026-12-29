@@ -71,6 +71,9 @@ import { customRelay, savedRelay } from "@/release/route";
 import { releaseRuntime } from "@/release/runtime";
 import { useReleaseCheck, useReleaseRoute } from "@/release/use-release";
 import { useEndpointRegistry } from "@/lib/pwa/use-endpoint-registry";
+import { usePushNotifications } from "@/lib/pwa/use-push-notifications";
+import { clickKey, useNotificationNavigation, type NotificationStartup } from "@/lib/pwa/use-notification-navigation";
+import { usesStandaloneCompletionMarker } from "@/lib/pwa/completion-visibility";
 import { useBackgroundCompletionNotices } from "@/lib/pwa/use-background-completion-notices";
 import { useDevicePairing, type DevicePairingResult } from "@/lib/pwa/use-device-pairing";
 import { PendingCapacityError, type TimelineScope, type TimelineViewItem } from "@/lib/pwa/timeline-runtime";
@@ -116,6 +119,7 @@ import {
   listPwaDevices,
   openPwaDatabase,
   removePwaDeviceData,
+  savePairedDevice,
   type PwaDeviceRecord,
 } from "@/lib/pwa/db";
 import { MOBILE_LAYOUT_QUERY } from "@/lib/ui/viewport-queries";
@@ -187,18 +191,18 @@ function isConfigurationAction(action: PendingSessionAction["action"] | undefine
   return action === "model_set" || action === "thinking_set";
 }
 
-export function PwaApp() {
+export function PwaApp(startup: NotificationStartup) {
   const sharedNotifications = useToast();
-  return sharedNotifications ? <PwaAppContent operationNotifications={sharedNotifications} /> : <StandalonePwaApp />;
+  return sharedNotifications ? <PwaAppContent {...startup} operationNotifications={sharedNotifications} /> : <StandalonePwaApp {...startup} />;
 }
 
 /** 单独挂载 PwaApp 的现有测试保留原有 controller 生命周期。 */
-function StandalonePwaApp() {
+function StandalonePwaApp(startup: NotificationStartup) {
   const [notifications] = useState(createOperationNotificationController);
-  return <PwaToastProvider value={notifications}><PwaAppContent operationNotifications={notifications} standalone /></PwaToastProvider>;
+  return <PwaToastProvider value={notifications}><PwaAppContent {...startup} operationNotifications={notifications} standalone /></PwaToastProvider>;
 }
 
-function PwaAppContent({ operationNotifications, standalone = false }: { operationNotifications: ReturnType<typeof createOperationNotificationController>; standalone?: boolean }) {
+function PwaAppContent({ operationNotifications, standalone = false, startupClick, invalidClick }: NotificationStartup & { operationNotifications: ReturnType<typeof createOperationNotificationController>; standalone?: boolean }) {
   const { t, locale } = useI18n();
   // 全应用滚动条只在滚动时出现；标记写在各滚动容器上，由 CSS 决定显隐。
   useScrollIndicator();
@@ -295,7 +299,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     observeExecution(frame);
     setExecutionGroup(frame?.group_id);
   }, [observeExecution]);
-  const { route: settingsRoute, openSettings, openWorktrees, closeSettings } = useSettingsRoute();
+  const { route: settingsRoute, openSettings, openWorktrees, closeSettings, exitForNotification } = useSettingsRoute();
   const [worktreeDevice, setWorktreeDevice] = useState<string>();
   const [renameDevice, setRenameDevice] = useState<PwaDeviceRecord | null>(null);
   const [renameSession, setRenameSession] = useState<{ origin: HTMLElement | null; initialName: string } & ({ scope: SessionNameScope } | { row: UnifiedSession; client: ControlClient }) | null>(null);
@@ -313,6 +317,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const [offlineFallback, setOfflineFallback] = useState<UnifiedSession | null>(null);
   const [startupSessionKey, setStartupSessionKey] = useState<string | null>(null);
   const startupSelectionPending = useRef(true);
+  const [pendingClick, setPendingClick] = useState(startupClick ?? null);
+  const [notificationEntry, setNotificationEntry] = useState(0);
   const [launchPreset, setLaunchPreset] = useState<DraftPreset>({ key: "", overrides: {} });
   const legacyRecoverySelectionRef = useRef<string | undefined>(undefined);
   const [launchAttempt, setLaunchAttempt] = useState<LaunchAttempt | null>(null);
@@ -448,7 +454,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const {
     items: timelineItems, park: parkTimeline, restore: restoreTimeline, selectRuntime,
     resolvePosition, earlierAttempt, initialBudget, cachedPreview,
-    sessionPositions, rememberSessionPosition, removeDevicePosition,
+    sessionPositions, rememberSessionPosition, removeDevicePosition, forceLatest,
     queueSnapshotReady,
     setLastSyncedAt,
     hasEarlier,
@@ -941,7 +947,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const localSlots = useOfflineHistorySlots(startupState === "ready", refreshHistory, pairingScope);
   const activeSessionKey = liveTarget ? workspaceSessionKey(liveTarget.deviceId, liveTarget.endpointId, liveSession?.sessionId) : null;
   const unified = useUnifiedSessions({ relay: controlRelay?.ownerId === wireOwnerId ? controlRelay : null, devices, onlineDevices, histories: historySessions,
-    onHistoryOrderSaved: refreshHistory, offlineSlots: localSlots.slots, selectedKey: offlineKey ?? activeSessionKey ?? startupSessionKey });
+    onHistoryOrderSaved: refreshHistory, offlineSlots: localSlots.slots, selectedKey: clickKey(pendingClick) ?? offlineKey ?? activeSessionKey ?? startupSessionKey });
   const { sessions, online: onlineSessions, offline: offlineSessions, refresh: refreshSlots, deviceReads, getControlClient } = unified;
   useLayoutEffect(() => { recoverReaders.current = refreshSlots; }, [refreshSlots]);
   const pendingPins = useRef(new Map<string, { reader: symbol; finished: boolean; filter: string | null }>());
@@ -969,8 +975,18 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   }, [invalidBranch, catchingUp, catchupFailed, selectedHistory, timelineHistory, liveSession, connection]);
   const viewingKey = switching || settingsRoute.open || catchingUp || catchupFailed || timelineDisplayPending ? null
     : selectedHistory && timelineHistory?.status === "ready" ? offlineKey : liveSession && (connection === "online" || !activeEndpoint) ? activeSessionKey : null;
-  const { completedSessionKeys, completedDeviceIds, noteReply } = useBackgroundCompletionNotices({ ownerId: wireOwnerId, devices, sessions,
-    viewingKey, items: timelineItems, listRef: messageListRef });
+  const pushNotifications = usePushNotifications({ ownerId: wireOwnerId, devices, getControlClient, deviceReads });
+  const [noticeDevice, noticeSlot, noticeSession] = (offlineKey ?? activeSessionKey ?? "").split("\0");
+  const { completedSessionKeys, completedDeviceIds, noteReply, completion, markerRef, noteNotificationClick } = useBackgroundCompletionNotices({
+    ownerId: wireOwnerId, devices, sessions, getControlClient, deviceReads, viewingKey, items: timelineItems, listRef: messageListRef,
+    selected: !switching && !settingsRoute.open && noticeSession
+      ? { deviceId: noticeDevice, slotId: noticeSlot, sessionId: noticeSession } : null,
+  });
+  const completionMarker = completion && usesStandaloneCompletionMarker(completion) ? <aside className="pwa-timeline-notice" role="status"
+    ref={markerRef} data-completion-id={completion.result_id} data-completion-revision={completion.revision}>
+    {completion.kind === "run" ? t.settings.notificationEmpty : completion.reason === "blocked"
+      ? t.settings.notificationFaultBlocked : t.settings.notificationFaultStartup}
+  </aside> : null;
   const deviceActivity = useMemo(() => deriveDeviceActivity(devices, endpoints, completedDeviceIds), [completedDeviceIds, devices, endpoints]);
   useLayoutEffect(() => {
     blocksWritesRef.current = (target) => {
@@ -1157,7 +1173,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     if (row.sessionId) saveWorkspaceSession(row.key);
   }, [advanceTimelineEntry, clearSessionConnection, openHistory, rememberSessionPosition, resetWorkspaceSelection, saveWorkspaceSession]);
   useEffect(() => {
-    if (!startupSelectionPending.current || startupState !== "ready" || historyListStatus === "loading" || historyListStatus === "idle" || !devices.length) return;
+    if (pendingClick || !startupSelectionPending.current || startupState !== "ready" || historyListStatus === "loading" || historyListStatus === "idle" || !devices.length) return;
     const relayUnavailable = relayStatus === "no_network" || relayStatus === "offline" || relayStatus === "retrying";
     const preferredDeviceId = startupSessionKey?.split("\u0000", 1)[0];
     if (!relayUnavailable && preferredDeviceId && devices.some((device) => device.deviceId === preferredDeviceId)) {
@@ -1170,12 +1186,14 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       startupSelectionPending.current = false;
       const saved = sessions.find((row) => row.key === startupSessionKey);
       setStartupSessionKey(null);
-      const candidate = saved ?? onlineSessions.find((row) => row.endpoint);
+      // 点击核验失败只恢复另一个已保存的会话，不回落到未核验的目标或复用槽位。
+      const candidate = startupClick ? (saved?.key === clickKey(startupClick) ? undefined : saved)
+        : saved ?? onlineSessions.find((row) => row.endpoint);
       if (candidate?.endpoint) openLiveEndpoint(candidate.deviceId, candidate.endpoint.endpoint_id);
       else if (candidate) openOfflineRow(candidate);
     });
     return () => { cancelled = true; };
-  }, [deviceReads, devices, historyListStatus, sessions, onlineSessions, openLiveEndpoint, openOfflineRow, relayStatus, snapshotDeviceIds, startupSessionKey, startupState]);
+  }, [deviceReads, devices, historyListStatus, sessions, onlineSessions, openLiveEndpoint, openOfflineRow, pendingClick, relayStatus, snapshotDeviceIds, startupClick, startupSessionKey, startupState]);
   const bindConfiguration = useCallback((scope: TimelineScope, channel: PeerChannel) => {
     const status = sessionStatusController.current;
     const runtime = timelineRuntimeRef.current;
@@ -2309,7 +2327,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   });
   const { computerFilter, clearFilter, target, needsComputerChoice, prepareNewSession, selectTarget, setPairedTarget } = useWorkspaceComputers(targets, startupState === "ready");
   const persistPairedDevice = useCallback(async ({ device }: DevicePairingResult) => {
-    await getPwaDatabase().devices.put(device);
+    await savePairedDevice(device);
     setDevices(await listPwaDevices());
     startupSelectionPending.current = false;
     cancelLaunch();
@@ -2341,7 +2359,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     }
     await invalidatePersistence();
     await invalidateSessionDetails();
-    await removePwaDeviceData(device.deviceId, device.id);
+    await removePwaDeviceData(device.deviceId, device.id, undefined, getControlClient(device.deviceId));
     removeDevicePosition(device.deviceId);
     await refreshHistory();
     await clearStoredDeviceDrafts(device.deviceId);
@@ -2350,17 +2368,17 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     const remaining = await listPwaDevices(); setDevices(remaining);
     if (launchRef.current?.deviceId === device.deviceId) cancelLaunch();
     if (isActiveDevice(device.id)) resetWorkspaceSelection();
-  }, [background, clearConfirmation, timelineRuntimeRef, cancelLaunch, clearSessionConnection, forgetDevice, invalidatePersistence, invalidateSessionDetails, isActiveDevice, refreshHistory, removeDevicePosition, resetWorkspaceSelection, sessionStatusController]);
+  }, [background, getControlClient, clearConfirmation, timelineRuntimeRef, cancelLaunch, clearSessionConnection, forgetDevice, invalidatePersistence, invalidateSessionDetails, isActiveDevice, refreshHistory, removeDevicePosition, resetWorkspaceSelection, sessionStatusController]);
   const clearLocalData = useCallback(async () => {
     await invalidatePersistence();
     await invalidateSessionDetails();
-    await clearPwaData();
+    await clearPwaData(getControlClient);
     setDevices([]);
     await getPwaDatabase().settings.delete(WORKSPACE_SESSION_SETTING);
     await clearStoredDrafts();
     clearFilter();
     sessionPositions.clear();
-  }, [clearFilter, invalidatePersistence, invalidateSessionDetails, sessionPositions]);
+  }, [clearFilter, getControlClient, invalidatePersistence, invalidateSessionDetails, sessionPositions]);
   const saveDeviceNickname = useCallback(async (device: PwaDeviceRecord, nickname: string) => {
     await getPwaDatabase().devices.where("id").equals(device.id).and(row => row.pairedAt === device.pairedAt).modify({ nickname });
     setDevices(await listPwaDevices());
@@ -2551,6 +2569,25 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       else openOfflineRow(row);
     } };
     return () => { selectionRef.current = undefined; };
+  });
+  useNotificationNavigation({ pending: pendingClick, setPending: setPendingClick, startupSelectionPending, invalidClick,
+    ready: startupState === "ready" && historyListStatus !== "loading" && historyListStatus !== "idle",
+    ownerId: wireOwnerId, devices, unified, cache: localSlots, incompatible: protocolIssues, discovered: snapshotDeviceIds,
+    offline: relayStatus === "no_network" || relayStatus === "offline" || relayStatus === "retrying",
+    noteClick: noteNotificationClick, navigation: navigationSource,
+    unavailable: () => operationNotifications.notify(getMessages().settings.notificationTargetUnavailable),
+    open: row => {
+      if (confirmAction || confirmPending || launchRef.current || isSwitchPending() || attachmentComposer.snapshot().active || fileController.snapshot().active) return false;
+      startupSelectionPending.current = false;
+      exitForNotification();
+      setNotificationEntry(n => n + 1);
+      preparedPreview.current = undefined;
+      forceLatest(row.key);
+      if (selectedViewKey === row.key) return true;
+      if (row.endpoint) openLiveEndpoint(row.deviceId, row.endpoint.endpoint_id);
+      else openOfflineRow(row);
+      return true;
+    },
   });
   const launchNavigation = coldLaunch?.phase === "launching" && launchAttempt
     ? coldLaunchNavigation(sessionWindow.rows, launchAttempt.deviceId, coldLaunch, launchAttempt.slot) : null;
@@ -3207,7 +3244,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       storeLaunch(null);
     }
   };
-  const liveTimeline = <MessageList commands={composerCatalog?.commands} sourceKey={liveSourceKey} entry={timelineEntry} timelineKey={timelineKey} items={liveItems}
+  const liveTimeline = <MessageList completionMarker={completionMarker} commands={composerCatalog?.commands} sourceKey={liveSourceKey} entry={timelineEntry} timelineKey={timelineKey} items={liveItems}
     coldMessage={recoveryMessage ?? (bubbleUpload ? { ...upload!, unconfirmed: false } : projectedLaunch && launchPayload ? { clientRequestId: projectedLaunch.key,
       tiles: launchTiles(launchPayload.files, launchSource, launchAttempt?.handoff?.receipt, attachments.snapshot),
       disabled: attachments.snapshot.committing, onRemove: coldLaunch?.phase === "launching" ? removeLaunchFile : undefined,
@@ -3339,9 +3376,9 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     ? modelPresentations.get(runtimeModelKey(modelBinding)) ?? resumePresentation : undefined;
   const preview = onlineConfig?.preview;
   const mainContent = selectedHistory
-    ? <TimelineWorkspace timelineKey={timelineKey} coldMessage={recoveryMessage} immediateWorking={!!waitForResume} initialBudget={initialBudget} cachedPreview={cachedPreview} retryHistory={managedHistory.retry} fileSourceCurrent={!!resourceClient} onWithdrawMessage={resumable ? requestWithdraw : undefined} withdrawDisabled={withdrawDisabled || resumingTarget} sourceKey={resourceKey ?? selectedHistory.id} entry={timelineEntry} onReadingChange={onToolReading} items={waitingItem || failures.length ? liveItems : awaitingHistoryHead ? [] : timelineItems} resolvePosition={resolvePosition} earlierAttempt={earlierAttempt} savedEvents={timelineHistory?.events ?? NO_EVENTS} related={timelineHistory?.related} hasEarlier={hasEarlier} loadingEarlier={loadingEarlier} loadEarlierFailed={loadEarlierFailed} onLoadEarlier={loadEarlierTimeline} loading={!!awaitingHistoryHead || timelineHistory?.status === "loading"} viewport={{ messageListRef, bottomSentinelRef, handleScroll, followingOutput, latestEntryVisible, showLatest }} {...displayProps} footer={recoveryComposer ?? undefined} />
+    ? <TimelineWorkspace completionMarker={completionMarker} timelineKey={timelineKey} coldMessage={recoveryMessage} immediateWorking={!!waitForResume} initialBudget={initialBudget} cachedPreview={cachedPreview} retryHistory={managedHistory.retry} fileSourceCurrent={!!resourceClient} onWithdrawMessage={resumable ? requestWithdraw : undefined} withdrawDisabled={withdrawDisabled || resumingTarget} sourceKey={resourceKey ?? selectedHistory.id} entry={timelineEntry} onReadingChange={onToolReading} items={waitingItem || failures.length ? liveItems : awaitingHistoryHead ? [] : timelineItems} resolvePosition={resolvePosition} earlierAttempt={earlierAttempt} savedEvents={timelineHistory?.events ?? NO_EVENTS} related={timelineHistory?.related} hasEarlier={hasEarlier} loadingEarlier={loadingEarlier} loadEarlierFailed={loadEarlierFailed} onLoadEarlier={loadEarlierTimeline} loading={!!awaitingHistoryHead || timelineHistory?.status === "loading"} viewport={{ messageListRef, bottomSentinelRef, handleScroll, followingOutput, latestEntryVisible, showLatest }} {...displayProps} footer={recoveryComposer ?? undefined} />
     : (offlineKey && offlineRow) || exitedDisplay || detachedLive || liveReadOnly
-      ? <TimelineWorkspace timeline={liveViewActive || preparingMessage || failures.length ? liveTimeline : <><WorktreeSourceLink /><p ref={attachStandaloneTimeline} className="pwa-chat-empty">{managedHistory.loading ? t.workspace.historyLoading : offlineRow?.liveness === "device_offline" ? t.chat.offlineNoCache : t.chat.noCache}</p></>} footer={<>
+      ? <TimelineWorkspace timeline={liveViewActive || preparingMessage || failures.length ? liveTimeline : <><WorktreeSourceLink /><div ref={attachStandaloneTimeline} className="pwa-chat-empty">{completionMarker ?? (managedHistory.loading ? t.workspace.historyLoading : offlineRow?.liveness === "device_offline" ? t.chat.offlineNoCache : t.chat.noCache)}</div></>} footer={<>
         <PwaMessageActions show={!!managedHistory.retry} showRetry={!!managedHistory.retry} showLatest={false} unreadOutput={0} onRetry={() => managedHistory.retry?.()} onLatest={showLatest} />
         {recoveryComposer ?? <ReadOnlyComposer notice={liveReadOnly ? controlNotice(titleRow) : t.chat.unavailable} {...displayProps} />}
       </>} />
@@ -3378,14 +3415,14 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const managedDeviceId = worktreeDevice && deviceIds.includes(worktreeDevice) ? worktreeDevice
     : targets.find((entry) => entry.online)?.device.deviceId ?? devices[0]?.deviceId ?? "";
   const toolDetailsScope = identity && (selectedHistory ?? liveSession) ? { ownerId: toStoredKey(identity.publicKey), deviceId: (selectedHistory ?? liveSession)!.deviceId, endpointId: (selectedHistory ?? liveSession)!.endpointId, sessionId: (selectedHistory ?? liveSession)!.sessionId } : null;
-  return <ToolDetailsProvider value={{ controller: toolDetailsController, scope: toolDetailsScope, sourceKey: resourceKey ?? undefined, online: !!toolConnection(), connection: toolConnection }}><PublishedFilesProvider value={fileView}><PwaWorkspaceLayout sessionStatus={sessionStatus} unpaired={devices.length === 0} statusMotion={{ ref: statusRef, switching, generation: timelineEntryGeneration, offlineKey }} navigation={navigation} titleBar={titleBar} connectionState={displayConnection} toast={<PwaStatusError message={historyError ?? error ?? recoveryError} onDismiss={() => { if (historyError) setHistoryError(null); else if (error !== null) setError(null); else setRecoveryError(null); }} />} operationNotifications={standalone ? <PwaOperationNotifications controller={operationNotifications} /> : null} settingsRoute={settingsRoute} onOpenSettings={openSettings} onSettingsBack={closeSettings} renderSettings={({ backLabel, titleRef, onShowShortcuts }) => <>
+  return <ToolDetailsProvider value={{ controller: toolDetailsController, scope: toolDetailsScope, sourceKey: resourceKey ?? undefined, online: !!toolConnection(), connection: toolConnection }}><PublishedFilesProvider value={fileView}><PwaWorkspaceLayout notificationEntry={notificationEntry} sessionStatus={sessionStatus} unpaired={devices.length === 0} statusMotion={{ ref: statusRef, switching, generation: timelineEntryGeneration, offlineKey }} navigation={navigation} titleBar={titleBar} connectionState={displayConnection} toast={<PwaStatusError message={historyError ?? error ?? recoveryError} onDismiss={() => { if (historyError) setHistoryError(null); else if (error !== null) setError(null); else setRecoveryError(null); }} />} operationNotifications={standalone ? <PwaOperationNotifications controller={operationNotifications} /> : null} settingsRoute={settingsRoute} onOpenSettings={openSettings} onSettingsBack={closeSettings} renderSettings={({ backLabel, titleRef, onShowShortcuts }) => <>
     {settingsRoute.worktrees ? <WorktreeManagement devices={devices.map((device) => ({ id: device.deviceId, name: displayDevice(device) }))}
       client={getControlClient(managedDeviceId)} deviceId={managedDeviceId} onDeviceChange={setWorktreeDevice} onBack={closeSettings}
       onRemoved={() => {
         if (worktreeChoice?.deviceId === managedDeviceId) selectWorktree({ ...worktreeChoice, rejection: "stale" });
         void refreshSlots(managedDeviceId);
       }} /> : null}
-    <SettingsPage issues={issues} hostBuild={activeDevice ? hostBuilds.get(activeDevice.deviceId) : undefined} worktreesOpen={settingsRoute.worktrees} onOpenWorktrees={() => { setWorktreeDevice(managedDeviceId); openWorktrees(); }} viewportDiagnostics viewportDiagnosticsOnline={sessionOnline && selectedHistory === null} onShowShortcuts={onShowShortcuts} relayUrl={relayUrl} defaultRelayUrl={defaultRelayUrl} relayVersion={relayVersion} relayStatus={relayStatus} extensionVersion={extensionVersion} extensionStatus={connection} extensionTarget={sessionOnline && activeDevice && activeEndpoint ? `${displayDevice(activeDevice)} · ${displayPi(activeEndpoint)}` : null} onSave={saveRelayUrl} onBack={closeSettings} backLabel={backLabel} titleRef={titleRef} onClearData={() => requestConfirmation({ kind: "clear-local-data" })} onResetSettings={(reset) => requestConfirmation({ kind: "reset-settings", reset: () => { reset(); operationNotifications.notify(getMessages().settings.restoredDefaults); } })} /></>} overlays={<>{pmPage && <ProviderManager key={pmScope} page={pmPage} close={() => setPmPage(undefined)}
+    <SettingsPage pushNotifications={pushNotifications} issues={issues} hostBuild={activeDevice ? hostBuilds.get(activeDevice.deviceId) : undefined} worktreesOpen={settingsRoute.worktrees} onOpenWorktrees={() => { setWorktreeDevice(managedDeviceId); openWorktrees(); }} viewportDiagnostics viewportDiagnosticsOnline={sessionOnline && selectedHistory === null} onShowShortcuts={onShowShortcuts} relayUrl={relayUrl} defaultRelayUrl={defaultRelayUrl} relayVersion={relayVersion} relayStatus={relayStatus} extensionVersion={extensionVersion} extensionStatus={connection} extensionTarget={sessionOnline && activeDevice && activeEndpoint ? `${displayDevice(activeDevice)} · ${displayPi(activeEndpoint)}` : null} onSave={saveRelayUrl} onBack={closeSettings} backLabel={backLabel} titleRef={titleRef} onClearData={() => requestConfirmation({ kind: "clear-local-data" })} onResetSettings={(reset) => requestConfirmation({ kind: "reset-settings", reset: () => { reset(); operationNotifications.notify(getMessages().settings.restoredDefaults); } })} /></>} overlays={<>{pmPage && <ProviderManager key={pmScope} page={pmPage} close={() => setPmPage(undefined)}
       computer={liveTarget && activeDevice ? displayDevice(activeDevice) : targetDevice ? displayDevice(targetDevice.device) : pm.unavailable}
       binding={pm.binding} model={pmModel} busy={piWorking || configBusy} execute={pm.execute} select={pm.select}
       onChooseModel={() => { setPmPage(undefined); setPmModelRequest(value => value + 1); }} />}{renameDevice ? <RenamePairingDialog device={renameDevice} onSave={(nickname) => saveDeviceNickname(renameDevice, nickname)} onClose={() => setRenameDevice(null)} focusOrigin={renameFocusOrigin} focusFallbackSelectors={[".pwa-session-sheet .pwa-navigation-close", ".pwa-session-trigger"]} /> : null}

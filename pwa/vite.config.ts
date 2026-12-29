@@ -1,12 +1,10 @@
-import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { serwist } from "@serwist/vite";
 import { defineConfig, type UserConfig } from "vite";
+import { buildPushWorker, pwaAlias } from "./scripts/build-push-worker.mjs";
 import { renderProductHtml } from "./scripts/channel-html.mjs";
 import { pwaRoutingPlugin } from "./scripts/pwa-routing.mjs";
-import { versionPath } from "./src/release/resource-paths.ts";
-
-export const pwaAlias = { "@": fileURLToPath(new URL("./src", import.meta.url)) };
+import { AIR_PUSH_SCRIPT, versionPath } from "./src/release/resource-paths.ts";
 
 export function createPwaConfig(command: "build" | "serve", id?: number): UserConfig {
   const channelBuild = id !== undefined;
@@ -21,6 +19,12 @@ export function createPwaConfig(command: "build" | "serve", id?: number): UserCo
         name: "pwa-appearance-boot",
         transformIndexHtml: (html) => renderProductHtml(html, id),
       },
+      !channelBuild && command === "build" && {
+        name: "pi-air-push-worker",
+        async generateBundle() {
+          this.emitFile({ type: "asset", fileName: AIR_PUSH_SCRIPT, source: await buildPushWorker() });
+        },
+      },
       // 多版本的稳定 SW 由 channel-build 独立打包，绝不注入单版本 precache。
       !channelBuild && serwist({
         disable: command !== "build",
@@ -31,7 +35,7 @@ export function createPwaConfig(command: "build" | "serve", id?: number): UserCo
         maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
         globPatterns: ["**/*.{html,js,css,woff,woff2,png,svg,webmanifest}"],
         // 启动图只在 iOS 添加到主屏幕时下载一次，不进入每个客户端的预缓存。
-        globIgnores: ["sw.js", "**/*.map", "startup/**"],
+        globIgnores: ["sw.js", AIR_PUSH_SCRIPT, "**/*.map", "startup/**"],
         injectionPoint: "self.__SW_MANIFEST",
         rollupFormat: "iife",
         scope: "/app",

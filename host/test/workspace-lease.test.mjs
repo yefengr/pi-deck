@@ -176,7 +176,7 @@ test('无法确认写者退出时工作树不可用，清理被拒绝且不改�
   const { project_id } = f.project;
   const { items: [tree] } = await service.list(owner, project_id);
   assert.equal(tree.status, 'unavailable');
-  await assert.rejects(service.write(owner, { type: 'remove_worktree', control_version: 1, project_id,
+  await assert.rejects(service.write(owner, { type: 'remove_worktree', control_version: 2, project_id,
     request_id: randomUUID(), channel_id: 'test', worktree_id: tree.worktree_id, head: tree.head, confirmed: true }),
     { code: 'slot_unknown' });
   assert.equal(f.journal.requireSlot(unknown.slot_id).state, 'unknown');

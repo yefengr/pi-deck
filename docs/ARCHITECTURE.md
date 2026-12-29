@@ -9,7 +9,7 @@
 Pi Air 由三个运行组件组成，PWA 与 Relay 可独立部署升级，Host 与 Pi 原生会话始终留在用户电脑上：
 
 ```text
-Browser / iOS PWA  <-- WSS (v4 outer + v1 control / v2 session) -->  Relay (无状态转发)
+Browser / iOS PWA  <-- WSS (v4 outer + v2 control / v2 session) -->  Relay (无状态转发)
                                                                           ^
                                                                           | 单条认证 WSS
                                                                           v
@@ -28,7 +28,7 @@ Browser / iOS PWA  <-- WSS (v4 outer + v1 control / v2 session) -->  Relay (无�
 
 | 目录 | 包名 | 职责边界 |
 | --- | --- | --- |
-| `packages/protocol/` | `@pi-air/protocol` | 浏览器与 Node 共用的协议编解码与 Zod 严格校验：`./outer`（Relay v4 信封）、`./control`（v1 配对与设备控制）、`./session`（v2 会话时间线、排队、附件、文件、工具详情、状态）。 |
+| `packages/protocol/` | `@pi-air/protocol` | 浏览器与 Node 共用的协议编解码与 Zod 严格校验：`./outer`（Relay v4 信封）、`./control`（v2 配对与设备控制）、`./session`（v2 会话时间线、排队、附件、文件、工具详情、状态）。 |
 | `relay/` | `@pi-air/relay` | Ed25519 challenge-response 认证、Host 设备快照与在线端点发现、按 `purpose/target` 透明路由 `ct`、逐连接 credit 背压与端点公平调度。不解码、不记录、不持久化会话内容。 |
 | `host/` | `@yefengr/pi-air` | 本地设备身份与状态持久层（`~/.pi-air/host/`）、授权项目 allowlist、Owner ACL、私有控制 socket、macOS LaunchAgent 管理、Worker 生命周期监督，以及独立的 Pi SDK 1.10.0 Worker 进程。 |
 | `pwa/` | `pwa` | React 19 + Vite + Mantine + Dexie + Serwist 前端：设备配对与管理、跨电脑会话导航与显式目标选择、隔离的本地 IndexedDB（`pi-air`）历史缓存、实时流式时间线、排队管理、附件上传、文件阅读器与工具详情按需拉取。 |
@@ -56,10 +56,10 @@ CLI 在加载 Pi SDK 和依赖它的扩展前绑定 Air 的 `PI_CODING_AGENT_DIR
 ### 3.1 配对与零 Worker 设备控制
 
 1. Host 启动后以设备 Ed25519 身份连接 Relay，上报 `device_snapshot`（含 `control_runtime_id`、`acl_revision`、已授权 Owner 列表与当前在线端点）。此时无需启动任何 Worker。
-2. 电脑通过 `pi-air pair` 生成短时效配对码；PWA 发送 Control v1 `pair_request`，验证通过后 Host 原子写入 Owner 公钥并向 Relay 推送 `acl_update`。
+2. 电脑通过 `pi-air pair` 生成短时效配对码；PWA 发送 Control v2 `pair_request`，验证通过后 Host 原子写入 Owner 公钥并向 Relay 推送 `acl_update`。
 3. PWA 复用在线设备发现，按「设备 + 控制代次」维护控制连接，从 `list_slots` 读取每台在线电脑的会话并按设备游标续页。同一控制代次刷新时重读已经展开的页数。已发现的端点或当前查看的会话不在这些页内时，按槽位 ID 定向补齐，不消耗历史续页游标。只有身份核对完才合并同一会话的离线缓存；同槽位的旧会话不受影响。上线、换代、端点变化、前台恢复、操作结算或手动刷新可更新列表；单台读取失败不阻塞其他电脑，不用端点消失推断槽位已停。端点在停止开始时移除，`list_slots` 遇到本代正在停止的槽位，会等这次停止结算后重新核对授权并读取登记结果。权威状态来自 Host 的控制回执与列表，较早读取或旧代回执不能覆盖已确认的新状态。
 4. 侧栏把控制槽位、Relay 端点和 IndexedDB 历史合为一份会话列表。历史仅在设备、端点（槽位）与 `session_id` 均匹配时归并；仅缓存或未核对的历史只读，不能证明在线或授权。控制连接不发送 `session_hello`；首次进入在线会话或按需恢复发送时才建立实时通道，切走后复用同一条 Relay WebSocket 保留原通道、时间线、分片、队列和状态订阅。前台续租，整页隐藏暂停续租。重连先处理当前会话，再按最新授权和发现恢复本页连接过的会话；单个通道失效不关闭其他通道。只有当前视图构建展示列表、滚动和播放动效。侧栏改名使用短时 Session v2 通道，不切换阅读目标。
-5. 首次配对进入「新会话」。输入框上沿顶托盘按设备读取 `list_projects`，选定「电脑 + 项目」后通过 Control v1 查询 `inspect_project_launch`、`list_project_models` 与 `list_project_commands`。冷查询仅面向已配对 Owner 及经 `ProjectLaunchBindings` 核验的已授权项目：Host 经现有 Worker 打包入口派生短生命周期子进程，调用 Pi SDK 解析模型（含 `enabledModels` 和扩展注册的 provider）及静态 `skill` / `prompt` 命令，以授权代次绑定缓存，并按完整 Relay 帧真实字节预算动态分页/截断。SDK 侧不创建或写入会话、配置与锁目录，不写 Jiti 磁盘缓存；`PI_OFFLINE=1` 禁止自动装包，并跳过依赖 `npmCommand` 探测的历史全局 npm 包，不执行命令型凭据，不派发 `session_start`。扩展加载（包括已安装包和符号链接目录）与 `start_slot` 共享本机用户信任边界，不沙箱化扩展自身行为。提交第一条消息（文字或冷草稿附件，可选预设模型/思考）才冻结目标与内容，并在现有操作台账登记后发 `start_slot`。已确认可恢复的槽位在发送、执行命令、调模型或思考级别、保存改名或确认撤回时才以原 `slot_id + session_id` 调用 `resume_slot`。PWA 不提供实例启停按钮。
+5. 首次配对进入「新会话」。输入框上沿顶托盘按设备读取 `list_projects`，选定「电脑 + 项目」后通过 Control v2 查询 `inspect_project_launch`、`list_project_models` 与 `list_project_commands`。冷查询仅面向已配对 Owner 及经 `ProjectLaunchBindings` 核验的已授权项目：Host 经现有 Worker 打包入口派生短生命周期子进程，调用 Pi SDK 解析模型（含 `enabledModels` 和扩展注册的 provider）及静态 `skill` / `prompt` 命令，以授权代次绑定缓存，并按完整 Relay 帧真实字节预算动态分页/截断。SDK 侧不创建或写入会话、配置与锁目录，不写 Jiti 磁盘缓存；`PI_OFFLINE=1` 禁止自动装包，并跳过依赖 `npmCommand` 探测的历史全局 npm 包，不执行命令型凭据，不派发 `session_start`。扩展加载（包括已安装包和符号链接目录）与 `start_slot` 共享本机用户信任边界，不沙箱化扩展自身行为。提交第一条消息（文字或冷草稿附件，可选预设模型/思考）才冻结目标与内容，并在现有操作台账登记后发 `start_slot`。已确认可恢复的槽位在发送、执行命令、调模型或思考级别、保存改名或确认撤回时才以原 `slot_id + session_id` 调用 `resume_slot`。PWA 不提供实例启停按钮。
 
 ### 3.2 受管 Worker 与原生会话租约
 
@@ -143,9 +143,13 @@ Pi Air 使用独立的站点 origin、`pi-air` IndexedDB、`pi-air-*` 浏览器�
 
 **草稿**：正式会话的正文、阅读位置、草稿、本地附件和完成提醒按配对、电脑、槽位和原生会话隔离，不依赖 Worker 运行代。上传租约与在途投递仍受原运行代及通道限制；换代不补发，只有用户重试才重新上传本地原件。窗口之间不实时同步输入。同一浏览器、同一会话只保存最后一次实际编辑的文字；延迟写入或发送收尾不能覆盖较新编辑或复活清空的文字。附件与尚未回填的撤回内容只在操作页面临时保留，详见 [DESIGN](DESIGN.md#组件规则)。
 
-**模型错误与完成提醒。** Host 对实时消息和原生历史使用同一[错误投影](../host/src/worker/timeline/provider-error.ts)，只传已知安全的原语言片段和可核实的诊断字段。PWA 阅读器与复制共用纯文本；IndexedDB v17 分批移除旧错误原文并从正式事件重建预览，保留事件身份、正常历史和配对。旧错误在重新取得安全详情前只显示通用提示。
+**模型错误。** Host 对实时消息和原生历史使用同一[错误投影](../host/src/worker/timeline/provider-error.ts)，只传已知安全的原语言片段和可核实的诊断字段。PWA 阅读器与复制共用纯文本；IndexedDB v17 分批移除旧错误原文并从正式事件重建预览，保留事件身份、正常历史和配对。旧错误在重新取得安全详情前只显示通用提示。
 
-设备发现从运行转为空闲或收到正式 `run_end` 可触发本页蓝点。Pi 自动重试期间保持运行。清除前须核对会话和当前分支，并确认本轮最终结果在前台实际可见：失败看最后一次错误行，重试成功看最终正文或仅过程的结束标记，失败后取消重试看「已中断」。打开会话或查看中间错误不算已读；蓝点不影响时间线的未读输出计数。
+**完成蓝点与系统通知。** Worker 从原调度与正式时间线观察执行，向 Supervisor 交接有序的批次快照；不把投递回执、临时工具错误、自动重试或发现状态当成完成。Host 以槽位和原生会话判断归属，在 Store 下独立的 `completions.json` 保存最新完成身份和已读修订，不写 Pi 原生历史。Control 查询只返回定位身份、状态与修订；失效广播提示页面重新核对，不携带正文预览。已读是条件更新：须在活跃页实际看到匹配的最终结果，否则不清蓝点；打开会话或收到系统通知都不算已读。蓝点不影响时间线的未读输出计数，也不依赖系统通知授权。
+
+每台 Host 独立维护当前控制代的活跃租约。可见、聚焦且最近 5 分钟内有用户操作的页面为其已授权的在线 Host 续租；窗口失焦或隐藏时尽力释放，网络异常时按短租约到期。发送前 Host 核对活跃、授权、最新未读结果与订阅版本。有活跃页时不发送系统通知，后来离开也不补推；无活跃页才尝试向各有效订阅发送。已接受的发送不等于送达，也不从持久完成记录重发。
+
+标准 Web Push 由各 Host 直接向浏览器的推送服务发送，Relay 不代发、不存通知。每台 Host 独有的 VAPID 密钥及订阅保存在 Store 的私有 `notification-bindings.json`，与 `state.json`、配对 ACL 和原生会话分离；绑定写入仍通过受信 Relay 上的 Control。每个浏览器安装为每台 Host 分配独立注册和订阅，多个 Host 可同时存在，不共用私钥。固定 `/air-push.js` 的专用注册不接管应用页或缓存请求，`/sw.js` 保持应用壳职责。订阅映射及一次性点击句柄存独立 `pi-air-push` IndexedDB，主库仍是 `pi-air` v17。专用线程先核对本地身份、配对、订阅及所选构建；不匹配的在途推送仅作无详情、无目标的通用提醒。有效点击用短时句柄交接，不把会话身份或正文放进 URL。
 
 **工具条目身份。** 当前工具摘要按会话、轮次、调用入口 `tool_ref.call_entry_id` 与 `tool_call_id` 关联流式记录及正式结果；正常推进的 `leaf_id` 不改变展示身份。结构门控复用同一身份做正式接管与清理，准备转运行或参数更新不新增行；正式结果无需等待运行态展示满固定时长。展示时长及动效规则见 [DESIGN](DESIGN.md#组件规则)。
 

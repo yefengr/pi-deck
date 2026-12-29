@@ -6,6 +6,7 @@ import { doctor } from './environment.js';
 import { PersistentIdentities, samePersistentIdentity } from './filesystem-identity.js';
 import type { RelayLink } from './relay.js';
 import type { ProjectLaunchBindings } from './project-launch-bindings.js';
+import { notificationsFor } from './notifications.js';
 import { AirError, type Project, type Slot, type Store } from './store.js';
 import { LIVE_STATES, slotSummary } from './supervisor-journal.js';
 import { canRestart } from './supervisor-restart.js';
@@ -74,10 +75,13 @@ export async function executeLocal(ctx: LocalContext, cmd: LocalCommand, link?: 
       const matches = store.state.owners.filter((owner) => ownerShortId(owner.publicKey) === cmd.shortId);
       if (matches.length !== 1) throw new AirError(matches.length ? 'ambiguous_owner' : 'not_found');
       const owner = matches[0]!.publicKey;
+      const notifications = notificationsFor(store);
+      notifications.forget(owner);
       const acl_revision = store.update((draft) => {
         draft.owners = draft.owners.filter((record) => record.publicKey !== owner);
         return ++draft.aclRevision;
       });
+      notifications.bindings.aclChanged(owner, acl_revision - 1);
       try { supervisor?.revoke(owner); } finally { link?.revoke(owner); }
       return { acl_revision };
     }
@@ -162,5 +166,6 @@ function addProject(store: Store, path: string, identities = new PersistentIdent
 
 function removeProject(store: Store, id: string): { removed: string } {
   store.update((draft) => { draft.projects = draft.projects.filter((project) => project.project_id !== id); });
+  notificationsFor(store).prune();
   return { removed: id };
 }

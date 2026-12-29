@@ -1,4 +1,4 @@
-import type { ComponentProps } from "react";
+import { useState, type ComponentProps } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
@@ -18,11 +18,13 @@ type HarnessProps = {
   events?: string[];
   onSave?: (value: string) => Promise<void>;
   backLabel?: string;
+  pushNotifications?: ComponentProps<typeof SettingsPage>["pushNotifications"];
   versions?: Partial<Pick<ComponentProps<typeof SettingsPage>, "relayVersion" | "relayStatus" | "extensionVersion" | "extensionStatus" | "extensionTarget">>;
 };
 
-function SettingsHarness({ events = [], onSave = async () => {}, backLabel = "Back to workspace", versions = {} }: HarnessProps) {
+function SettingsHarness({ events = [], onSave = async () => {}, backLabel = "Back to workspace", pushNotifications, versions = {} }: HarnessProps) {
   return <div className="pwa-root"><div className="pwa-settings-view"><SettingsPage
+    pushNotifications={pushNotifications}
     relayUrl={relayUrl}
     defaultRelayUrl={defaultRelayUrl}
     relayVersion={null}
@@ -127,6 +129,39 @@ test("routes back, reset and clear to the parent while staying on the page", asy
   await screen.getByRole("button", { name: "Clear local data" }).click();
   expect(events).toEqual(["back", "reset", "clear"]);
   await expect.element(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+});
+
+test("delegates the notification switch and explicit continuation without requesting permission on mount", async () => {
+  const continueSetup = vi.fn(() => navigator.userActivation.isActive);
+  const changeEnabled = vi.fn<(enabled: boolean) => void>();
+  function NotificationHarness() {
+    const [enabled, setEnabled] = useState(false);
+    return <SettingsHarness pushNotifications={{
+      supported: true, enabled, busy: false, permission: "default",
+      active: 0, pending: 0, failed: 0, needsGesture: enabled, unconfigured: 0,
+      setEnabled: (next) => { changeEnabled(next); setEnabled(next); }, continueSetup,
+    }} />;
+  }
+
+  const screen = await renderPwa(<NotificationHarness />);
+  const section = screen.getByRole("region", { name: "Notifications" });
+  const toggle = section.getByRole("switch", { name: "Receive system notifications" });
+  const continuation = section.getByRole("button", { name: "Continue setup" });
+  await expect.element(toggle).not.toBeChecked();
+  await expect.element(continuation).not.toBeInTheDocument();
+  expect(changeEnabled).not.toHaveBeenCalled();
+  expect(continueSetup).not.toHaveBeenCalled();
+  await toggle.click();
+  await expect.element(toggle).toBeChecked();
+  expect(changeEnabled).toHaveBeenCalledExactlyOnceWith(true);
+  expect(continueSetup).not.toHaveBeenCalled();
+  await continuation.click();
+  expect(continueSetup).toHaveBeenCalledExactlyOnceWith();
+  expect(continueSetup).toHaveReturnedWith(true);
+  await toggle.click();
+  await expect.element(toggle).not.toBeChecked();
+  await expect.element(continuation).not.toBeInTheDocument();
+  expect(changeEnabled.mock.calls).toEqual([[true], [false]]);
 });
 
 test("one click on Refresh app in About delegates to the existing app refresh helper", async () => {

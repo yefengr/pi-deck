@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync,
+  chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync,
   rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,10 +17,27 @@ const summary = data => ({ bytes: Buffer.byteLength(data), sha256: createHash('s
 const inputs = Object.fromEntries(['pwa', 'relay', 'host'].map(key => [key, summary(key).sha256]));
 const sha = 'a'.repeat(40);
 const SHELL = ['index.html', 'sw.js', 'manifest.webmanifest', 'app-icon-192.png', 'app-icon-512.png', 'apple-touch-icon.png', 'icon.svg', 'logo.svg'];
+const PUSH_SCRIPT = 'air-push.js';
 const ARCHS = ['arm64', 'x64'];
 const METHODS = ['preflight', 'prepare', 'probe', 'confirm', 'rollback', 'collect'];
 const current = root => readlinkSync(join(root, 'web/current'));
 const privateState = root => JSON.parse(readFileSync(join(root, 'private/state.json'), 'utf8'));
+
+// 模拟升级前由原控制器留下的旧磁盘布局和原版摘要格式。
+function legacyBaseline(root) {
+  const shell = join(root, 'web/current/shell');
+  rmSync(join(shell, PUSH_SCRIPT));
+  const legacy = SHELL.slice().sort().map(name => {
+    const { sha256, bytes } = summary(readFileSync(join(shell, name)));
+    return [name, { sha256, bytes }];
+  });
+  const shellSha256 = summary(JSON.stringify(legacy)).sha256;
+  const state = privateState(root);
+  state.active.shellSha256 = shellSha256;
+  state.operation.candidate.shellSha256 = shellSha256;
+  writeFileSync(join(root, 'private/state.json'), JSON.stringify(state));
+  return { shellSha256, legacy };
+}
 
 function fixture(t) {
   const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'air-channel-transaction-'));
@@ -44,7 +61,11 @@ function candidate(root, changes = {}) {
   const job = `job-${randomUUID()}`;
   const stage = join(root, job, 'stage');
   mkdirSync(stage, { recursive: true, mode: 0o700 });
-  for (const name of SHELL) write(join(stage, 'shell', name), `new shell ${plan.version} ${name}`);
+  if (plan.components.pwa.action === 'build' && !options.promote) {
+    for (const name of [...SHELL, PUSH_SCRIPT]) write(join(stage, 'shell', name), `new shell ${plan.version} ${name}`);
+  } else {
+    cpSync(join(root, 'web/current/shell'), join(stage, 'shell'), { recursive: true });
+  }
   const builds = {};
   for (const [name, { action, input, id }] of Object.entries(plan.components)) {
     if (action !== 'build') continue;
@@ -260,18 +281,31 @@ test('站点存在时分发记录缺失或倒退必须对账，不能按空站�
   assert.equal(channelReceipt(root, 2).status, 'success');
 });
 
-test('已可见失败重发上代的内容而不重用代次，保留失败探测资源直到后续成功', async t => {
+test('首次固定脚本切换失败恢复旧原件原摘要，随后可以再次升级', async t => {
   const root = fixture(t);
   checkSuccess((await publish(root)).receipt);
+  const { shellSha256, legacy } = legacyBaseline(root);
   const old = readChannelState(root);
   const originalShell = readFileSync(join(root, 'web/current/shell/index.html'), 'utf8');
   const failedSha = 'b'.repeat(40);
   const failed = await publish(root, { force: 'pwa', sha: failedSha }, {
-    probe() { assert.equal(current(root), 'generations/1'); },
-    confirm() { assert.equal(current(root), 'generations/2'); throw new Error('web readback mismatched'); },
-    rollback({ restored }) {
+    probe({ previousShell, candidateShell }) {
+      assert.equal(current(root), 'generations/1');
+      assert.equal(previousShell.shellSha256, shellSha256);
+      assert.notEqual(candidateShell.shellSha256, shellSha256);
+      assert.ok(!existsSync(join(root, 'web/current/shell', PUSH_SCRIPT)));
+    },
+    confirm({ candidateShell }) {
+      assert.equal(current(root), 'generations/2');
+      assert.equal(candidateShell.generation, 2);
+      assert.ok(existsSync(join(root, 'web/current/shell', PUSH_SCRIPT)));
+      throw new Error('web readback mismatched');
+    },
+    rollback({ restored, restoredShell }) {
       assert.equal(current(root), 'generations/3');
       assert.deepEqual(restored, { ...old.catalog, generation: 3 });
+      assert.equal(restoredShell.generation, 3);
+      assert.equal(restoredShell.shellSha256, shellSha256);
     },
   });
   assert.deepEqual(failed.calls, ['preflight', 'prepare', 'probe', 'confirm', 'rollback']);
@@ -288,6 +322,12 @@ test('已可见失败重发上代的内容而不重用代次，保留失败探�
   assert.deepEqual(privateState(root).versionWater, { preview: '1.0.0-rc.4' });
   assert.ok(!readFileSync(join(root, 'web/current/catalog.json'), 'utf8').includes('versionWater'));
   assert.equal(readFileSync(join(root, 'web/current/shell/index.html'), 'utf8'), originalShell);
+  assert.ok(!existsSync(join(root, 'web/current/shell', PUSH_SCRIPT)));
+  for (const [name, { bytes, sha256 }] of legacy) {
+    const file = join(root, 'web/current/shell', name);
+    assert.deepEqual(summary(readFileSync(file)), { bytes, sha256 });
+    assert.equal(lstatSync(file).mode & 0o777, 0o444);
+  }
   assert.ok(existsSync(join(root, 'web/versions/2/index.html')));
   const next = await publish(root, { force: 'pwa' }, {
     collect({ retired }) {
@@ -299,12 +339,71 @@ test('已可见失败重发上代的内容而不重用代次，保留失败探�
   assert.equal(next.receipt.generation, 4);
   assert.equal(next.receipt.version, '1.0.0-rc.5');
   assert.equal(next.args.plan.components.pwa.id, 3);
+  assert.ok(existsSync(join(root, 'web/current/shell', PUSH_SCRIPT)));
+  assert.notEqual(privateState(root).active.shellSha256, shellSha256);
   assert.ok(!existsSync(join(root, 'web/versions/2')));
   assert.ok(!existsSync(join(root, 'web/generations/3')));
   assert.ok(!Object.hasOwn(readChannelState(root), 'versionWater'));
   assert.equal(channelReceipt(root, 1).status, 'success');
   assert.deepEqual(channelReceipt(root, 2), failed.receipt);
   assert.deepEqual(channelReceipt(root, 3), recovery);
+});
+
+test('旧壳按原件复用；发布来源不得升级、降级或篡改复用壳', async t => {
+  const root = fixture(t);
+  checkSuccess((await publish(root)).receipt);
+  const { shellSha256 } = legacyBaseline(root);
+  for (const force of ['host', 'relay']) {
+    checkSuccess((await publish(root, { force })).receipt);
+    assert.equal(privateState(root).active.shellSha256, shellSha256);
+    assert.ok(!existsSync(join(root, 'web/current/shell', PUSH_SCRIPT)));
+  }
+  for (const tamper of [
+    dir => write(join(dir, PUSH_SCRIPT), 'unauthorized push addition'),
+    dir => { const path = join(dir, 'index.html'); chmodSync(path, 0o644); write(path, 'tampered'); },
+  ]) {
+    const args = candidate(root, { force: 'relay' });
+    tamper(join(args.stage, 'shell'));
+    reserve(args);
+    const f = fake(root);
+    const receipt = await publishChannel(args, f.adapter);
+    assert.equal(receipt.status, 'failed');
+    assert.equal(receipt.phase, 'files');
+    assert.deepEqual(f.calls, ['preflight']);
+    assert.equal(privateState(root).active.shellSha256, shellSha256);
+  }
+  checkSuccess((await publish(root, { force: 'pwa' })).receipt);
+  const fresh = privateState(root).active;
+  const downgrade = candidate(root, { force: 'relay' });
+  rmSync(join(downgrade.stage, 'shell', PUSH_SCRIPT));
+  reserve(downgrade);
+  assert.equal((await publishChannel(downgrade, fake(root).adapter)).phase, 'files');
+  assert.deepEqual(privateState(root).active, fresh);
+  const installed = join(root, 'web/current/shell', PUSH_SCRIPT);
+  chmodSync(installed, 0o600);
+  assert.throws(() => readChannelState(root), /权限/);
+  writeFileSync(installed, 'tampered installed worker');
+  chmodSync(installed, 0o444);
+  assert.throws(() => readChannelState(root), /人工对账/);
+});
+
+test('回退原件在候选可见后被篡改时，不确认损坏的恢复代', async t => {
+  const root = fixture(t);
+  checkSuccess((await publish(root)).receipt);
+  const original = privateState(root).active;
+  const { receipt } = await publish(root, { force: 'pwa' }, {
+    confirm() {
+      const source = join(root, 'web/generations/1/shell', PUSH_SCRIPT);
+      chmodSync(source, 0o644);
+      writeFileSync(source, 'tampered rollback source');
+      chmodSync(source, 0o444);
+      throw new Error('failed candidate');
+    },
+    rollback() { assert.fail('不得将损坏的恢复代用于验活'); },
+  });
+  assert.equal(receipt.status, 'unknown');
+  assert.equal(current(root), 'generations/2');
+  assert.deepEqual(privateState(root).active, original);
 });
 
 test('首个 Stable 曝光失败保留正式水位；恢复与归档回执不伪造 Stable 记录', async t => {
@@ -367,6 +466,8 @@ test('损坏摘要、越界和链接不能进入 prepare；保留文件也按摘
   checkSuccess((await publish(root)).receipt);
   for (const tamper of [
     args => write(join(args.stage, 'shell/extra.html'), 'extra'),
+    args => rmSync(join(args.stage, 'shell', PUSH_SCRIPT)),
+    args => write(join(args.stage, 'shell', PUSH_SCRIPT), ''),
     args => { const path = join(args.stage, 'shell/sw.js'); rmSync(path); symlinkSync('/dev/null', path); },
     args => {
       const path = join(args.stage, 'shell/sw.js'); rmSync(path); linkSync(join(args.stage, 'shell/index.html'), path);

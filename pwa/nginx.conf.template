@@ -29,6 +29,9 @@ server {
         try_files $uri =404;
     }
 
+    location = /app/_push { return 404; }
+    location ^~ /app/_push/ { return 404; }
+
     # 产品路由均位于 /app 下：子路径（如 /app/settings）回退到应用入口，由前端识别。
     location ^~ /app/ {
         rewrite ^ /index.html break;
@@ -41,6 +44,22 @@ server {
         default_type application/javascript;
         add_header Cache-Control "no-cache" always;
         try_files $uri =404;
+    }
+
+    location = /air-push.js {
+        types { application/javascript js; }
+        default_type application/javascript;
+        add_header Cache-Control "no-cache" always;
+        add_header Service-Worker-Allowed "/app/_push/";
+        try_files $uri @air_push_missing;
+    }
+
+    location @air_push_missing {
+        # 命名位置仍保留 .js 扩展名，清空继承的 MIME 映射后才会采用纯文本类型。
+        types {}
+        default_type text/plain;
+        add_header Cache-Control "no-cache" always;
+        return 404 "Not Found\n";
     }
 
     location = /manifest.webmanifest {

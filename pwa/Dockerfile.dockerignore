@@ -33,3 +33,5 @@
 **/.DS_Store
 pwa/public/sw.js
 pwa/public/sw.js.map
+pwa/public/air-push.js
+pwa/public/air-push.js.map

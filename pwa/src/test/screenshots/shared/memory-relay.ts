@@ -1,5 +1,5 @@
 import {
-  decodeControlRequest, decodePairRequest, encodeControlEvent, encodeControlResponse, encodePairOk, matchesSessionResourceResponse,
+  CONTROL_VERSION, decodeControlRequest, decodePairRequest, encodeControlEvent, encodeControlResponse, encodePairOk, matchesSessionResourceResponse,
   type ControlRequest, type ControlResponse, type SessionResourceEvent,
 } from "@pi-air/protocol/control";
 import { canonicalBase64Bytes, parseOuter, type DeviceState, type OwnerRoute, type RouteToOwner } from "@pi-air/protocol/outer";
@@ -64,7 +64,7 @@ const companion = { deviceId: COMPANION_DEVICE_ID, controlId: COMPANION_CONTROL_
 type RecordingDevice = typeof primary | typeof companion;
 type ResourceRequest = Extract<ControlRequest, { type: "session_resource" }>;
 const controlHeader = (request: ControlRequest) => ({
-  control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id,
+  control_version: CONTROL_VERSION, in_reply_to: request.request_id, target_channel_id: request.channel_id,
 });
 
 function controlReply(request: ControlRequest, device: RecordingDevice, showSession: boolean, pins: ReadonlyMap<string, number>): ControlResponse | undefined {
@@ -236,7 +236,7 @@ export class MemoryRelayClient {
     if (frame) count(audit.sessionResource.responses, frame.type);
     for (const frame of events ?? []) {
       if (!isCurrent()) return;
-      const event: SessionResourceEvent = { type: "session_resource_event", control_version: 1, target_channel_id: request.channel_id, slot_id, session_id, frame };
+      const event: SessionResourceEvent = { type: "session_resource_event", control_version: CONTROL_VERSION, target_channel_id: request.channel_id, slot_id, session_id, frame };
       this.emitRoute(route, encodeControlEvent(event), audit.control, event.type);
       count(audit.sessionResource.events, frame.type);
     }
@@ -261,7 +261,7 @@ export class MemoryRelayClient {
     const device = this.findDevice(device_id);
     if (!device || this.disconnected.has(device_id)) return { type: "device_state", device_id, online: false };
     return { type: "device_state", device_id, online: true, control_runtime_id: device.controlId,
-      control_version: 1, session_version: 2, host_build: 0, endpoints: this.scenario === "01-onboarding" ? [] : [device === primary ? this.primaryEndpoint() : device.endpoint] };
+      control_version: CONTROL_VERSION, session_version: 2, host_build: 0, endpoints: this.scenario === "01-onboarding" ? [] : [device === primary ? this.primaryEndpoint() : device.endpoint] };
   }
 
   private resolvePairing(frame: Extract<ControlOutbound, { type: "resolve_pairing_code" }>): void {
@@ -272,7 +272,7 @@ export class MemoryRelayClient {
     const attempt = this.pairAttempts.get(frame.request_id) ?? crypto.randomUUID();
     this.pairAttempts.set(frame.request_id, attempt);
     this.emitControl({ type: "pairing_target", in_reply_to: frame.request_id, device_id: primary.deviceId,
-      control_runtime_id: primary.controlId, pair_attempt_id: attempt, control_version: 1, session_version: 2 });
+      control_runtime_id: primary.controlId, pair_attempt_id: attempt, control_version: CONTROL_VERSION, session_version: 2 });
   }
 
   private replyPairing(route: OwnerRoute): boolean {
@@ -280,7 +280,7 @@ export class MemoryRelayClient {
     const request = decodePairRequest(route.ct);
     count(audit.control.requests, request.type);
     if (!route.pair_attempt_id || request.code !== RECORDING_PAIR_CODE || this.pairAttempts.get(request.request_id) !== route.pair_attempt_id) return false;
-    const reply = encodePairOk({ type: "pair_ok", control_version: 1, in_reply_to: request.request_id, device_id: primary.deviceId, hostname: DEMO_COMPUTER });
+    const reply = encodePairOk({ type: "pair_ok", control_version: CONTROL_VERSION, in_reply_to: request.request_id, device_id: primary.deviceId, hostname: DEMO_COMPUTER });
     this.admit(route, () => this.emitRoute(route, reply, audit.control, "pair_ok"));
     return true;
   }

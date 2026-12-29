@@ -234,7 +234,7 @@ export function dockerAdapter({ exec, probes = createChannelProbes() } = {}) {
       await engine.legacy('pwa', 'exited', old);
       const site = await newService(root, SITE_SERVICE, evidence.siteImage);
       await engine.nginx(site.Id, '-t');
-      await probes.confirm(LOCAL(SITE_PORT), root, ctx.catalog);
+      await probes.confirm(LOCAL(SITE_PORT), root, ctx.catalog, ctx.candidateShell);
       await probes.site(SITE, ctx, state.copied.files);
       await removeService(root, TRIAL_SERVICE, evidence.siteImage);
     } else {
@@ -245,7 +245,7 @@ export function dockerAdapter({ exec, probes = createChannelProbes() } = {}) {
 
   async function confirm(ctx) {
     const { legacy } = pending(ctx);
-    await probes.confirm(SITE, ctx.root, ctx.catalog);
+    await probes.confirm(SITE, ctx.root, ctx.catalog, ctx.candidateShell);
     await engine.legacy('pwa', 'exited', legacy.pwa);
     await engine.legacy('relay', 'running', legacy.relay);
   }
@@ -255,7 +255,7 @@ export function dockerAdapter({ exec, probes = createChannelProbes() } = {}) {
     const { root, initialize, evidence, restored } = ctx;
     if (!initialize) {
       // H 已用更高代次指向上代；不删除已曝光的候选路由或实例。
-      await probes.confirm(SITE, root, restored ?? ctx.previous);
+      await probes.confirm(SITE, root, restored ?? ctx.previous, restored ? ctx.restoredShell : ctx.previousShell);
       return;
     }
     const errors = [];

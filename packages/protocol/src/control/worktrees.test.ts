@@ -10,6 +10,7 @@ import {
   encodeControlResponse,
   gitBranchSchema,
   CONTROL_HISTORY_FRAGMENT_BYTES,
+  CONTROL_VERSION,
   MAX_CONTROL_PAGE_ITEMS,
   sessionHistoryPageSchema,
   slotSummarySchema,
@@ -32,8 +33,8 @@ const setup_hook_blob_id = "c".repeat(64);
 const branch = "feat/写入-1";
 const name = "tree-1";
 const cursor = "page:1";
-const request = { control_version: 1, request_id: "r", channel_id: "c" } as const;
-const reply = { control_version: 1, in_reply_to: "r", target_channel_id: "c", status: "ok" } as const;
+const request = { control_version: CONTROL_VERSION, request_id: "r", channel_id: "c" } as const;
+const reply = { control_version: CONTROL_VERSION, in_reply_to: "r", target_channel_id: "c", status: "ok" } as const;
 const summary: WorktreeSummary = { worktree_id, name, head, branch, status: "idle", session_count: 0, locked: false };
 const create = { mode: "new-branch", name, branch, base_ref: "HEAD", setup_hook_blob_id } as const;
 const remove = { ...request, type: "remove_worktree", project_id, worktree_id, head, branch, confirmed: true } as const;

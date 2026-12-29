@@ -91,6 +91,8 @@ export type TimelineRuntimeOptions = {
   onStarted?: (started: TimelineStarted) => void;
   prepareStarted?: (started: TimelineStarted, manager: SessionManager, runtime: TimelineRuntime) => TimelineStarted;
   onPublished?: (event: TimelineEvent, correlation: Correlation) => void;
+  onRunEndPending?: (groupId: string, markerId: string) => void;
+  onDiscarded?: (markerId: string) => void;
   onPartial?: (partial: TimelinePartial, correlation: Correlation) => void;
 };
 
@@ -120,9 +122,11 @@ export class TimelineRuntime {
   private readonly onStarted?: (started: TimelineStarted) => void;
   private readonly onPartial?: (partial: TimelinePartial, correlation: Correlation) => void;
   private readonly prepareStarted?: TimelineRuntimeOptions["prepareStarted"];
+  private readonly onRunEndPending?: TimelineRuntimeOptions["onRunEndPending"];
 
   constructor(private readonly parseSessionEntries: SessionEntryParser, options: TimelineRuntimeOptions = {}) {
     this.onStarted = options.onStarted;
+    this.onRunEndPending = options.onRunEndPending;
     this.prepareStarted = options.prepareStarted;
     this.onPartial = options.onPartial;
     this.publications = new TimelinePublications((event, correlation) => {
@@ -135,7 +139,7 @@ export class TimelineRuntime {
           toolDetailStore.remove(this.detailKey(event.tool_ref));
         }
       }
-    });
+    }, options.onDiscarded);
   }
 
   attach(sessionManager: SessionManager): void {
@@ -248,6 +252,7 @@ export class TimelineRuntime {
     if (sessionManager) this.deferConfirmedFiles(sessionManager);
     if (this.activeGroupId && sessionManager) {
       const markerId = sessionManager.appendCustomEntry(TIMELINE_MARKER, runEndMarker(this.activeGroupId, runEndStatus(messages)));
+      this.onRunEndPending?.(this.activeGroupId, markerId);
       this.publishWhenVisible(sessionManager, markerId, { origin: "unknown", delivery: "unknown" });
     }
     this.active = false;

@@ -114,7 +114,7 @@ export function PairingDialog({ opened, connecting, error, onSubmit, onClearErro
     window.setTimeout(() => requestAnimationFrame(restore), FOCUS_RESTORE_DELAY_MS);
   };
 
-  const errorText = error === "protocol_mismatch"
+  const errorText = error === "notification_storage" ? t.settings.notificationPairStorage : error === "protocol_mismatch"
     ? locale === "zh-CN" ? "这台电脑的 Host 协议不兼容。请更新 Host，或切换到与它兼容的应用版本。" : "This computer’s Host protocol is incompatible. Update the Host or switch to a compatible app version."
     : error ? p.errors[error] : null;
   const scanning = !codeOnly && opened && mode === "scan" && !connecting;

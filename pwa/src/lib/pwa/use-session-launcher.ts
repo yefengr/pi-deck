@@ -43,7 +43,7 @@ type OwnerScope = {
 type ActiveScope = { scope: OwnerScope; options: UseSessionLauncherOptions; access: ReadonlyMap<string, symbol> };
 type Binding = { scope: OwnerScope; deviceId: string; access: symbol; client: ControlClient };
 
-/** Control v1 查账先查 Owner 和槽位（对应 unauthorized/not_found）；这三种失败由 Host 的操作记录返回。 */
+/** Control 查账先查 Owner 和槽位（对应 unauthorized/not_found）；这三种失败由 Host 的操作记录返回。 */
 const SETTLED_RESPONSE_ERRORS: ReadonlySet<string> = new Set(["runtime_error", "missing_credentials", "slot_unknown"]);
 /** Host 在准入、租约预检或启动复核明确拒绝；这些码只用于结算直接恢复回包。 */
 const RESUME_REJECTIONS: ReadonlySet<string> = new Set([
@@ -95,7 +95,7 @@ function matchesResult(entry: PendingOperation, result: OperationResult, query =
   if (!entry.worktreeId && entry.operation === "start_slot" && slot.workspace?.kind === "worktree") return false;
   return entry.operation === "start_slot"
     ? slot.project_id === entry.projectId
-    // Control v1 查询返回该槽位当前会话；不交接消息，只核对原操作关联的槽位。
+    // Control 查询返回该槽位当前会话；不交接消息，只核对原操作关联的槽位。
     : slot.slot_id === entry.slotId && (query || slot.session_id === entry.sessionId);
 }
 

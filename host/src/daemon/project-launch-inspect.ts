@@ -35,7 +35,7 @@ type LaunchRequest = Extract<ControlRequest, {
 
 type Snapshot = { key:string; binding: ProjectLaunchBinding; catalog: LaunchCatalog; revision: string; expiresAt: number };
 type Collection = { key:string; binding: ProjectLaunchBinding; abort: AbortController; promise: Promise<Snapshot> };
-type LaunchResponseHead = { control_version: 1; in_reply_to: string; target_channel_id: string; status: 'ok' };
+type LaunchResponseHead = { control_version: typeof CONTROL_VERSION; in_reply_to: string; target_channel_id: string; status: 'ok' };
 export type ProjectLaunchOptions = {
   bindings: ProjectLaunchBindings;
   agentDir: string;
