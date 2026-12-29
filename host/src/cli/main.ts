@@ -25,6 +25,7 @@ const HELP = `pi-air [--data-dir PATH] [--agent-dir PATH] <命令>
   stop <slot-id|--all>
   service install|start|stop|status|uninstall [--label LABEL]
     install 可另外指定 [--relay URL | --managed-manifest PATH] [--worker-env FILE]
+    uninstall 停止并注销常驻服务，保留程序、命令入口和数据
   install <source> | list | remove <source>
   update --extensions | update <source> | config
 

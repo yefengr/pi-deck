@@ -1,5 +1,7 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import {
+  closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, readSync, realpathSync, symlinkSync, unlinkSync,
+} from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { AIR_RELAY, SYSTEM_PATH, must, rcNumber } from './air-mac.mjs';
 import { cliScript, readManifest } from './channel-mac-format.mjs';
@@ -26,6 +28,7 @@ const APP_FILES = ['runtime', 'host', 'manifest.json', 'files.json'];
 const PATH_ERROR = '默认安装目录的路径、属主、权限或所在卷不符';
 const TARGET_ERROR = '默认 Air 安装证据不完整或指向其他安装，请先人工核对';
 const PATH_CONFLICT = '发现其他 Air 安装或 PATH 中有冲突命令，请先人工核对';
+const LINK_ERROR = '无法安全使用 ~/.local/bin/pi-air，请检查同名命令、目录归属和权限；不会覆盖已有文件或链接';
 const JOB_ERROR = '无法核对 Air LaunchAgent 状态或归属';
 const PROCESS_ERROR = '无法核对本机进程归属';
 const WRITER_ERROR = '发现其他 Pi Air 进程或程序占用本次安装目录，无法排除并发写入';
@@ -125,7 +128,7 @@ function inspectRc2(ctx, legacy) {
 }
 
 function inspectManaged(ctx, app, bin) {
-  const { command, productRoot } = ctx;
+  const { command } = ctx;
   const node = join(app, RUNTIME);
   const entry = join(app, 'host', ENTRY);
   for (const path of [app, bin]) ownedDirectory(ctx, path, { privateMode: true });
@@ -139,19 +142,83 @@ function inspectManaged(ctx, app, bin) {
   ownedFile(ctx, worker, TARGET_ERROR);
   ownedFile(ctx, join(app, 'manifest.json'), TARGET_ERROR, { privateMode: true });
   ownedFile(ctx, join(app, 'files.json'), TARGET_ERROR, { privateMode: true });
-  const text = readChecked(command, ownedFile(ctx, command, TARGET_ERROR, { executable: true }), MAX_COMMAND, TARGET_ERROR);
-  must(text === cliScript(productRoot), TARGET_ERROR);
+  checkManagedCommand(ctx);
   return { kind: 'managed', node, entry, command, manifest: readManifest(app) };
 }
 
+function checkManagedCommand(ctx) {
+  const info = ownedFile(ctx, ctx.command, TARGET_ERROR, { executable: true });
+  must(readChecked(ctx.command, info, MAX_COMMAND, TARGET_ERROR) === cliScript(ctx.productRoot), TARGET_ERROR);
+}
+
+const localCommandPath = ctx => join(ctx.home, '.local/bin/pi-air');
+
+function localCommand(ctx, create = false) {
+  const link = localCommandPath(ctx);
+  const bin = dirname(link);
+  try {
+    for (const dir of [dirname(bin), bin]) {
+      if (ownedDirectory(ctx, dir, { required: false })) continue;
+      if (!create) return undefined;
+      mkdirSync(dir, { mode: PRIVATE_DIR });
+      ownedDirectory(ctx, dir);
+    }
+    if (create && !stat(link)) symlinkSync(ctx.command, link);
+    const info = stat(link);
+    if (!info && !create) return undefined;
+    must(info?.isSymbolicLink() && info.uid === ctx.uid && info.dev === ctx.dev && info.nlink === 1, LINK_ERROR);
+    // 不用 resolve 折叠任意中间路径：可能先经目录链接跳转再出现 ..。
+    const target = readlinkSync(link);
+    must(target === ctx.command || target === relative(bin, ctx.command), LINK_ERROR);
+    return info;
+  } catch { throw new HostReleaseError(LINK_ERROR); }
+}
+
 function checkPathCommands(ctx, command) {
+  const link = localCommand(ctx);
+  let visible = false;
   // ctx.run 使用清理后的 PATH；命令冲突必须按用户终端原来的搜索路径核对。
   for (const dir of (ctx.runtime.env.PATH ?? SYSTEM_PATH).split(':')) {
-    const candidate = resolve(dir, 'pi-air');
-    if (candidate === command) continue;
-    try { must(!stat(candidate), PATH_CONFLICT); }
-    catch (error) { if (error.code !== 'ENOTDIR') throw error; }
+    try {
+      // 交给文件系统处理目录别名后的 ..，与 shell 实际查找的条目一致。
+      const info = stat(`${dir || '.'}/pi-air`);
+      if (!info) continue;
+      if (resolve(dir, 'pi-air') === command && realpath(dir || '.') === dirname(command)) continue;
+      // PATH 可能通过 ~/bin 等目录别名访问同一条目，不放行其他位置另建的链接。
+      must(link && info.dev === link.dev && info.ino === link.ino, PATH_CONFLICT);
+      visible = true;
+    } catch (error) { if (error.code !== 'ENOTDIR') throw error; }
   }
+  return { link, visible };
+}
+
+function checkLocalTarget(ctx) {
+  ownedDirectory(ctx, ctx.home);
+  ownedDirectory(ctx, ctx.productRoot, { privateMode: true });
+  ownedDirectory(ctx, dirname(ctx.command), { privateMode: true });
+  checkManagedCommand(ctx);
+}
+
+// 解除链接和服务注册相互独立。不从 PATH 查找删除目标，也不依赖 plist 仍存在。
+export function unlinkLocalCommand(ctx) {
+  const before = localCommand(ctx);
+  if (!before) return false;
+  checkLocalTarget(ctx);
+  const current = localCommand(ctx);
+  must(current && sameFile(before, current), LINK_ERROR);
+  unlinkSync(localCommandPath(ctx));
+  return true;
+}
+
+// 只在安装锁内、受管程序已核验成功后调用。快捷入口失败不回滚已启动的 Host。
+export function ensureLocalCommand(ctx) {
+  checkLocalTarget(ctx);
+  const current = checkPathCommands(ctx, ctx.command);
+  if (current.link) return current.visible;
+  const created = localCommand(ctx, true);
+  const after = checkPathCommands(ctx, ctx.command);
+  must(after.link && sameFile(created, after.link), LINK_ERROR);
+  return after.visible;
 }
 
 function serviceArgs(ctx, target) {

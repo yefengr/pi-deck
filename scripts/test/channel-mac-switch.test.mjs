@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { cp, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { chmod, cp, lstat, mkdir, mkdtemp, readFile, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { CLI, NODE, SITE, WORKER, fileSummary, indexFiles } from '../lib/channel-mac-format.mjs';
+import { installMac } from '../channel-install.mjs';
+import { CLI, INSTALL_FILES, NODE, NODE_VERSION, SITE, WORKER, fileSummary, indexFiles } from '../lib/channel-mac-format.mjs';
 import { hasTransaction, resumeMac, switchMac } from '../lib/channel-mac-switch.mjs';
 import { inspectTarget } from '../lib/channel-mac-target.mjs';
 import { fixture, LIVE_PID, LSOF, PATH, plistText, put } from './channel-mac-fixture.mjs';
@@ -11,21 +13,32 @@ import { fixture, LIVE_PID, LSOF, PATH, plistText, put } from './channel-mac-fix
 async function installation(t, kind = 'managed', build = 3) {
   const f = await fixture(t, kind);
   const { ctx, app } = f;
-  const source = join(ctx.home, 'bundle/app');
+  const dir = join(ctx.home, 'bundle');
+  const source = join(dir, 'app');
   const scratch = await mkdtemp(join(ctx.home, '.pi-air-install-'));
   for (const name of [NODE, CLI, WORKER, 'host/package.json', 'host/LICENSE', 'host/Pi-LICENSE', 'runtime/LICENSE']) await put(join(source, name), `candidate ${name}`, 0o700);
   const core = { schema: 1, site: SITE, arch: process.arch, build, data: 1 };
   const index = join(source, 'files.json');
-  await put(index, { core, app: indexFiles(source), installer: [] });
+  const installer = await Promise.all(INSTALL_FILES.map(async name => {
+    await put(join(dir, name), `fixture ${name}`);
+    return [name, fileSummary(join(dir, name)).sha256];
+  }));
+  await put(index, { core, app: indexFiles(source), installer });
   const manifest = { ...core, channel: 'preview', files: fileSummary(index).sha256 };
   await put(join(source, 'manifest.json'), manifest);
   const run = ctx.run;
   const events = [];
   f.running = kind !== 'new';
+  Object.assign(ctx.runtime, { tty: true, uid: ctx.uid, home: () => ctx.home, node: join(source, NODE), version: `v${NODE_VERSION}` });
   ctx.runtime.run = async (file, args, options) => {
     assert.equal(options.env.PATH, PATH);
-    assert.ok(options.env.HOME.startsWith(scratch));
-    assert.equal(file, join(scratch, 'next/app', NODE));
+    if (options.env.HOME === ctx.home) {
+      if (file === '/usr/sbin/sysctl') return process.arch === 'arm64' ? '1' : '0';
+      return ctx.run(file, args);
+    }
+    const staging = dirname(options.env.HOME);
+    assert.ok(staging.startsWith(join(ctx.home, '.pi-air-install-')));
+    assert.equal(file, join(staging, 'next/app', NODE));
     if (f.brokenImport && args.includes(f.brokenImport)) throw new Error('import failed');
     if (args.includes('--help')) { events.push('prepared'); return 'pi-air --help'; }
     return '';
@@ -81,11 +94,212 @@ async function installation(t, kind = 'managed', build = 3) {
     if (args[2] === 'service' && verb === 'status') return JSON.stringify({ installed: true, loaded: f.running, pid: LIVE_PID });
     assert.equal(verb, 'status');
     events.push('health');
+    await f.onHealth?.();
     return JSON.stringify({ host_running: f.running, host_build: f.wrongBuild ? 999 : build, relay_online: false, relay_supported: null });
   };
   const prior = await inspectTarget(ctx);
-  return Object.assign(f, { events, manifest, scratch, source, perform: () => switchMac(ctx, scratch, source, manifest, prior) });
+  const logs = [];
+  const install = (ask = () => true, args = []) => installMac({ args, runtime: ctx.runtime, dir, ask, log: text => logs.push(text) });
+  return Object.assign(f, { events, manifest, scratch, source, logs, install, link: join(ctx.home, '.local/bin/pi-air'),
+    perform: () => switchMac(ctx, scratch, source, manifest, prior) });
 }
+
+for (const kind of ['new', 'rc2', 'managed']) {
+  test(`${kind} 仅在切换确认后建立快捷命令，同构建保留或补齐链接，不再停启服务`, async t => {
+    const f = await installation(t, kind);
+    const { ctx, link } = f;
+    const shell = join(ctx.home, '.zshrc');
+    await put(shell, '原配置');
+    const path = `${dirname(link)}-other:${ctx.runtime.env.PATH}`;
+    ctx.runtime.env.PATH = path;
+    f.onHealth = () => assert.equal(existsSync(dirname(link)), false);
+    await f.install();
+    assert.equal(await readlink(link), ctx.command);
+    for (const dir of [dirname(link), dirname(dirname(link))]) assert.equal((await stat(dir)).mode & 0o777, 0o700);
+    assert.match(f.logs.at(-1), /export PATH="\$HOME\/\.local\/bin:\$PATH"/u);
+    if (kind === 'managed') assert.match(f.logs.at(-1), /已能运行 pi-air status，无需改动/u);
+    assert.equal(ctx.runtime.env.PATH, path);
+    assert.equal(await readFile(shell, 'utf8'), '原配置');
+    assert.equal(existsSync(join(ctx.home, '.bash_profile')), false);
+    const before = await lstat(link);
+    const events = [...f.events];
+    const alias = join(ctx.home, 'bin');
+    await symlink(dirname(link), alias);
+    ctx.runtime.env.PATH = `${alias}:${path}`;
+    await f.install(assert.fail);
+    assert.equal((await lstat(link)).ino, before.ino);
+    assert.match(f.logs.at(-1), /运行 pi-air status/u);
+    await rm(link);
+    ctx.runtime.env.PATH = `${dirname(link)}:${path}`;
+    await f.install(assert.fail);
+    assert.equal(await readlink(link), ctx.command);
+    assert.match(f.logs.at(-1), /运行 pi-air status/u);
+    assert.deepEqual(f.events, events);
+  });
+}
+
+test('install.command 原样转发参数，未知选项或多余参数不会误入安装或移除', async t => {
+  const f = await installation(t);
+  const dir = join(f.ctx.home, 'shell');
+  const script = join(dir, 'install.command');
+  await put(script, await readFile(new URL('../channel-install.command', import.meta.url), 'utf8'), 0o700);
+  await put(join(dir, 'app', NODE), '#!/bin/sh\nprintf "%s\\n" "$@"\n', 0o700);
+  for (const args of [[], ['--unlink'], ['--unknown'], ['--unlink', 'two words'], ['--unlink', '--unlink']]) {
+    const output = execFileSync(script, args, { env: { HOME: f.ctx.home, PATH }, encoding: 'utf8' });
+    assert.deepEqual(output.split('\n'), ['--no-warnings', './channel-install.mjs', ...args, '']);
+    if (args.length && args.join(' ') !== '--unlink') await assert.rejects(f.install(assert.fail, args), /用法/u);
+  }
+  assert.deepEqual(f.events, []);
+});
+
+test('--unlink 仅移除自有链接，不停止服务或更改数据，重跑安装包可补回', async t => {
+  const f = await installation(t, 'new');
+  const { ctx, link } = f;
+  const unlink = () => f.install(assert.fail, ['--unlink']);
+  await unlink();
+  assert.equal(existsSync(join(ctx.home, '.local')), false);
+  await f.install();
+  const files = [ctx.command, ctx.plist, join(ctx.root, 'identity.json'), f.statePath];
+  const snapshot = () => Promise.all(files.map(file => readFile(file)));
+  const original = await snapshot();
+  const events = [...f.events];
+  const calls = f.calls.length;
+  await unlink();
+  assert.match(f.logs.at(-1), /已移除/u);
+  await assert.rejects(lstat(link), { code: 'ENOENT' });
+  assert.ok((await stat(dirname(link))).isDirectory());
+  await unlink();
+  assert.match(f.logs.at(-1), /无需移除/u);
+  assert.equal(f.calls.length, calls);
+  assert.equal(f.running, true);
+  assert.deepEqual(await snapshot(), original);
+  await f.install(assert.fail);
+  assert.equal(await readlink(link), ctx.command);
+  assert.deepEqual(f.events, events);
+});
+
+test('--unlink 不依赖服务注册，也不查找或移除 PATH 中其他同名命令', async t => {
+  const f = await installation(t);
+  f.running = false;
+  await rm(f.ctx.plist);
+  await mkdir(dirname(f.link), { recursive: true, mode: 0o700 });
+  await symlink('../../.pi-air/bin/pi-air', f.link);
+  const other = join(f.ctx.home, 'other/pi-air');
+  await put(other, 'user', 0o700);
+  f.ctx.runtime.env.PATH = `${dirname(other)}:${PATH}`;
+  const calls = f.calls.length;
+  await f.install(assert.fail, ['--unlink']);
+  await assert.rejects(lstat(f.link), { code: 'ENOENT' });
+  assert.equal(await readFile(other, 'utf8'), 'user');
+  assert.equal(f.calls.length, calls);
+  assert.equal(existsSync(f.ctx.plist), false);
+});
+
+test('--unlink 拒绝在安装锁、未完事务、原命令被替换或丢失时删除链接', async t => {
+  const f = await installation(t);
+  const { ctx, link } = f;
+  await mkdir(dirname(link), { recursive: true, mode: 0o700 });
+  await symlink(ctx.command, link);
+  const reject = async pattern => {
+    await assert.rejects(f.install(assert.fail, ['--unlink']), pattern);
+    assert.equal(await readlink(link), ctx.command);
+  };
+  for (const [name, pattern] of [['.pi-air-install.lock', /已有安装锁/u], ['.pi-air-installing', /上次切换/u]]) {
+    const path = join(ctx.home, name);
+    await mkdir(path, { mode: 0o700 });
+    await reject(pattern);
+    await rm(path, { recursive: true });
+  }
+  await writeFile(ctx.command, 'foreign');
+  await reject(/安装证据/u);
+  await rm(ctx.command);
+  await reject(/安装证据/u);
+  assert.deepEqual(f.events, []);
+});
+
+test('已存在的相对链接可跨升级复用，其他位置的同目标链接仍是冲突', async t => {
+  const f = await installation(t);
+  const { ctx, link } = f;
+  await mkdir(dirname(link), { recursive: true, mode: 0o755 });
+  const mode = (await stat(dirname(link))).mode;
+  await symlink('../../.pi-air/bin/pi-air', link);
+  const before = await lstat(link);
+  const other = join(ctx.home, 'other');
+  await mkdir(other);
+  await symlink(ctx.command, join(other, 'pi-air'));
+  ctx.runtime.env.PATH = `${dirname(link)}:${other}:${PATH}`;
+  await assert.rejects(f.install(assert.fail), /PATH/u);
+  ctx.runtime.env.PATH = `${dirname(link)}:${PATH}`;
+  await f.install();
+  assert.equal((await stat(dirname(link))).mode, mode);
+  assert.equal((await lstat(link)).ino, before.ino);
+  assert.equal(await readlink(link), '../../.pi-air/bin/pi-air');
+  assert.match(f.logs.at(-1), /运行 pi-air status/u);
+});
+
+test('快捷入口即使不在 PATH 也不覆盖文件、目录、异指断链，不经不安全的父目录写入', async t => {
+  const f = await installation(t);
+  const { link, ctx } = f;
+  const local = join(ctx.home, '.local');
+  const other = join(ctx.home, 'other');
+  await mkdir(other);
+  const reject = async () => {
+    for (const args of [[], ['--unlink']]) {
+      await assert.rejects(f.install(assert.fail, args), /~\/\.local\/bin\/pi-air.*不会覆盖/u);
+    }
+    assert.equal(f.running, true);
+    assert.deepEqual(f.events, []);
+  };
+  await symlink(other, local);
+  await reject();
+  assert.equal(existsSync(join(other, 'bin')), false);
+  await rm(local);
+  await mkdir(local);
+  await symlink(other, dirname(link));
+  await reject();
+  await rm(dirname(link));
+  await mkdir(dirname(link));
+  await chmod(dirname(link), 0o777);
+  await reject();
+  await chmod(dirname(link), 0o700);
+  for (const make of [() => put(link, 'user'), () => mkdir(link), () => symlink('missing', link),
+    () => symlink('x/../../../.pi-air/bin/pi-air', link)]) {
+    await make();
+    const before = await lstat(link);
+    await reject();
+    assert.equal((await lstat(link)).ino, before.ino);
+    await rm(link, { recursive: true });
+  }
+});
+
+test('取消和回退不写快捷入口，启动结果不明时等原包核验成功再写', async t => {
+  const f = await installation(t);
+  const local = join(f.ctx.home, '.local');
+  await f.install(() => false);
+  assert.equal(existsSync(local), false);
+  f.failSetup = 'before';
+  await assert.rejects(f.install(), /已恢复旧程序/u);
+  assert.equal(existsSync(local), false);
+  f.failSetup = undefined;
+  f.ambiguousStart = true;
+  await assert.rejects(f.install(), /切换尚未确认/u);
+  assert.equal(existsSync(local), false);
+  await f.install();
+  assert.equal(await readlink(f.link), f.ctx.command);
+  assert.equal(f.events.filter(event => event === 'start').length, 1);
+});
+
+test('确认启动时才出现同名文件则保留它和新 Host，不提示配置失效的 PATH', async t => {
+  const f = await installation(t, 'new');
+  f.onHealth = () => put(f.link, 'user');
+  await f.install();
+  assert.equal(await readFile(f.link, 'utf8'), 'user');
+  assert.equal(f.running, true);
+  assert.equal(hasTransaction(f.ctx), false);
+  assert.match(f.logs.at(-1), /未能确认.*~\/\.pi-air\/bin\/pi-air status/u);
+  assert.ok(!f.logs.join('').includes(f.ctx.home));
+  assert.doesNotMatch(f.logs.join(''), /export PATH/u);
+});
 
 async function assertNotSwitched(f, expectedEvents) {
   assert.deepEqual(f.events, expectedEvents);
