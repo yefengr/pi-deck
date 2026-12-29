@@ -9,7 +9,7 @@ export async function runOnboarding({ page, url, layout, step }) {
   const mobile = layout === "mobile";
   const action = (locator) => mobile ? locator.tap() : locator.click();
   const main = page.locator(".pwa-main");
-  const loading = page.getByText("正在打开本地工作区…", { exact: true });
+  const loading = page.locator(".pwa-loading-mark");
   const installName = mobile ? "添加到主屏幕" : "安装 Pi Air";
   const installButton = main.getByRole("button", { name: "安装应用", exact: true });
   const pairHeading = main.getByRole("heading", { name: "配对电脑", exact: true });
@@ -91,7 +91,7 @@ export async function runOnboarding({ page, url, layout, step }) {
     await expect(toast).toBeVisible();
     await expect(page.locator(".pwa-pairing-dialog")).toHaveCount(0);
     await expect.poll(() => toast.evaluate((element) => getComputedStyle(element.closest(".pwa-operation-notification")).opacity)).toBe("1");
-    await expect(main.getByRole("heading", { name: "开始新会话", exact: true })).toBeVisible();
+    await expect(main.locator(".pwa-chat-new-mark")).toBeVisible();
     await expect(main.getByTestId("chat-target-computer")).toHaveText(DEMO_COMPUTER);
     await expect(main.getByTestId("chat-target-project")).toHaveText(DEMO_PROJECT.name);
     await expect(main.getByTestId("chat-first-input")).toBeEditable();

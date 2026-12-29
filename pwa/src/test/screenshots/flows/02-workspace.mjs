@@ -183,7 +183,7 @@ export async function runWorkspace({ page, url, layout, step }) {
   await step("打开新会话，不发送消息", async () => {
     await action(navigation.getByTestId("chat-new"));
     if (mobile) await expect(sheet).toHaveCount(0);
-    await expect(main.getByRole("heading", { name: "开始新会话", exact: true })).toBeVisible();
+    await expect(main.locator(".pwa-chat-new-mark")).toBeVisible();
     await expect(send).toBeDisabled();
     const chip = modelChip(DEMO_LAUNCH_MODEL);
     await expect(chip).toHaveText(DEMO_LAUNCH_MODEL.name);

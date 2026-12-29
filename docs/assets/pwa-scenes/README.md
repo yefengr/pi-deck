@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **334 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **338 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -10,7 +10,7 @@
 
 | 场景 | 桌面 | 手机触屏 |
 | --- | --- | --- |
-| 启动加载 | — | [正在打开本地工作区](onboarding/mobile-startup-loading.png) |
+| 启动加载 | [单色标识（深色）](onboarding/desktop-startup-loading.png) | [单色标识](onboarding/mobile-startup-loading.png) |
 | 安装引导 | [Chromium 安装](onboarding/desktop-install-chromium.png) · [Safari 添加到程序坞](onboarding/desktop-install-safari-dock.png) | [iOS 添加到主屏幕](onboarding/mobile-install-ios-home-screen.png) |
 | 开始配对 | [未配对工作区](onboarding/desktop-unpaired.png) | [跳过安装后的配对步骤](onboarding/mobile-pairing-step.png) |
 | 配对对话框 | [输入配对码](onboarding/desktop-pairing-code.png) · [连接中](onboarding/desktop-pairing-connecting.png) · [配对码过期](onboarding/desktop-pairing-expired.png) | [扫码取景](onboarding/mobile-pairing-scan.png) · [切到输入配对码](onboarding/mobile-pairing-code.png) · [摄像头不可用](onboarding/mobile-pairing-camera-denied.png) |
@@ -22,7 +22,9 @@
 
 | 场景 | 桌面 | 手机触屏 |
 | --- | --- | --- |
-| 新会话 | [电脑菜单与项目默认模型](devices/desktop-new-session-target.png) · [没有在线电脑](devices/desktop-no-online-computers.png) | [手机项目菜单与默认模型](devices/mobile-new-session-target.png) |
+| 新会话 | [准备发送首条消息](devices/desktop-new-session.png) | [准备发送首条消息（深色）](devices/mobile-new-session.png) |
+| 没有在线电脑 | [管理已配对电脑](devices/desktop-no-online-computers.png) | [管理已配对电脑（深色）](devices/mobile-no-online-computers.png) |
+| 新会话目标 | [电脑菜单与项目默认模型](devices/desktop-new-session-target.png) | [手机项目菜单与默认模型](devices/mobile-new-session-target.png) |
 | 新会话工作区 | [主工作区与已有工作树](devices/desktop-worktree-picker.png) | [使用中的工作树可选（深色）](devices/mobile-worktree-picker.png) |
 | 新建工作树 | [高级选项与自定义分支](devices/desktop-worktree-create.png) | [指定提交与初始化确认（深色）](devices/mobile-worktree-create.png) |
 | 新会话项目目录 | [项目模型选择列表](devices/desktop-new-session-models.png) | [项目静态命令](devices/mobile-new-session-commands.png) |

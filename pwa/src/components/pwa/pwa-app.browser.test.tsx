@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import Dexie from "dexie";
-import { Profiler } from "react";
+import { act, Profiler } from "react";
 import { flushSync } from "react-dom";
 import { page, userEvent } from "vitest/browser";
 import { CONTROL_VERSION, decodeControlRequest, decodePairRequest, encodeControlEvent, encodeControlResponse, encodePairOk, type ControlResponse, type LaunchWireModel, type ProjectModelChoice, type ProviderBinding, type ProviderQuotaEvent, type ProviderSnapshot, type SlotSummary } from "@pi-air/protocol/control";
@@ -1171,7 +1171,8 @@ test("a ready extension replacement enters once without waiting for an old view 
     expect(old.query()).toBeNull();
     expect(document.querySelector(".pwa-skeleton-rows")).toBeNull();
     expect(empty.query()).not.toBeNull();
-    await expect.element(empty).toBeVisible();
+    await expect.element(empty).toHaveClass("pwa-sr-only");
+    expect(document.querySelector(".pwa-chat-new-mark")).toBeVisible();
     expect(getFades().map(([frames]) => frames)).toEqual([[{ opacity: CONTENT_ENTER_OPACITY }, { opacity: 1 }]]);
     await expect.element(notice).toBeVisible();
     readySession(replacement, true, NEW_SESSION);
@@ -1183,7 +1184,8 @@ test("a ready extension replacement enters once without waiting for an old view 
 test("hot first send shows Working with a late association, then drops it on verified displayed output", async () => {
   const { screen, channel } = await enterSession();
   try {
-    await expect.element(screen.getByRole("heading", { name: "Start a new session", exact: true })).toBeVisible();
+    await expect.element(screen.getByRole("heading", { name: "Start a new session", exact: true })).toHaveClass("pwa-sr-only");
+    expect(document.querySelector(".pwa-chat-new-mark")).toBeVisible();
     await screen.getByPlaceholder("Message your agent…").fill("First hot message");
     await screen.getByRole("button", { name: "Send message", exact: true }).click();
     const sent = channel.frames.find((frame) => frame.type === "user_message")!;
@@ -1193,6 +1195,7 @@ test("hot first send shows Working with a late association, then drops it on ver
     emit({ ...scope, event_id: "committed-reply", event_seq: 2, kind: "assistant", status: "complete", blocks: [{ type: "text", text: "Early answer, late association" }] });
     const working = () => document.querySelector(".pwa-turn-activity[data-working]");
     await expect.element(screen.getByText("Early answer, late association", { exact: true })).toBeVisible();
+    await expect.poll(() => document.querySelector(".pwa-chat-new-mark")).toBeNull();
     expect(working()).not.toBeNull();
     expect(document.querySelector(".pwa-composer-stop")).toBeNull();
     channel.emit({ protocol_version: 2, type: "user_message_status", target_channel_id: channel.channelId, in_reply_to: sent.id,
@@ -3128,7 +3131,7 @@ test.each([1280, 390])("a device with no slots opens a new draft without startin
   await page.viewport(width, 844);
   const screen = await mountNewWorkspace();
   try {
-    await expect.element(screen.getByRole("heading", { name: "Start a new session", exact: true })).toBeVisible();
+    await expect.element(screen.getByRole("heading", { name: "Start a new session", exact: true })).toHaveClass("pwa-sr-only");
     expect(harness.channels).toHaveLength(0);
     expect(controlTraffic().some(({ request }) => request.type === "start_slot")).toBe(false);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
@@ -3187,7 +3190,8 @@ test.each([1280, 390])("hands off the old session to a ready draft at %ipx witho
     expect(channel.closed).toBe(false);
     expect(draft.query()).toBeNull();
     expect(getFades()[0]![1]).toMatchObject({ duration: readPwaMotionDuration(width === 390 ? "--pwa-duration-drawer-out" : "--pwa-duration-switch-out") });
-    await expect.element(draft).toBeVisible();
+    await expect.element(draft).toHaveClass("pwa-sr-only");
+    expect(document.querySelector(".pwa-chat-new-mark")).toBeVisible();
     expect(onOldTitle()).toBe(false);
     expect(old.query()).toBeNull();
     expect(document.querySelector(".pwa-skeleton-rows")).toBeNull();
@@ -4961,6 +4965,35 @@ test("native input keeps the next draft while the previous long send is still sh
   } finally { await screen.unmount(); }
 });
 
+test("a failed startup replaces the delayed static mark without waiting for the minimum duration", async () => {
+  const failure = Promise.withResolvers<never>();
+  const identity = vi.spyOn(getPwaDatabase().identities, "get").mockReturnValueOnce(Dexie.Promise.resolve(failure.promise));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const screen = await renderPwa(<PwaApp />);
+  const env = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  const previous = env.IS_REACT_ACT_ENVIRONMENT;
+  env.IS_REACT_ACT_ENVIRONMENT = true;
+  try {
+    const mark = () => document.querySelector(".pwa-loading-mark");
+    await act(async () => { vi.advanceTimersByTime(299); });
+    expect(mark()).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(1); });
+    const svg = mark()!;
+    expect(svg).toBeVisible();
+    expect(svg.getAnimations({ subtree: true })).toHaveLength(0);
+    expect(svg.getBoundingClientRect()).toMatchObject({ width: 80, height: 80 });
+    expect(svg.closest('[role="status"]')?.querySelector(".pwa-sr-only")).toHaveTextContent("Opening local workspace…");
+    await act(async () => { failure.reject(new Error("indexeddb_unavailable")); });
+    expect(mark()).toBeNull();
+    expect(document.querySelector(".pwa-startup-error")).toBeVisible();
+  } finally {
+    env.IS_REACT_ACT_ENVIRONMENT = previous;
+    vi.useRealTimers();
+    identity.mockRestore();
+    await screen.unmount();
+  }
+});
+
 test("new-session input is read-only when all paired computers are offline", async () => {
   harness.slots = [];
   const screen = await renderPwa(<PwaApp />);
@@ -6485,7 +6518,7 @@ test("device pairing leaves the unpaired view for a new draft without starting o
     expect(await db.settings.get(activeEndpointSettingKey(makePwaDeviceId(DEVICE)))).toBeUndefined();
     await discoverDevice(true);
     await waitForNewTarget(screen);
-    await expect.element(screen.getByRole("heading", { name: "Start a new session", exact: true })).toBeVisible();
+    await expect.element(screen.getByRole("heading", { name: "Start a new session", exact: true })).toHaveClass("pwa-sr-only");
     await expect.element(screen.getByTestId("chat-session-row")).toHaveAttribute("data-liveness", "online");
     expect(harness.channels).toHaveLength(0);
     expect(controlTraffic().some(({ request }) => request.type === "start_slot")).toBe(false);

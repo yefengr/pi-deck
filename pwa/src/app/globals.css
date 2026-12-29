@@ -141,7 +141,7 @@ body:has(.pwa-root) { overflow: hidden; }
 }
 
 
-.pwa-brand-mark { flex: 0 0 auto; color: var(--pwa-ink); }
+.pwa-brand-mark { display: block; color: var(--pwa-accent); transform: translate(-1%, -5.65%); }
 
 
 /* 反馈底和焦点环共用内缩。命中区不参与缩放，独立图标随指针类型调整。 */
@@ -594,9 +594,6 @@ body:has(.pwa-root) { overflow: hidden; }
 .pwa-startup-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 24px; }
 .pwa-startup-actions a { text-decoration: none; }
 .pwa-spin { color: var(--pwa-running); animation: pwa-rotate var(--pwa-duration-spin) linear infinite; }
-.pwa-loading { color: var(--pwa-secondary); font-size: var(--pwa-text-body); }
-.pwa-loading p { margin: 16px 0 0; }
-.pwa-loading-mark { display: block; margin: 0 auto; color: var(--pwa-ink); }
 
 
 .pwa-runtime-notice {

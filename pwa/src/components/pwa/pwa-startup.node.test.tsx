@@ -29,7 +29,9 @@ test("startup loading keeps only the background until it is due, then shows the 
   expect(pending).not.toContain("Opening local workspace");
   const due = render(true);
   expect(due).toContain("pwa-loading-mark");
-  expect(due).toContain("Opening local workspace…");
+  expect(due).toContain('role="status"');
+  expect(due).toContain('<span class="pwa-sr-only">Opening local workspace…</span>');
+  expect(due).not.toContain("<p>");
 });
 
 afterEach(() => { vi.unstubAllGlobals(); });

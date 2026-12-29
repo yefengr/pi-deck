@@ -64,11 +64,37 @@ async function openComputerManagement(layout: SceneLayout) {
   return panel;
 }
 
+for (const layout of ["desktop", "mobile"] as const) {
+  sceneTest(layout, "全部离线后恢复在线：功能图标切换为新会话标识", async () => {
+    const options = { allOffline: true, dark: layout === "mobile" };
+    const relay = await mountApp(layout, options);
+    relay.publishDiscovery();
+    const main = page.getByRole("main");
+    const offline = main.getByRole("heading", { name: copy.chat.noOnlineComputers });
+    await expect.element(offline).toBeVisible();
+    expect(getComputedStyle(offline.element()).fontSize).toBe(layout === "mobile" ? "22px" : "24px");
+    expect(main.element().querySelector(".lucide-monitor-off")).toBeVisible();
+    expect(main.element().querySelector(".pwa-brand-mark")).toBeNull();
+    if (layout === "mobile") await captureScene("mobile-no-online-computers");
+
+    options.allOffline = false;
+    relay.publishDiscovery();
+    await expectLaunchModel(relay, STUDIO_PROJECT_ID);
+    await expect.element(offline).not.toBeInTheDocument();
+    await expect.element(main.getByRole("heading", { name: copy.chat.startNew })).toHaveClass("pwa-sr-only");
+    expect(main.element().querySelector(".pwa-chat-new-mark")).toBeVisible();
+    expect(main.element().querySelector(".lucide-monitor-off")).toBeNull();
+    noStartOrResume(relay);
+    if (layout === "desktop") await captureScene("desktop-new-session");
+    else await captureScene("mobile-new-session");
+  });
+}
+
 sceneTest("desktop", "desktop-new-session-target：顶托盘独立选择电脑与项目，切换目标不启动 Worker", async () => {
   const relay = await mountApp("desktop");
   relay.publishDiscovery();
   const main = page.getByRole("main");
-  await expect.element(main.getByRole("heading", { level: 1, name: copy.chat.startNew })).toBeVisible();
+  await expect.element(main.getByRole("heading", { level: 1, name: copy.chat.startNew })).toBeInTheDocument();
   await expect.element(page.getByTestId("chat-first-input")).toBeVisible();
   await expect.element(page.getByTestId("chat-first-send")).toBeDisabled();
   const computer = page.getByTestId("chat-target-computer");
@@ -89,7 +115,7 @@ sceneTest("desktop", "desktop-new-session-target：顶托盘独立选择电脑�
 sceneTest("mobile", "移动端新会话可选择在线目标，离线电脑不提供启动入口", async () => {
   const relay = await mountApp("mobile");
   relay.publishDiscovery();
-  await expect.element(page.getByRole("heading", { level: 1, name: copy.chat.startNew })).toBeVisible();
+  await expect.element(page.getByRole("heading", { level: 1, name: copy.chat.startNew })).toBeInTheDocument();
   const computer = page.getByTestId("chat-target-computer");
   await computer.click();
   const menu = page.getByRole("menu");

@@ -23,10 +23,13 @@ export function describeStartupFailure(failure: unknown): StartupError {
   return { title: t.openFailedTitle, message: t.genericBody, action: t.reloadAction };
 }
 
-/** visible 为 false 时只铺底色：启动图之后接一片同色底，而不是一闪而过的标识与文字。 */
+/** visible 为 false 时只铺底色：启动图之后接一片同色底，避免快速打开时闪出标识。 */
 export function StartupLoading({ visible = true }: { visible?: boolean }) {
   const { t } = useI18n();
-  return <div className="pwa-loading">{visible ? <div><BrandMark className="pwa-loading-mark" size={48} /><p>{t.startup.opening}</p></div> : null}</div>;
+  return <div className="pwa-loading" role="status">{visible ? <>
+    <BrandMark className="pwa-loading-mark" size={80} />
+    <span className="pwa-sr-only">{t.startup.opening}</span>
+  </> : null}</div>;
 }
 
 export function StartupErrorView({ error, onRetry }: { error: StartupError | null; onRetry: () => void }) {

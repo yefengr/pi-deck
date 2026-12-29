@@ -87,7 +87,7 @@ const STATUS: SessionStatus = {
 
 // 沿用 README 截图的传输替身：PwaApp、IndexedDB 和各界面状态走正式代码，所有回包都留在浏览器内。
 type Listener = (value: unknown) => void;
-type DemoRelay = { state: string; subscribed: boolean; requests: ControlRequest[]; emit: (event: string, value: unknown) => void; close: () => void };
+type DemoRelay = { state: string; subscribed: boolean; requests: ControlRequest[]; completeApiRun: () => void; emit: (event: string, value: unknown) => void; close: () => void };
 type DemoChannel = { channelId: string; endpointId: string; frames: ClientFrame[]; closed: boolean; emit: (value: ServerFrame) => void; syncHistory?: SequencedTimelineEvent[] };
 const harness = vi.hoisted(() => ({
   relays: [] as DemoRelay[], channels: [] as DemoChannel[], acceptReconnect: true,
@@ -126,6 +126,14 @@ vi.mock("@/lib/pi-air/relay-client", () => ({
     readonly requests: ControlRequest[] = [];
     listeners = new Map<string, Set<Listener>>();
     quotaSequences = new Map<string, number>();
+    private controlRoute?: OwnerRoute;
+    private apiCompleted = false;
+    completeApiRun() {
+      if (!this.controlRoute) throw new Error("演示电脑尚未建立控制通道");
+      this.apiCompleted = true;
+      const ct = encodeControlEvent({ type: "completions_changed", control_version: CONTROL_VERSION, revision: 1 });
+      this.emit("route", { ...this.controlRoute, target_owner_id: this.ownerId, delivery_id: crypto.randomUUID(), ct });
+    }
     constructor(options: { identity: OwnerKeyPair }) {
       this.ownerId = publicKeyToRelayId(options.identity.publicKey);
       harness.relays.push(this);
@@ -145,6 +153,7 @@ vi.mock("@/lib/pi-air/relay-client", () => ({
     sendControl() { return this.state === "open"; }
     sendRoute(route: OwnerRoute) {
       if (this.state !== "open" || route.purpose !== "control") return false;
+      this.controlRoute = route;
       const request = decodeControlRequest(route.ct);
       this.requests.push(request);
       if (request.type === "resume_slot" && harness.resumeResult === "hold") return true;
@@ -161,6 +170,7 @@ vi.mock("@/lib/pi-air/relay-client", () => ({
       }
       if (harness.offlineSlot) slots.push(offlineSlot(harness.offlineSlot));
       const header = { control_version: CONTROL_VERSION, in_reply_to: request.request_id, target_channel_id: request.channel_id, status: "ok" as const };
+      const revision = this.apiCompleted ? 1 : 0;
       const failHistory = request.type === "read_session_history" && harness.failHistoryOnce;
       if (failHistory) harness.failHistoryOnce = false;
       const operation = request.type === "provider_manage" ? request.operation : undefined;
@@ -184,7 +194,14 @@ vi.mock("@/lib/pi-air/relay-client", () => ({
         }
         providerResult = { quotaSubscriptionId: subscriptionId };
       }
-      const response: ControlResponse | null = request.type === "resume_slot" && harness.resumeResult === "rejected"
+      const response: ControlResponse | null = request.type === "page_activity"
+        ? { ...header, type: "page_activity_result", result: { pairing_id: CONTROL, revision } }
+        : request.type === "completion_list" ? { ...header, type: "completion_list_result", result: { revision,
+          items: this.apiCompleted && (!request.slot_ids || request.slot_ids.includes(API.endpoint_id)) ? [{
+            slot_id: API.endpoint_id, project_id: PROJECTS[1].project_id, session_id: API_SESSION, completed_at: DEMO_BASE_MS,
+            revision, unread: true, kind: "run", result_id: "api-done", group_id: "export", status: "complete", empty: false,
+          }] : [] } }
+        : request.type === "resume_slot" && harness.resumeResult === "rejected"
         ? { ...header, type: "resume_slot_result", status: "error", error: { code: "capacity" } } : failHistory
         ? { ...header, type: "read_session_history_result", status: "error", error: { code: "stale" } }
         : providerResult ? { ...header, type: "provider_manage_result", result: providerResult } : request.type === "list_projects"

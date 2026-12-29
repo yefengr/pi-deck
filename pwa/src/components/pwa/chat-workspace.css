@@ -65,7 +65,8 @@
 .pwa-root .pwa-chat-new-workspace + .pwa-chat-footer { position: relative; flex: 0 0 auto; }
 .pwa-root .pwa-chat-empty { flex: 1 1 auto; display: grid; place-items: center; margin: 0; padding: var(--pwa-space-md) var(--pwa-gutter); color: var(--pwa-secondary); font-size: var(--pwa-text-body); text-align: center; }
 .pwa-root .pwa-chat-new-content { display: grid; justify-items: center; gap: var(--pwa-space-sm); width: 100%; max-width: var(--pwa-reading-width); }
-.pwa-root .pwa-chat-new-content h1 { margin: 0; color: var(--pwa-ink); font-size: var(--pwa-text-page); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-title); }
+.pwa-root .pwa-chat-new-content[data-offline] > svg { color: var(--pwa-secondary); }
+.pwa-root .pwa-chat-new-content[data-offline] h1 { margin: 0; color: var(--pwa-ink); font-size: var(--pwa-text-page); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-title); }
 .pwa-root .pwa-chat-new-content p { margin: 0; color: var(--pwa-secondary); font-size: var(--pwa-text-body); }
 /* 与排队抽屉共用背托几何；遮在卡片后方的圆角高度不计入可见插槽。 */
 .pwa-root .pwa-chat-target-tray-slot { --pwa-composer-grow-in: var(--pwa-duration-drawer); --pwa-composer-grow-out: var(--pwa-duration-drawer-out); }
@@ -150,11 +151,10 @@
   .pwa-navigation-scroll:has(> .pwa-chat-nav-group > .pwa-chat-session-row > .pwa-chat-row-menu[aria-haspopup="menu"]) > .pwa-chat-nav-group > .pwa-chat-session-row:has(.pwa-chat-session-status):not(:has(> .pwa-chat-row-menu[aria-haspopup="menu"]))::after { content: ""; flex: 0 0 var(--pwa-hit-target); }
 }
 @media (pointer: coarse) {
-  .pwa-root .pwa-chat-new-mark { width: var(--pwa-space-xl); height: var(--pwa-space-xl); }
-  .pwa-root .pwa-chat-new-content h1 { font-size: var(--pwa-text-heading); }
+  .pwa-root .pwa-chat-new-content[data-offline] h1 { font-size: var(--pwa-text-heading); }
 }
 @media (max-width: 767.98px) {
   .pwa-root[data-chat-workspace][data-sidebar-collapsed] .pwa-title-bar { padding-left: calc(var(--pwa-space-2xs) + var(--pwa-safe-left)); }
   .pwa-ui-scope .pwa-root .pwa-icon-button.pwa-chat-collapsed-new { display: none; }
-  .pwa-root .pwa-chat-new-content:not([data-offline]) > .pwa-chat-new-mark { margin-bottom: calc(-1 * var(--pwa-space-2xs)); color: var(--pwa-accent); }
+  .pwa-root .pwa-chat-new-mark { width: 64px; height: 64px; }
 }

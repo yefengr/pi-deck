@@ -776,6 +776,45 @@ test.each([
   } finally { await screen.unmount(); }
 });
 
+test.each([390, 1280])("new session distinguishes the accent mark from the offline icon at %ipx", async width => {
+  await page.viewport(width, 844);
+  const root = document.documentElement;
+  const previous = root.dataset.mantineColorScheme;
+  const content = (online: boolean) => <PwaUiProvider><div className="pwa-root">
+    <NewSessionWorkspace target={null} devices={[{ ...targetDevices[0], online }]} onSelect={noop} onMore={noop} />
+  </div></PwaUiProvider>;
+  const screen = await render(content(true));
+  try {
+    const heading = screen.getByRole("heading", { name: "Start a new session", exact: true }).element();
+    expect(getComputedStyle(heading).clipPath).toBe("inset(50%)");
+    const mark = document.querySelector<SVGSVGElement>(".pwa-chat-new-mark")!;
+    const size = width === 390 ? 64 : 72;
+    expect(mark).toHaveAttribute("aria-hidden", "true");
+    expect(mark.querySelectorAll("path")).toHaveLength(4);
+    expect(mark.querySelector("g")).toHaveAttribute("transform", "translate(-12 -10) scale(1.27)");
+    const box = mark.getBoundingClientRect();
+    expect([box.width, box.height]).toEqual([size, size]);
+    const shift = new DOMMatrix(getComputedStyle(mark).transform);
+    expect(shift.e).toBeCloseTo(-size * 0.01);
+    expect(shift.f).toBeCloseTo(-size * 0.0565);
+    for (const [scheme, color] of [["light", "rgb(68, 99, 150)"], ["dark", "rgb(152, 184, 230)"]]) {
+      root.dataset.mantineColorScheme = scheme;
+      expect(getComputedStyle(mark).fill).toBe(color);
+    }
+    await screen.rerender(content(false));
+    expect(document.querySelector(".pwa-brand-mark")).toBeNull();
+    const offline = document.querySelector(".lucide-monitor-off")!;
+    expect(offline.getBoundingClientRect().width).toBe(36);
+    expect(getComputedStyle(offline).color).toBe("rgb(188, 188, 188)");
+    root.dataset.mantineColorScheme = "light";
+    expect(getComputedStyle(offline).color).toBe("rgb(96, 96, 96)");
+  } finally {
+    if (previous === undefined) delete root.dataset.mantineColorScheme;
+    else root.dataset.mantineColorScheme = previous;
+    await screen.unmount();
+  }
+});
+
 test("the offline workspace retains its explanation and management action without a target capsule", async () => {
   const events: string[] = [];
   const screen = await renderPwa(<NewSessionWorkspace target={null} devices={[targetDevices[1]]} onSelect={noop} onMore={noop} onManage={() => events.push("manage")} />);

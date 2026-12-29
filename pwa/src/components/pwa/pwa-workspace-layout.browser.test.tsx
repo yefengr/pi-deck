@@ -207,10 +207,13 @@ test("mobile title bar and navigation head share the top bar below a translucent
     expect(getComputedStyle(document.querySelector(".pwa-session-sheet")!).borderRadius).toBe("0px");
     const head = document.querySelector(".pwa-session-sheet-head")!.getBoundingClientRect();
     expect(Math.round(head.height)).toBe(48 + safeTop);
-    const brand = document.querySelector(".pwa-session-sheet-head .pwa-brand-mark")!.getBoundingClientRect();
+    const title = document.querySelector(".pwa-session-sheet-head .pwa-sidebar-brand")!;
+    expect(title.querySelector("svg")).toBeNull();
+    expect(title.firstElementChild).toHaveTextContent("Pi Air");
+    expect(getComputedStyle(title).fontSize).toBe("18px");
+    expect(getComputedStyle(title).fontWeight).toBe("600");
+    const brand = title.firstElementChild!.getBoundingClientRect();
     expect(Math.round(brand.left)).toBe(16);
-    // 品牌标识与桌面侧栏同为 20。
-    expect(Math.round(brand.width)).toBe(20);
     expect(Math.abs(center(brand) - (safeTop + 24))).toBeLessThanOrEqual(1);
     // 移动导航是盖在内容上的抽屉，头部右端与其他浮层同为 Lucide X 关闭。
     expect(document.querySelector(".pwa-session-sheet-head .pwa-icon-button svg")).toHaveClass("lucide-x");
