@@ -20,6 +20,8 @@ async function showStatusDots(layout: SceneLayout) {
   channel.emit({ type: "execution_state", protocol_version: 2, session_id: SESSION, leaf_id: LEAF,
     group_id: "next-turn", background_active: false });
   publishWorking(relay, API, false);
+  // 未读来自 Host 完成记录，退出运行态本身不再产生蓝点。
+  relay.completeApiRun();
   const status = container.getByRole("img", { name: navigation.newReply, exact: true });
   await expect.element(status).toBeVisible();
   const running = container.getByRole("img", { name: actions.running, exact: true });
