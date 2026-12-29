@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { decodeControlEvent, decodeControlResponse } from '@pi-air/protocol/control';
+import { CONTROL_VERSION, decodeControlEvent, decodeControlResponse } from '@pi-air/protocol/control';
 import { executeControl } from '../dist/daemon/control.js';
 import { Store } from '../dist/daemon/store.js';
 import { Client, control, eventually, fixture, pair } from './fixture.mjs';
@@ -21,7 +21,7 @@ test('置顶持久化且跨 Owner 共享，不唤醒 Worker，不会写到换过
     draft.slots.push(a, b, unknown);
   });
   const set = (owner, { slot_id, session_id }, pinned) => executeControl(ctx, owner, {
-    type: 'set_session_pin', control_version: 1, channel_id: 'page', request_id: randomUUID(), slot_id, session_id, pinned,
+    type: 'set_session_pin', control_version: CONTROL_VERSION, channel_id: 'page', request_id: randomUUID(), slot_id, session_id, pinned,
   });
   const before = Date.now();
   const pinned = await set(first, a, true);
@@ -82,7 +82,7 @@ test('清单失效按 Owner 广播一次，覆盖同一人的多页，重复操�
   };
   await set(true);
   await eventually(() => notices(sibling).length && notices(peer).length);
-  const event = { type: 'session_pins_changed', control_version: 1 };
+  const event = { type: 'session_pins_changed', control_version: CONTROL_VERSION };
   assert.deepEqual(notices(peer), [event]);
   assert.deepEqual(notices(sibling), [{ ...event, except_channel_id: 'page-0' }]);
   await set(true);

@@ -49,6 +49,7 @@ type PwaWorkspaceLayoutProps = {
   toast: ReactNode;
   operationNotifications?: ReactNode;
   settingsRoute: SettingsRoute;
+  notificationEntry?: number;
   onOpenSettings: (origin: SettingsOrigin) => void;
   onSettingsBack: () => void;
   /** 设置页内容；返回按钮文案由来源决定，故以函数接收。 */
@@ -68,6 +69,7 @@ export function PwaWorkspaceLayout({
   toast,
   operationNotifications,
   settingsRoute,
+  notificationEntry = 0,
   onOpenSettings,
   onSettingsBack,
   renderSettings,
@@ -262,6 +264,14 @@ export function PwaWorkspaceLayout({
     canSwipe: navigationDrag.canSwipe,
     drag: navigationDrag.drag,
   });
+  const [seenNotification, setSeenNotification] = useState(notificationEntry);
+  if (seenNotification !== notificationEntry) {
+    setSeenNotification(notificationEntry);
+    setSheetOpen(false);
+    setSheetRestore(null);
+    setStatusOpen(false);
+    setShortcutsOpen(false);
+  }
   if (seenChange !== settingsRoute.change) {
     setSeenChange(settingsRoute.change);
     // 帮助只属于打开它的页面；路由交接同时释放焦点陷阱。

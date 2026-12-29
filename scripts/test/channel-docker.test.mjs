@@ -231,7 +231,7 @@ test('远端只接收下载记录，贯穿预约、原子站点、模拟 Compose
   await chmod(root, 0o700);
   await chmod(stage, 0o700);
   for (const dir of ['private', 'web']) await rm(join(root, dir), { recursive: true });
-  for (const fileName of ['sw.js', 'manifest.webmanifest', 'app-icon-192.png', 'app-icon-512.png', 'apple-touch-icon.png', 'icon.svg', 'logo.svg']) {
+  for (const fileName of ['sw.js', 'air-push.js', 'manifest.webmanifest', 'app-icon-192.png', 'app-icon-512.png', 'apple-touch-icon.png', 'icon.svg', 'logo.svg']) {
     await file(join(stage, 'shell', fileName), fileName);
   }
   const dir = join(stage, 'versions/1');
@@ -277,6 +277,7 @@ test('远端只接收下载记录，贯穿预约、原子站点、模拟 Compose
   const stable = { ...options, state, floor, channel: 'stable', sourceRecord, promote: sourceRecord.version };
   const second = await run(await mkdtemp(join(root, 'stable-')), stable, {}, 1);
   assert.equal(second.status, 'success', JSON.stringify(second));
+  assert.equal(await readFile(join(root, 'web/current/shell/air-push.js'), 'utf8'), 'air-push.js');
   assert.equal(deploymentInfo(root).state.catalog.downloads.length, 2);
   assert.ok(!(await readdir(join(root, 'private'))).includes('cores'));
   assert.ok(!(await readdir(join(root, 'web'))).includes('downloads'));

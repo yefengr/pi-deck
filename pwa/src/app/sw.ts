@@ -1,5 +1,6 @@
 import type { PrecacheEntry, SerwistGlobalConfig } from "serwist";
 import { CacheFirst, NetworkFirst, NetworkOnly, Serwist } from "serwist";
+import { AIR_PUSH_SCRIPT, isAppPath, isPushPath } from "../release/resource-paths";
 
 // Serwist replaces this placeholder with the production asset manifest.
 declare global {
@@ -12,7 +13,7 @@ declare const self: ServiceWorkerGlobalScope;
 
 // 产品路由均位于 /app 下；子路径导航与 /app 使用同一应用入口。
 const isAppNavigation = ({ request, sameOrigin, url }: { request: Request; sameOrigin: boolean; url: URL }) =>
-  sameOrigin && request.mode === "navigate" && (url.pathname === "/app" || url.pathname.startsWith("/app/"));
+  sameOrigin && request.mode === "navigate" && isAppPath(url.pathname);
 
 const isStaticAsset = ({ request, sameOrigin, url }: { request: Request; sameOrigin: boolean; url: URL }) =>
   sameOrigin &&
@@ -25,7 +26,9 @@ const isStaticAsset = ({ request, sameOrigin, url }: { request: Request; sameOri
     url.pathname === "/app-icon-512.png" ||
     url.pathname === "/apple-touch-icon.png");
 
-const isDynamicRequest = ({ sameOrigin }: { sameOrigin: boolean }) => sameOrigin;
+// 通知脚本和专用前缀交给浏览器直达站点，不参与应用 Worker 的任何兜底。
+const isDynamicRequest = ({ sameOrigin, url }: { sameOrigin: boolean; url: URL }) =>
+  sameOrigin && url.pathname !== `/${AIR_PUSH_SCRIPT}` && !isPushPath(url.pathname);
 const appUrl = new URL("/app", self.location.origin).href;
 const entries = self.__SW_MANIFEST;
 const appEntry = entries?.find((entry): entry is PrecacheEntry => typeof entry !== "string" && entry.url === "app");

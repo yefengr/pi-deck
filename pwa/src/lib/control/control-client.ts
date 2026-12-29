@@ -5,15 +5,21 @@ import {
   decodeControlResponse,
   encodeControlRequest,
   matchesControlResponse,
+  matchesNotificationResponse,
   matchesSessionResourceResponse,
 } from "@pi-air/protocol/control";
 import type {
+  CompletionPage,
+  CompletionRecord,
   ControlEvent,
   ControlRequest,
   ControlResponse,
   HistoryCheckpoint,
+  NotificationBinding,
+  NotificationBindingOperation,
   SessionHistoryVerification,
   OperationResult,
+  PageActivityResult,
   ProjectPage,
   ProviderQuotaEvent,
   SessionHistoryPage,
@@ -107,6 +113,13 @@ function matchesTarget(request: ControlRequest, response: ControlResponse): bool
   if (response.type === "session_resource_result") {
     return request.type === "session_resource" && matchesSessionResourceResponse(request, response);
   }
+  switch (request.type) {
+    case "notification_binding":
+    case "page_activity":
+    case "completion_list":
+    case "completion_read":
+      return matchesNotificationResponse(request, response);
+  }
   if (response.status === "error") return true;
   switch (response.type) {
     case "provider_manage_result":
@@ -176,6 +189,7 @@ export class ControlClient {
   private readonly pending = new Map<string, PendingRequest>();
   private readonly quotaSubscriptions = new Set<ProviderQuotaSubscription>();
   private readonly resourceListeners = new Set<(event: SessionResourceEvent) => void>();
+  private readonly completionListeners = new Set<(revision: number) => void>();
   private readonly unsubscribeRoute: () => void;
   private readonly unsubscribeState: () => void;
   private closed = false;
@@ -207,6 +221,7 @@ export class ControlClient {
     for (const subscription of subscriptions) subscription.close();
     this.closed = true;
     this.resourceListeners.clear();
+    this.completionListeners.clear();
     this.unsubscribeRoute();
     this.unsubscribeState();
     this.failPending("closed", "control client is closed");
@@ -342,6 +357,50 @@ export class ControlClient {
     }, "set_session_pin_result");
     if (response.status === "error") throw new ControlResponseError(response.error.code, "set_session_pin failed");
     return response.result;
+  }
+
+  async notificationBinding(operation: NotificationBindingOperation): Promise<NotificationBinding> {
+    const response = await this.send({
+      type: "notification_binding", control_version: CONTROL_VERSION,
+      request_id: newToken("request"), channel_id: this.channelIdValue, operation: { ...operation },
+    }, "notification_binding_result");
+    if (response.status === "error") throw new ControlResponseError(response.error.code, "notification_binding failed");
+    return response.result;
+  }
+
+  async pageActivity(activity: { sequence: number; active: boolean; idle_ms: number; pairing_id?: string }): Promise<PageActivityResult> {
+    const response = await this.send({
+      ...activity, type: "page_activity", control_version: CONTROL_VERSION,
+      request_id: newToken("request"), channel_id: this.channelIdValue,
+    }, "page_activity_result");
+    if (response.status === "error") throw new ControlResponseError(response.error.code, "page_activity failed");
+    return response.result;
+  }
+
+  async listCompletions(query?: { cursor?: string; slot_ids?: string[] }): Promise<CompletionPage> {
+    const response = await this.send({
+      type: "completion_list", control_version: CONTROL_VERSION,
+      request_id: newToken("request"), channel_id: this.channelIdValue,
+      cursor: query?.cursor, slot_ids: query?.slot_ids?.slice(),
+    }, "completion_list_result");
+    if (response.status === "error") throw new ControlResponseError(response.error.code, "completion_list failed");
+    return response.result;
+  }
+
+  async readCompletion(target: Pick<CompletionRecord, "slot_id" | "session_id" | "result_id" | "revision">): Promise<CompletionPage> {
+    const response = await this.send({
+      slot_id: target.slot_id, session_id: target.session_id, result_id: target.result_id, revision: target.revision,
+      type: "completion_read", control_version: CONTROL_VERSION,
+      request_id: newToken("request"), channel_id: this.channelIdValue,
+    }, "completion_read_result");
+    if (response.status === "error") throw new ControlResponseError(response.error.code, "completion_read failed");
+    return response.result;
+  }
+
+  onCompletionsChanged(handler: (revision: number) => void): () => void {
+    if (this.closed) throw new ControlClientError("closed", "control client is closed");
+    this.completionListeners.add(handler);
+    return () => { this.completionListeners.delete(handler); };
   }
 
   async listSlots(cursor?: string): Promise<SlotPage> {
@@ -626,7 +685,9 @@ export class ControlClient {
     try {
       response = decodeControlResponse(route.ct);
     } catch {
-      if (this.onPinsChanged || this.quotaSubscriptions.size > 0 || this.resourceListeners.size > 0) this.handleEvent(route.ct);
+      if (this.onPinsChanged || this.quotaSubscriptions.size > 0 || this.resourceListeners.size > 0 || this.completionListeners.size > 0) {
+        this.handleEvent(route.ct);
+      }
       return;
     }
     if (response.target_channel_id !== this.channelIdValue) return;
@@ -662,6 +723,10 @@ export class ControlClient {
     }
     if (event.type === "session_pins_changed") {
       if (event.except_channel_id !== this.channelIdValue) this.onPinsChanged?.();
+      return;
+    }
+    if (event.type === "completions_changed") {
+      for (const listener of this.completionListeners) listener(event.revision);
       return;
     }
     if (event.target_channel_id !== this.channelIdValue) return;

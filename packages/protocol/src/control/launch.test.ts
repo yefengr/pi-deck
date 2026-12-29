@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import { encodeOuter, LIMITS, type RouteToOwner } from "../outer/index.js";
 import {
+  CONTROL_VERSION,
   controlRequestSchema,
   controlResponseFitsRelayFrame,
   controlResponseSchema,
@@ -31,9 +32,9 @@ const model: LaunchWireModel = {
   available_thinking_levels: ["off", "high", "xhigh"],
   thinking_level: "high",
 };
-const requestHead = { control_version: 1, request_id: "request", channel_id: "channel" } as const;
+const requestHead = { control_version: CONTROL_VERSION, request_id: "request", channel_id: "channel" } as const;
 const responseHead = {
-  control_version: 1,
+  control_version: CONTROL_VERSION,
   in_reply_to: "r".repeat(96),
   target_channel_id: "c".repeat(96),
   status: "ok",
@@ -115,7 +116,7 @@ test("pinning uses a strict session target, an explicit desired state and an Own
   for (const pinned_at of [-1, 1.2, Number.MAX_SAFE_INTEGER + 1, null]) {
     expect(controlResponseSchema.safeParse({ ...reply, result: { ...target, pinned_at } }).success).toBe(false);
   }
-  const event = { type: "session_pins_changed", control_version: 1 } as const;
+  const event = { type: "session_pins_changed", control_version: CONTROL_VERSION } as const;
   for (const notice of [event, { ...event, except_channel_id: "source" }]) {
     expect(decodeControlEvent(encodeControlEvent(notice))).toEqual(notice);
   }
@@ -188,7 +189,7 @@ test("launch requests round trip and reject unknown fields, versions and invalid
   ];
   for (const request of requests) {
     expect(decodeControlRequest(encodeControlRequest(request))).toEqual(request);
-    for (const extra of [{ path: "/fixture" }, { control_version: 2 }, { project_id: "not-uuid" }]) {
+    for (const extra of [{ path: "/fixture" }, { control_version: 1 }, { project_id: "not-uuid" }]) {
       expect(controlRequestSchema.safeParse({ ...request, ...extra }).success).toBe(false);
     }
   }

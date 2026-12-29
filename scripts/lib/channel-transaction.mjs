@@ -5,7 +5,7 @@ import { catalogDigest } from './channel-plan.mjs';
 import { prepareActivation, settleDistribution } from './channel-reservation.mjs';
 import {
   assetChecks, checkLegacy, checkRoot, checkSpace, checkStage, copyTree, ID, info, mkdirDurable,
-  moveDurable, need, shellFiles, shellProof, writeAtomic,
+  moveDurable, need, shellFiles, shellProof, shellSummaries, writeAtomic,
 } from './channel-transaction-files.mjs';
 import {
   acquire, archiveOperation, bootstrap, confirmedState, currentGeneration, initializePaths, initialState, pathsFor,
@@ -60,11 +60,19 @@ function abandonGeneration(paths, operation, owned) {
   owned.generations = owned.generations.filter(id => id !== generation);
 }
 
-function restoreGeneration(paths, work, state, previous, oldShell, oldFiles, dev) {
+function checkedOldShell(path, dev, digest) {
+  const files = shellFiles(path, dev, { installed: true });
+  need(shellProof(shellSummaries(path, files)) === digest, '上一代站点壳摘要不符');
+  return files;
+}
+
+function restoreGeneration(paths, work, state, previous, oldShell, dev) {
   const generation = state.operation.candidate.generation + 1;
   need(ID(generation), '回退代次溢出');
   const restored = { ...previous, generation };
-  state.operation.restored = { generation, digest: catalogDigest(restored), shellSha256: state.active.shellSha256 };
+  const { shellSha256 } = state.active;
+  const oldFiles = checkedOldShell(oldShell, dev, shellSha256);
+  state.operation.restored = { generation, digest: catalogDigest(restored), shellSha256 };
   mark(state, paths, 'restoring');
   placeGeneration(paths, work, oldShell, oldFiles, restored, state.owned);
   readGeneration(paths, state.operation.restored, dev);
@@ -82,24 +90,27 @@ async function apply({ root, stage, paths, dev, ctx, state, plan, adapter, previ
   let phase = 'preflight';
   let attemptedPrepare = false;
   let oldShell;
-  let oldFiles;
   try {
     await adapter.preflight(ctx);
     phase = 'files';
     mark(state, paths, phase);
     const source = join(stage, 'shell');
-    const shell = shellFiles(source, dev);
+    const shell = shellFiles(source, dev, { requirePush: ctx.newShell });
+    const digest = shellProof(shellSummaries(source, shell));
+    let oldFiles;
     if (previous) {
       oldShell = join(paths.generations, String(previous.generation), 'shell');
-      oldFiles = shellFiles(oldShell, dev);
+      oldFiles = checkedOldShell(oldShell, dev, ctx.previousShell.shellSha256);
     }
+    // 仅组件发布或历史晋升沿用当前壳原件，不能补入或删掉任何文件。
+    need(ctx.newShell || digest === ctx.previousShell?.shellSha256, '复用的站点壳与上一代不一致');
     checkLegacy(paths.web, dev, !initialize);
     const entries = assetChecks(paths, stage, requiredFiles(previous, catalog), plan, dev);
     // 保证不会耗尽为回退壳预留的空间。
     checkSpace(root, entries, oldFiles ? [shell, oldFiles] : [shell]);
     mkdirDurable(work, 0o700);
     for (const entry of entries) placeAsset(work, entry, owned);
-    operation.candidate.shellSha256 = shellProof(source, shell);
+    operation.candidate.shellSha256 = digest;
     placeGeneration(paths, work, source, shell, catalog, owned);
     for (const build of catalog.builds.relay) track(owned, 'relay', build.id);
     readGeneration(paths, operation.candidate, dev);
@@ -124,13 +135,13 @@ async function apply({ root, stage, paths, dev, ctx, state, plan, adapter, previ
     mark(state, paths, 'complete', 'success', { activeGeneration: catalog.generation, cleanup: 'pending' });
     return operation.receipt;
   } catch {
-    return settleFailure({ paths, work, ctx, state, phase, oldShell, oldFiles, attemptedPrepare, adapter, dev });
+    return settleFailure({ paths, work, ctx, state, phase, oldShell, attemptedPrepare, adapter, dev });
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
 }
 
-async function settleFailure({ paths, work, ctx, state, phase, oldShell, oldFiles, attemptedPrepare, adapter, dev }) {
+async function settleFailure({ paths, work, ctx, state, phase, oldShell, attemptedPrepare, adapter, dev }) {
   const { operation, owned } = state;
   let restored = null;
   try {
@@ -139,11 +150,11 @@ async function settleFailure({ paths, work, ctx, state, phase, oldShell, oldFile
     const before = ctx.previous?.generation ?? null;
     need(pointedToCandidate || current === before, '失败后指针归属不明');
     if (pointedToCandidate && ctx.previous) {
-      restored = restoreGeneration(paths, work, state, ctx.previous, oldShell, oldFiles, dev);
+      restored = restoreGeneration(paths, work, state, ctx.previous, oldShell, dev);
     } else if (!pointedToCandidate) {
       abandonGeneration(paths, operation, owned);
     }
-    if (attemptedPrepare) await adapter.rollback({ ...ctx, restored });
+    if (attemptedPrepare) await adapter.rollback({ ...ctx, restored, restoredShell: operation.restored });
     mark(state, paths, phase, restored ? 'rolled-back' : 'failed', { activeGeneration: state.active?.generation ?? null });
   } catch {
     // 回退副作用不明；持久化阻断，下次发布不能据此当作空站或稳定基线。
@@ -194,6 +205,10 @@ async function collect(paths, dev, ctx, adapter, receipt) {
 }
 
 /** 站点调用方须用 receipt.status 判断结果；未知状态或过期候选不允许重放。 */
+export function buildsNewShell({ plan, options }) {
+  return plan.components.pwa.action === 'build' && options.promote === undefined;
+}
+
 export async function publishChannel(args, adapter) {
   const { root, stage, job, plan, initialize, onAccepted } = args;
   need(typeof initialize === 'boolean' && ADAPTER_METHODS.every(key => typeof adapter?.[key] === 'function'), '远端发布适配器不完整');
@@ -224,7 +239,8 @@ export async function publishChannel(args, adapter) {
     } else mark(state, paths, 'preflight');
     settleDistribution(paths, floor);
     try { onAccepted?.(); } catch { /* 启动器断线不影响已经接管的事务。 */ }
-    ctx = { root, stage, plan, previous, catalog, initialize, evidence };
+    ctx = { root, stage, plan, previous, catalog, initialize, evidence, newShell: buildsNewShell(args),
+      previousShell: state.active, candidateShell: state.operation.candidate };
     receipt = await apply({ root, stage, paths, dev, ctx, state, plan, adapter, previous });
   } finally { unlock(); }
   return receipt.status === 'success' ? collect(paths, dev, ctx, adapter, receipt) : receipt;

@@ -20,7 +20,8 @@ export class TimelinePublications {
   /** 同一批次只保留一个已登记宏任务；重复 defer 复用该批次，恢复次数不随登记次数增长。 */
   private scheduled: ScheduledDrain | null = null;
 
-  constructor(private readonly onPublished: (event: TimelineEvent, correlation: Correlation) => void) {}
+  constructor(private readonly onPublished: (event: TimelineEvent, correlation: Correlation) => void,
+    private readonly onDiscarded?: (markerId: string) => void) {}
 
   reset(): void {
     this.revision += 1;
@@ -83,6 +84,7 @@ export class TimelinePublications {
     for (const [markerId, entry] of this.pending) {
       if (!entry.markerVisible()) {
         this.pending.delete(markerId);
+        this.onDiscarded?.(markerId);
         continue;
       }
       visible += 1;

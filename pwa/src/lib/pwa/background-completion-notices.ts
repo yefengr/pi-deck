@@ -1,211 +1,337 @@
-import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
+import type { CompletionPage, CompletionRecord } from "@pi-air/protocol/control";
+import { ControlResponseError, type ControlClient } from "../control/control-client";
 import { workspaceSessionKey } from "./active-selection-keys";
+import { matchesIntent, parseIntent, readIntent, type CompletionPairing, type CompletionIntentStore, type CompletionReadIntent } from "./completion-read-intents";
 import type { PwaDeviceRecord } from "./db";
+import { PageActivityReporter, type PageActivity } from "./page-activity";
 import type { UnifiedSession } from "./unified-sessions";
 
-type RunEnd = Extract<TimelineEvent, { kind: "run_end" }>;
-type Completion = { exact: RunEnd } | { exact?: undefined; after?: RunEnd; groupId?: string };
-type NativeNotice = { deviceId: string; latestEnd?: RunEnd; outputGroupId?: string; completion?: Completion };
-type Discovery = {
-  deviceId: string;
-  slotKey: string;
-  nativeKey?: string;
-  working: boolean;
-  endedWhileWorking: boolean;
-  completed: boolean;
+type CompletionClient = Pick<ControlClient, "pageActivity" | "listCompletions" | "readCompletion" | "onCompletionsChanged">;
+export type CompletionSelection = { deviceId: string; slotId: string; sessionId: string };
+export type BackgroundCompletionInput = { ownerId: string | null; devices: readonly PwaDeviceRecord[]; sessions: readonly UnifiedSession[] };
+export type BackgroundCompletionNoticeSets = { completedSessionKeys: ReadonlySet<string>; completedDeviceIds: ReadonlySet<string> };
+export type CompletionSnapshot = BackgroundCompletionNoticeSets & { records: ReadonlyMap<string, CompletionRecord> };
+
+type Connection = {
+  client: CompletionClient;
+  unsubscribe: () => void;
+  reporter: PageActivityReporter;
+  revision: number;
+  observed: number;
+  denied: boolean;
+  refresh: boolean;
+  flush: boolean;
+  busy: boolean;
+  timer?: ReturnType<typeof setTimeout>;
 };
 
-export type BackgroundCompletionInput = {
-  ownerId: string | null;
-  devices: readonly Pick<PwaDeviceRecord, "deviceId">[];
-  sessions: readonly UnifiedSession[];
-};
-
-export type BackgroundCompletionNoticeSets = {
-  completedSessionKeys: ReadonlySet<string>;
-  completedDeviceIds: ReadonlySet<string>;
-};
-
-const EMPTY_COMPLETION_NOTICES: BackgroundCompletionNoticeSets = { completedSessionKeys: new Set(), completedDeviceIds: new Set() };
-
-function runAfter(event: RunEnd, prior: RunEnd | undefined): boolean {
-  return !prior || event.event_id !== prior.event_id && (event.event_seq === undefined || prior.event_seq === undefined || event.event_seq > prior.event_seq);
-}
+const REFRESH_COALESCE_MS = 100;
+const MAX_COMPLETION_PAGES = 1024;
+const activitySequences = new WeakMap<CompletionClient, { last: number }>();
+const EMPTY_SNAPSHOT: CompletionSnapshot = { records: new Map(), completedSessionKeys: new Set(), completedDeviceIds: new Set() };
 
 function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   return a.size === b.size && [...a].every(key => b.has(key));
 }
 
-const isRunEnd = (event: TimelineEvent): event is RunEnd => event.kind === "run_end";
-
-type TurnOutput = Extract<TimelineEvent, { kind: "assistant" | "tool" | "provider_error" }>;
-
-function isTurnOutput(event: TimelineEvent): event is TurnOutput {
-  return event.kind === "assistant" || event.kind === "tool" || event.kind === "provider_error";
+function changedRecord(a: CompletionRecord | undefined, b: CompletionRecord): boolean {
+  return !a || a.revision !== b.revision || a.result_id !== b.result_id || a.unread !== b.unread
+    || a.project_id !== b.project_id || a.session_id !== b.session_id;
 }
 
-function startsOrEndsTurn(event: TimelineEvent): boolean {
-  return event.kind === "user" || isTurnOutput(event) || isRunEnd(event);
+type KnownSlot = { session_id: string; project_id: string };
+
+class DeviceCompletions {
+  records = new Map<string, CompletionRecord>();
+  slots = new Map<string, KnownSlot>();
+  discovery = "";
+
+  updateSlots(current: Map<string, KnownSlot>) {
+    // 已明确换归属的旧槽不能在掉线后因为清单不可用而重新投影。
+    for (const slot of this.records.keys()) {
+      const known = this.slots.get(slot);
+      if (known && !current.has(slot)) current.set(slot, known);
+    }
+    this.slots = current;
+  }
+  private connection?: Connection;
+  private closed = false;
+  private readonly pending = new Map<string, CompletionReadIntent>();
+
+  constructor(readonly pairing: CompletionPairing, private readonly intents: CompletionIntentStore,
+    private readonly publish: () => void, private readonly currentClient: () => CompletionClient | null,
+    private readonly activity: () => PageActivity) {}
+
+  private current(connection: Connection): boolean {
+    return !this.closed && !connection.denied && this.connection === connection && this.currentClient() === connection.client;
+  }
+
+  connect() {
+    const client = this.currentClient();
+    if (client === (this.connection?.client ?? null)) return;
+    this.detach();
+    if (!client) return;
+    const sequence = activitySequences.get(client) ?? { last: 0 };
+    activitySequences.set(client, sequence);
+    const connection: Connection = {
+      client, revision: -1, observed: -1, denied: false, refresh: true, flush: false, busy: false,
+      unsubscribe: () => {}, reporter: new PageActivityReporter(request => client.pageActivity(request), this.activity,
+        revision => this.checkRevision(connection, revision, true), sequence),
+    };
+    this.connection = connection;
+    connection.unsubscribe = client.onCompletionsChanged(revision => this.checkRevision(connection, revision));
+    connection.reporter.report();
+    this.schedule(connection);
+  }
+
+  private detach(release = false) {
+    const connection = this.connection;
+    if (!connection) return;
+    this.connection = undefined;
+    clearTimeout(connection.timer);
+    connection.unsubscribe();
+    connection.reporter.close(release);
+  }
+
+  close(release = false) {
+    this.closed = true;
+    this.detach(release);
+  }
+
+  report() {
+    if (this.connection && this.current(this.connection)) this.connection.reporter.report();
+  }
+
+  refresh() {
+    const connection = this.connection;
+    if (!connection || !this.current(connection)) return;
+    connection.refresh = true;
+    this.schedule(connection);
+  }
+
+  private checkRevision(connection: Connection, revision: number, activity = false) {
+    if (!this.current(connection) || revision < connection.observed) return;
+    connection.observed = revision;
+    if (revision > connection.revision) this.refresh();
+    else if (activity && this.pending.size) {
+      connection.flush = true;
+      this.schedule(connection);
+    }
+  }
+
+  acknowledge(record: CompletionRecord) {
+    const intent = readIntent(record);
+    if (this.closed || this.connection?.denied || !matchesIntent(intent, this.records.get(intent.slot_id))) return;
+    const pending = this.pending.get(intent.slot_id);
+    if (pending && matchesIntent(pending, record)) return;
+    this.pending.set(intent.slot_id, intent);
+    void this.intents.save(this.pairing, intent).catch(() => { /* 仍保留本页面内的重连意图。 */ }).then(() => {
+      const connection = this.connection;
+      if (!connection || !this.current(connection)) return;
+      connection.flush = true;
+      this.schedule(connection);
+    });
+  }
+
+  private schedule(connection: Connection) {
+    if (!this.current(connection) || connection.busy || connection.timer !== undefined) return;
+    connection.timer = setTimeout(() => {
+      connection.timer = undefined;
+      if (this.current(connection)) void this.run(connection);
+    }, REFRESH_COALESCE_MS);
+  }
+
+  private async run(connection: Connection) {
+    connection.busy = true;
+    try {
+      const refresh = connection.refresh;
+      connection.refresh = connection.flush = false;
+      if (refresh && !await this.list(connection)) return;
+      if (connection.revision < connection.observed || connection.revision < 0) {
+        // 写入前必须取得这一控制代的可核验快照，不能重放离线旧修订。
+        if (!refresh) connection.refresh = true;
+        return;
+      }
+      await this.flush(connection);
+    } catch (reason) {
+      if (this.current(connection) && reason instanceof ControlResponseError && reason.code === "unauthorized") {
+        connection.denied = true;
+        connection.reporter.close();
+        this.pending.clear();
+        this.records.clear();
+        this.publish();
+      }
+      // 其他请求失败时保留 Host 最后一次确认，不猜已读；恢复、续约或新事件再次核对。
+    } finally {
+      connection.busy = false;
+      if (connection.refresh || connection.flush) this.schedule(connection);
+    }
+  }
+
+  private async list(connection: Connection): Promise<boolean> {
+    let cursor: string | undefined;
+    let revision: number | undefined;
+    const records = new Map<string, CompletionRecord>();
+    for (let i = 0; i < MAX_COMPLETION_PAGES; i++) {
+      const page = await connection.client.listCompletions(cursor ? { cursor } : undefined);
+      if (!this.current(connection)) return false;
+      if (page.revision < Math.max(connection.revision, connection.observed)) return false;
+      if (revision !== undefined && page.revision !== revision) {
+        connection.refresh = true;
+        return false;
+      }
+      revision = page.revision;
+      for (const item of page.items) {
+        if (item.revision > revision || records.has(item.slot_id) || cursor !== undefined && item.slot_id <= cursor) return false;
+        records.set(item.slot_id, item);
+      }
+      if (page.next_cursor === undefined) {
+        connection.observed = connection.revision = revision;
+        // 分页全部核实后才替换；上一页的缺项或旧代回包不能单独把新蓝点清掉。
+        if (records.size !== this.records.size || [...records].some(([id, row]) => changedRecord(this.records.get(id), row))) {
+          this.records = records;
+          this.publish();
+        }
+        return true;
+      }
+      if (cursor !== undefined && page.next_cursor <= cursor) return false;
+      cursor = page.next_cursor;
+    }
+    return false;
+  }
+
+  private matches(intent: CompletionReadIntent): boolean {
+    const known = this.slots.get(intent.slot_id);
+    return (!known || known.session_id === intent.session_id && known.project_id === intent.project_id)
+      && matchesIntent(intent, this.records.get(intent.slot_id));
+  }
+
+  private async flush(connection: Connection) {
+    const stored = await this.intents.load(this.pairing).catch(() => []);
+    for (const entry of stored) {
+      if (!this.current(connection) || connection.refresh) return;
+      const intent = parseIntent(entry);
+      if (intent && this.matches(intent)) {
+        // 重载后首次提交可能遇到瞬时失败；记录待重试，使同修订的心跳也能推进它。
+        if (!this.pending.has(intent.slot_id)) this.pending.set(intent.slot_id, intent);
+        if (!await this.sendRead(connection, intent)) return;
+      }
+      await this.intents.remove(entry).catch(() => {});
+    }
+    for (const [slot, intent] of new Map(this.pending)) {
+      if (!this.current(connection) || connection.refresh) return;
+      if (this.matches(intent) && !await this.sendRead(connection, intent)) return;
+      if (this.pending.get(slot) === intent) this.pending.delete(slot);
+    }
+  }
+
+  private async sendRead(connection: Connection, { project_id, ...target }: CompletionReadIntent) {
+    const page: CompletionPage = await connection.client.readCompletion(target);
+    if (!this.current(connection)) return false;
+    if (page.revision < Math.max(connection.revision, connection.observed)) {
+      if (connection.observed > connection.revision) connection.refresh = true;
+      return false;
+    }
+    const record = page.items[0];
+    if (page.items.length > 1 || record && (record.slot_id !== target.slot_id || record.session_id !== target.session_id
+      || record.project_id !== project_id || record.revision > page.revision || record.revision < target.revision)) return false;
+    if (matchesIntent({ project_id, ...target }, record)) return false;
+    if (!record) this.records.delete(target.slot_id);
+    else this.records.set(target.slot_id, record);
+    this.publish();
+    // 定向回包只覆盖目标这行；其他修订仍靠一次完整刷新收敛。
+    if (page.revision > connection.revision) this.checkRevision(connection, page.revision);
+    return true;
+  }
 }
 
-/** 仅在本页保存观察结果；运行代用于把 discovery 证据绑定到原生会话，不用于清除未读。 */
+/** 蓝点只投影 Host 确认的最新记录，发现和实时事件都只是复核触发器。 */
 export class BackgroundCompletionNotices {
-  private ownerId: string | null = null;
-  private paired = new Set<string>();
-  private readonly native = new Map<string, NativeNotice>();
-  private readonly discovery = new Map<string, Discovery>();
-  private present = new Set<string>();
+  private readonly devices = new Map<string, DeviceCompletions>();
   private readonly listeners = new Set<() => void>();
-  private snapshot = EMPTY_COMPLETION_NOTICES;
+  private snapshot = EMPTY_SNAPSHOT;
+
+  constructor(private readonly intents: CompletionIntentStore) {}
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
   };
-  getSnapshot = (): BackgroundCompletionNoticeSets => this.snapshot;
+  getSnapshot = () => this.snapshot;
 
-  private publish() {
+  private publish = () => {
+    const records = new Map<string, CompletionRecord>();
     const sessions = new Set<string>();
     const devices = new Set<string>();
-    for (const [key, notice] of this.native) {
-      if (!notice.completion) continue;
-      sessions.add(key);
-      devices.add(notice.deviceId);
-    }
-    for (const [key, observation] of this.discovery) {
-      if (!observation.completed) continue;
-      // 发现行的键不含运行代。同槽换代后不能把旧提醒投影到新的发现行。
-      if (this.present.has(key)) sessions.add(observation.slotKey);
-      devices.add(observation.deviceId);
+    for (const [id, device] of this.devices) for (const record of device.records.values()) {
+      const known = device.slots.get(record.slot_id);
+      if (known && (known.session_id !== record.session_id || known.project_id !== record.project_id)) continue;
+      const key = workspaceSessionKey(id, record.slot_id, record.session_id);
+      records.set(key, record);
+      if (record.unread) { sessions.add(key); devices.add(id); }
     }
     const previous = this.snapshot;
-    const completedSessionKeys = sameSet(previous.completedSessionKeys, sessions) ? previous.completedSessionKeys : sessions;
-    const completedDeviceIds = sameSet(previous.completedDeviceIds, devices) ? previous.completedDeviceIds : devices;
-    if (completedSessionKeys === previous.completedSessionKeys && completedDeviceIds === previous.completedDeviceIds) return;
-    this.snapshot = { completedSessionKeys, completedDeviceIds };
+    if (records.size === previous.records.size && [...records].every(([key, row]) => previous.records.get(key) === row)) return;
+    this.snapshot = { records, completedSessionKeys: sameSet(previous.completedSessionKeys, sessions) ? previous.completedSessionKeys : sessions,
+      completedDeviceIds: sameSet(previous.completedDeviceIds, devices) ? previous.completedDeviceIds : devices };
     for (const listener of this.listeners) listener();
-  }
+  };
 
-  private session(key: string, deviceId: string): NativeNotice {
-    const current = this.native.get(key);
-    if (current) return current;
-    const added = { deviceId };
-    this.native.set(key, added);
-    return added;
-  }
-
-  update({ ownerId, devices, sessions }: BackgroundCompletionInput) {
-    if (this.ownerId !== ownerId) {
-      this.ownerId = ownerId;
-      this.native.clear();
-      this.discovery.clear();
+  update({ ownerId, devices, sessions }: BackgroundCompletionInput, getClient: (deviceId: string) => CompletionClient | null,
+    denied: ReadonlySet<string>, activity: () => PageActivity) {
+    const paired = new Map(ownerId ? devices.filter(device => !denied.has(device.deviceId)).map(device => [device.deviceId, device]) : []);
+    for (const [id, state] of this.devices) {
+      const next = paired.get(id);
+      if (next?.id === state.pairing.id && next.pairedAt === state.pairing.pairedAt && ownerId === state.pairing.ownerId) continue;
+      this.devices.delete(id);
+      state.close();
     }
-    this.paired = new Set(ownerId === null ? [] : devices.map(device => device.deviceId));
-    for (const [key, state] of this.native) if (!this.paired.has(state.deviceId)) this.native.delete(key);
-    const present = new Set<string>();
-    const seenSlots = new Set<string>();
+    const discovery = new Map<string, string[]>();
+    const knownSlots = new Map<string, Map<string, KnownSlot>>();
     for (const row of sessions) {
-      const endpoint = row.endpoint;
-      if (!endpoint || !this.paired.has(row.deviceId)) continue;
-      const slotKey = workspaceSessionKey(row.deviceId, endpoint.endpoint_id);
-      const key = JSON.stringify([slotKey, endpoint.runtime_instance_id]);
-      present.add(key);
-      seenSlots.add(slotKey);
-      // UnifiedSession 只会给当前清单中与 discovery 同运行代的 slot 附加 endpoint。
-      const slot = row.slot;
-      const nativeKey = slot?.runtime_instance_id === endpoint.runtime_instance_id && slot.slot_id === endpoint.endpoint_id
-        ? workspaceSessionKey(row.deviceId, slot.slot_id, slot.session_id) : undefined;
-      this.observeDiscovery(key, slotKey, row.deviceId, nativeKey, endpoint.metadata.working);
-    }
-    // 另一代不能继承 working。已发生的完成则保留，等待原运行代的身份得到核实。
-    for (const [key, state] of this.discovery) {
-      if (!this.paired.has(state.deviceId) || !state.completed && seenSlots.has(state.slotKey) && !present.has(key)) this.discovery.delete(key);
-    }
-    this.present = present;
-    this.publish();
-  }
-
-  private observeDiscovery(key: string, slotKey: string, deviceId: string, nativeKey: string | undefined, working: boolean | undefined) {
-    const previous = this.discovery.get(key);
-    if (!previous && working !== true) return;
-    const observed: Discovery = previous ?? { deviceId, slotKey, working: false, endedWhileWorking: false, completed: false };
-    const wasBound = observed.nativeKey !== undefined;
-    const finished = working === false && observed.working && !observed.endedWhileWorking;
-    observed.nativeKey ??= nativeKey;
-    if (working !== undefined && working !== observed.working) {
-      if (working) observed.endedWhileWorking = false;
-      observed.working = working;
-    }
-    if (finished) observed.completed = true;
-    if (observed.nativeKey && observed.completed) {
-      const state = this.session(observed.nativeKey, deviceId);
-      // 发现行稍后绑定时，不覆盖实时通道已经拿到的正式结束标记。
-      if (finished && wasBound || !state.completion) state.completion = { after: state.latestEnd, groupId: state.outputGroupId };
-      observed.completed = false;
-    }
-    this.discovery.set(key, observed);
-  }
-
-  noteReply(key: string, event: TimelineEvent) {
-    const [deviceId, endpointId, sessionId] = key.split("\0");
-    if (!deviceId || !endpointId || !sessionId || sessionId !== event.session_id || !this.paired.has(deviceId)
-      || key !== workspaceSessionKey(deviceId, endpointId, sessionId)) return;
-    if (isTurnOutput(event)) {
-      const state = this.session(key, deviceId);
-      state.outputGroupId = event.group_id;
-      if (state.completion && !state.completion.exact) state.completion.groupId = event.group_id;
-      return;
-    }
-    if (event.kind !== "run_end") return;
-    const state = this.session(key, deviceId);
-    // 调用方已确认它是当前分支接纳的新事件；换支后的 ordinal 可以回退。
-    if (event.event_id === state.latestEnd?.event_id) return;
-    state.latestEnd = event;
-    state.outputGroupId = undefined;
-    state.completion = { exact: event };
-    for (const observed of this.discovery.values()) {
-      if (observed.nativeKey === key && observed.working) observed.endedWhileWorking = true;
-    }
-    this.publish();
-  }
-
-  /** 只认父入口保证已核对会话和分支的正式条目，绝不以选中、partial 或旧轮次代替。 */
-  matchingEnd(key: string, events: readonly TimelineEvent[]): RunEnd | undefined {
-    const [deviceId, endpointId, sessionId] = key.split("\0");
-    if (!deviceId || !endpointId || !sessionId || !this.paired.has(deviceId) || key !== workspaceSessionKey(deviceId, endpointId, sessionId)) return;
-    const state = this.native.get(key);
-    const latestEnd = events.findLast((event): event is RunEnd => event.session_id === sessionId && isRunEnd(event));
-    if (!state?.completion) {
-      // 已核对的时间线边界可作为下次仅靠 discovery 检测完成的下界。
-      if (latestEnd) {
-        const known = state ?? this.session(key, deviceId);
-        if (runAfter(latestEnd, known.latestEnd)) known.latestEnd = latestEnd;
+      if (!paired.has(row.deviceId)) continue;
+      if (row.slot) {
+        const slots = knownSlots.get(row.deviceId) ?? new Map();
+        const { slot_id, project_id, session_id } = row.slot;
+        slots.set(slot_id, { project_id, session_id });
+        knownSlots.set(row.deviceId, slots);
       }
-      return;
+      if (!row.endpoint && !row.slot) continue;
+      const signature = discovery.get(row.deviceId) ?? [];
+      signature.push(JSON.stringify([row.key, row.slot?.state, row.endpoint?.runtime_instance_id, row.endpoint?.metadata.working]));
+      discovery.set(row.deviceId, signature);
     }
-    const exact = state.completion.exact;
-    if (exact) {
-      if (!latestEnd || latestEnd.event_id === exact.event_id) return latestEnd;
-      // 断线期间可能又完成一轮，补齐历史不会触发实时通知。只有同一分支能同时定位两个结束标记才推进。
-      if (!runAfter(latestEnd, exact) || !events.some(event => isRunEnd(event) && event.session_id === sessionId && event.event_id === exact.event_id)) return;
-      state.latestEnd = latestEnd;
-      state.completion = { exact: latestEnd };
-      return latestEnd;
+    for (const [id, device] of paired) {
+      let state = this.devices.get(id);
+      if (!state) {
+        state = new DeviceCompletions({ ...device, ownerId: ownerId! }, this.intents, this.publish, () => getClient(id), activity);
+        this.devices.set(id, state);
+      }
+      state.updateSlots(knownSlots.get(id) ?? new Map());
+      state.connect();
+      const signature = (discovery.get(id) ?? []).sort().join("\n");
+      if (state.discovery !== signature) {
+        state.discovery = signature;
+        state.refresh();
+      }
     }
-    const latest = events.findLast(event => event.session_id === sessionId && startsOrEndsTurn(event));
-    const { after, groupId } = state.completion;
-    // 第一次打开未订阅的会话：用已核对的最新边界及正式 run_end 定位，前一轮不能替代仍无结束标记的新一轮。
-    if (latest?.kind !== "run_end" || groupId && latest.group_id !== groupId || !runAfter(latest, after)) return;
-    state.latestEnd = latest;
-    state.outputGroupId = undefined;
-    state.completion = { exact: latest };
-    return latest;
-  }
-
-  acknowledge(key: string, end: RunEnd) {
-    const state = this.native.get(key);
-    if (state?.completion?.exact?.event_id !== end.event_id) return;
-    state.completion = undefined;
     this.publish();
   }
+
+  acknowledge(selection: CompletionSelection, record: CompletionRecord) {
+    const { deviceId, slotId, sessionId } = selection;
+    if (!matchesIntent(readIntent(record), this.snapshot.records.get(workspaceSessionKey(deviceId, slotId, sessionId)))) return;
+    this.devices.get(deviceId)?.acknowledge(record);
+  }
+
+  refresh = (deviceId?: string) => {
+    if (deviceId !== undefined) this.devices.get(deviceId)?.refresh();
+    else for (const device of this.devices.values()) device.refresh();
+  };
+  report = () => { for (const device of this.devices.values()) device.report(); };
+  close = () => {
+    for (const device of this.devices.values()) device.close(true);
+    this.devices.clear();
+    this.publish();
+  };
 }

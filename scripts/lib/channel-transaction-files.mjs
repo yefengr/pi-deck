@@ -5,13 +5,13 @@ import {
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileSummary } from './channel-mac-format.mjs';
+import { PUSH_SCRIPT, ROOT_ICONS, SHELL_FILES } from './channel-docker-files.mjs';
 
 const INDEX_LIMIT = 1024 * 1024;
 const FILE_LIMIT = 32 * INDEX_LIMIT;
 const BUILD_LIMIT = 128 * INDEX_LIMIT;
 const DISK_RESERVE = 16 * INDEX_LIMIT;
-const ICONS = ['app-icon-192.png', 'app-icon-512.png', 'apple-touch-icon.png', 'icon.svg', 'logo.svg'];
-const SHELL = ['index.html', 'sw.js', 'manifest.webmanifest', ...ICONS];
+const PUSH_SHELL_FILES = [...SHELL_FILES, PUSH_SCRIPT];
 // 远端不分发 PWA 源码；路径和预算与 PWA 资源索引及 Nginx 白名单保持一致。
 const ASSET = /^assets\/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:js|mjs|css|json|png|apng|svg|ico|jpe?g|webp|gif|avif|woff2?|ttf|otf|wasm)$/u;
 const STARTUP = /^startup\/(?:light|dark)-[0-9]+x[0-9]+\.png$/u;
@@ -109,7 +109,7 @@ function exact(files, names) {
 function resource(path, dir) {
   if (path.length > 512 || path.split('/').some(part => /\.map$/iu.test(part))) return false;
   if (dir) return path === 'startup' || ASSET.test(`${path}/asset.js`);
-  return ['index.html', 'index.json', ...ICONS].includes(path) || ASSET.test(path) || STARTUP.test(path);
+  return ['index.html', 'index.json', ...ROOT_ICONS].includes(path) || ASSET.test(path) || STARTUP.test(path);
 }
 
 function pwa(path, build, dev) {
@@ -137,16 +137,20 @@ function pwa(path, build, dev) {
   return files;
 }
 
-export function shellFiles(path, dev, installed = false) {
-  const files = walk(path, (name, dir) => !dir && SHELL.includes(name), dev);
+export function shellFiles(path, dev, { installed = false, requirePush = false } = {}) {
+  const files = walk(path, (name, dir) => !dir && PUSH_SHELL_FILES.includes(name), dev);
   if (installed) requireModes(path, files, 0o755, 0o444);
-  exact(files, SHELL);
+  exact(files, requirePush || files.has(PUSH_SCRIPT) ? PUSH_SHELL_FILES : SHELL_FILES);
   for (const st of files.values()) need(st.size > 0 && st.size <= FILE_LIMIT, '站点壳文件为空或超限');
   return files;
 }
 
-export function shellProof(path, files) {
-  return sha256(JSON.stringify([...files.keys()].sort().map(name => [name, fileSummary(join(path, name))])));
+export function shellSummaries(path, files) {
+  return [...files.keys()].sort().map(name => [name, fileSummary(join(path, name))]);
+}
+
+export function shellProof(summaries) {
+  return sha256(JSON.stringify(summaries));
 }
 
 export function checkLegacy(web, dev, required = false) {

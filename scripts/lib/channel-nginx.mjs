@@ -1,6 +1,7 @@
+import { PUSH_SCOPE, PUSH_SCRIPT, ROOT_ICONS } from './channel-docker-files.mjs';
+
 const MAX_RELAY_IDS = 20;
 const BUILD_ID = '[1-9][0-9]*';
-const ROOT_ICONS = ['app-icon-192.png', 'app-icon-512.png', 'apple-touch-icon.png', 'icon.svg', 'logo.svg'];
 const ICON_PATH = ROOT_ICONS.map((name) => name.replaceAll('.', '\\.')).join('|');
 const ASSET_PATH = String.raw`(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:js|mjs|css|json|png|apng|svg|ico|jpe?g|webp|gif|avif|woff2?|ttf|otf|wasm)`;
 const IMMUTABLE = 'public, max-age=31536000, immutable';
@@ -78,6 +79,24 @@ export function channelNginx(relayIds) {
 
     # 只开放固定入口，允许它们跟随挂载卷内的 current 指针。
 ${shell.join('\n\n')}
+
+    location = ${PUSH_SCOPE.slice(0, -1)} { return 404; }
+    location ^~ ${PUSH_SCOPE} { return 404; }
+
+    location = /${PUSH_SCRIPT} {
+        disable_symlinks on from=$document_root/current;
+        types {}
+        default_type application/javascript;
+        add_header Cache-Control "no-cache" always;
+        add_header Service-Worker-Allowed "${PUSH_SCOPE}";
+        try_files /current/shell/${PUSH_SCRIPT} @air_push_missing;
+    }
+
+    location @air_push_missing {
+        default_type text/plain;
+        add_header Cache-Control "no-cache" always;
+        return 404 "Not Found\n";
+    }
 
     location = /releases/catalog.json {
         disable_symlinks on from=$document_root/current;

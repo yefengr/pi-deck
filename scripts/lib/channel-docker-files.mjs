@@ -6,8 +6,10 @@ import { dirname, isAbsolute, join, relative } from 'node:path';
 export const SHA256 = /^[0-9a-f]{64}$/;
 const ASSET_DIR = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/;
 const ASSET_FILE = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:js|mjs|css|json|png|apng|svg|ico|jpe?g|webp|gif|avif|woff2?|ttf|otf|wasm)$/;
-export const SHELL_FILES = Object.freeze(['index.html', 'sw.js', 'manifest.webmanifest', 'app-icon-192.png',
-  'app-icon-512.png', 'apple-touch-icon.png', 'icon.svg', 'logo.svg']);
+export const ROOT_ICONS = Object.freeze(['app-icon-192.png', 'app-icon-512.png', 'apple-touch-icon.png', 'icon.svg', 'logo.svg']);
+export const SHELL_FILES = Object.freeze(['index.html', 'sw.js', 'manifest.webmanifest', ...ROOT_ICONS]);
+export const PUSH_SCRIPT = 'air-push.js';
+export const PUSH_SCOPE = '/app/_push/';
 const MAX_HTML_BYTES = 2 * 1024 * 1024;
 const MAX_FILE_BYTES = 32 * 1024 * 1024;
 const MAX_ASSET_BYTES = 128 * 1024 * 1024;

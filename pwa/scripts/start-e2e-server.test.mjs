@@ -14,6 +14,7 @@ async function createBuildFixture() {
     writeFile(join(dist, "index.html"), "<!doctype html><title>Pi Air preview</title>"),
     writeFile(join(dist, "assets", "app-D34DB33F.js"), "console.log('preview');"),
     writeFile(join(dist, "sw.js"), "self.addEventListener('fetch', () => {});"),
+    writeFile(join(dist, "air-push.js"), "self.addEventListener('push', () => {});"),
     writeFile(join(dist, "manifest.webmanifest"), "{}"),
   ]);
   return root;
@@ -65,6 +66,19 @@ test("starts and closes a Vite MPA preview for a built PWA", async () => {
     assert.equal(serviceWorker.status, 200);
     assert.equal(serviceWorker.headers.get("cache-control"), "no-cache");
     assert.match(serviceWorker.headers.get("content-type") ?? "", /^application\/javascript\b/);
+
+    const push = await fetch(`${baseUrl}/air-push.js`, { redirect: "manual" });
+    assert.equal(push.status, 200);
+    assert.equal(push.headers.get("cache-control"), "no-cache");
+    assert.equal(push.headers.get("service-worker-allowed"), "/app/_push/");
+    assert.match(push.headers.get("content-type") ?? "", /^application\/javascript\b/);
+    assert.match(await push.text(), /addEventListener\('push'/);
+    assert.equal(serviceWorker.headers.get("service-worker-allowed"), null);
+    for (const path of ["/app/_push", "/app/_push/", "/app/_push/a/settings", "/app/%5Fpush%2Fa/settings"]) {
+      const reserved = await fetch(`${baseUrl}${path}`, { redirect: "manual" });
+      assert.equal(reserved.status, 404, path);
+      assert.doesNotMatch(await reserved.text(), /Pi Air preview/, path);
+    }
 
     const manifest = await fetch(`${baseUrl}/manifest.webmanifest`);
     assert.equal(manifest.status, 200);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { decodePairOk, encodePairRequest } from '@pi-air/protocol/control';
+import { CONTROL_VERSION, decodePairOk, encodePairRequest } from '@pi-air/protocol/control';
 import { controlRoute } from '../../relay/test/client.mjs';
 import { Client, eventually, fixture, pair, subscribe } from './fixture.mjs';
 import { hostRelayTunnel } from './relay-ack-gate.mjs';
@@ -26,7 +26,7 @@ test('真实 Host 只在持久 ACL 确认且连接、代次、revision 均匹配
   assert.equal(target.device_id, f.device);
   const header = controlRoute(f.device, target.control_runtime_id, 'empty');
   const packet = { ...header, purpose: 'pairing', pair_attempt_id: target.pair_attempt_id,
-    ct: encodePairRequest({ type: 'pair_request', control_version: 1, request_id: resolveId, code }) };
+    ct: encodePairRequest({ type: 'pair_request', control_version: CONTROL_VERSION, request_id: resolveId, code }) };
   const result = (frame) => frame.type === 'route' && frame.purpose === 'pairing';
   assert.equal(await c.route(packet), 'accepted');
   const { host, value } = await eventually(() => pending[0]);
@@ -41,7 +41,7 @@ test('真实 Host 只在持久 ACL 确认且连接、代次、revision 均匹配
   await assert.rejects(c.next(result, 200), /frame timeout/);
   host.send(JSON.stringify(value));
   const reply = decodePairOk((await c.next(result)).ct);
-  assert.deepEqual(reply, { type: 'pair_ok', control_version: 1, in_reply_to: resolveId, device_id: f.device, hostname: expectedHostname });
+  assert.deepEqual(reply, { type: 'pair_ok', control_version: CONTROL_VERSION, in_reply_to: resolveId, device_id: f.device, hostname: expectedHostname });
   assert.equal(await c.route(packet), 'accepted');
   assert.deepEqual(decodePairOk((await c.next(result)).ct), reply);
   assert.equal(f.state().aclRevision, 1);
@@ -52,7 +52,7 @@ test('真实 Host 只在持久 ACL 确认且连接、代次、revision 均匹配
   const short = await c.next('pairing_target');
   assert.ok(short.pair_attempt_id);
   const shortPacket = { ...packet, pair_attempt_id: short.pair_attempt_id,
-    ct: encodePairRequest({ type: 'pair_request', control_version: 1, request_id: shortId, code: shortCode }) };
+    ct: encodePairRequest({ type: 'pair_request', control_version: CONTROL_VERSION, request_id: shortId, code: shortCode }) };
   assert.equal(await c.route(shortPacket), 'accepted');
   assert.equal(decodePairOk((await c.next(result)).ct).in_reply_to, shortId);
   await eventually(() => Date.now() >= expires_at);

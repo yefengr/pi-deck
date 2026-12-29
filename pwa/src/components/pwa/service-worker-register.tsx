@@ -5,6 +5,7 @@ import { createOperationNotificationController, type OperationNotificationContro
 import { PwaRuntimeNoticePortal } from "@/components/pwa/pwa-app-shell";
 import { refreshPwaApp } from "@/lib/pwa/service-worker-update";
 import { useI18n } from "@/lib/i18n";
+import { isPushPath } from "@/release/resource-paths";
 import { presenceProps, usePresence } from "./use-presence";
 
 const DEV_SW_CLEANUP_KEY = "pi-air-dev-sw-cleanup-v1";
@@ -142,7 +143,10 @@ function ServiceWorkerRegisterContent({ notifications }: { notifications: Operat
     if (process.env.NODE_ENV !== "production") {
       if (!sessionStorage.getItem(DEV_SW_CLEANUP_KEY) && "serviceWorker" in navigator) {
         sessionStorage.setItem(DEV_SW_CLEANUP_KEY, "1");
-        void navigator.serviceWorker.getRegistrations().then((registrations) => Promise.all(registrations.map((current) => current.unregister())))
+        // 保留开发清理，但不触碰通知的专用注册和订阅。
+        void navigator.serviceWorker.getRegistrations().then((registrations) => Promise.all(registrations
+          .filter((current) => !isPushPath(new URL(current.scope).pathname))
+          .map((current) => current.unregister())))
           .then(() => typeof caches === "undefined" ? [] : caches.keys())
           .then((keys) => Promise.all(keys.filter((key) => key.startsWith("pi-air-")).map((key) => caches.delete(key))));
       }

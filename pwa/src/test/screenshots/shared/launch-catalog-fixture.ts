@@ -18,7 +18,7 @@ const commands: LaunchWireCommand[] = [
 /** 只模拟配对电脑已列出的项目，不创建槽位或接入 Session。 */
 export function replyWithLaunchCatalog(request: ControlRequest, projectIds: readonly string[], projectDefault?: ProjectModelChoice): ControlResponse | undefined {
   if (request.type !== "inspect_project_launch" && request.type !== "list_project_models" && request.type !== "list_project_commands") return;
-  const header = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id };
+  const header = { control_version: 2 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id };
   if (!projectIds.includes(request.project_id)) {
     return { ...header, type: `${request.type}_result`, status: "error", error: { code: "project_unavailable" } };
   }

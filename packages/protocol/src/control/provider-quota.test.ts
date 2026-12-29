@@ -4,7 +4,7 @@ import { decodeOuter, encodeOuter } from '../outer/codec.js';
 import { MAX_ROUTE_TOKEN_CHARS } from '../outer/fields.js';
 import { LIMITS } from '../outer/limits.js';
 import {
-  controlEventFitsRelayFrame, controlEventSchema, decodeControlEvent, decodeControlResponse,
+  CONTROL_VERSION, controlEventFitsRelayFrame, controlEventSchema, decodeControlEvent, decodeControlResponse,
   encodeControlEvent, encodeControlResponse, providerQuotaSchema, quotaFailureReasonSchema,
   QUOTA_SUBSCRIPTION_LEASE_MS, QUOTA_SUBSCRIPTION_RENEW_MS,
   type ProviderQuota, type ProviderQuotaEvent,
@@ -13,7 +13,7 @@ import {
 const uuid = (n: number) => `10000000-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
 const token = 'x'.repeat(MAX_ROUTE_TOKEN_CHARS);
 const head = {
-  type: 'provider_quota', control_version: 1, target_channel_id: token,
+  type: 'provider_quota', control_version: CONTROL_VERSION, target_channel_id: token,
   subscription_id: uuid(1), project_id: uuid(2), group_id: uuid(3), sequence: 1,
 } as const;
 const quotaHead = { id: uuid(4), name: '测试' };
@@ -36,7 +36,7 @@ test('额度事件独立往返，不能作为 ControlResponse 解码，回执也
     expect(() => decodeControlResponse(ct)).toThrow();
   }
   const receipt = encodeControlResponse({
-    type: 'provider_manage_result', control_version: 1, target_channel_id: head.target_channel_id,
+    type: 'provider_manage_result', control_version: CONTROL_VERSION, target_channel_id: head.target_channel_id,
     in_reply_to: 'request', status: 'ok', result: { quotaSubscriptionId: head.subscription_id },
   });
   expect(() => decodeControlEvent(receipt)).toThrow();
@@ -47,7 +47,7 @@ test('额度事件独立往返，不能作为 ControlResponse 解码，回执也
 test('事件头、更新、额度条目和额度值均拒绝额外字段', () => {
   for (const event of [
     { ...closed, request_id: 'request' },
-    { ...closed, control_version: 2 },
+    { ...closed, control_version: 1 },
     { ...closed, target_channel_id: 'bad token' },
     { ...closed, target_channel_id: token + 'x' },
     { ...closed, subscription_id: 'bad uuid' },

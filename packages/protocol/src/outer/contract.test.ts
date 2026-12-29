@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { decodeOuter, encodeOuter, LIMITS, PROTOCOL_VERSION, type HostRoute, type OwnerRoute } from './index.js';
-import { decodeControlRequest, decodePairOk, encodeControlRequest, encodeControlResponse, encodePairOk, MAX_CONTROL_PAGE_ITEMS, matchesControlResponse } from '../control/index.js';
+import { CONTROL_VERSION, decodeControlRequest, decodePairOk, encodeControlRequest, encodeControlResponse, encodePairOk, MAX_CONTROL_PAGE_ITEMS, matchesControlResponse } from '../control/index.js';
 import { decodeClientFrameV2 } from '../session/index.js';
 
 const owner = 'AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=';
@@ -9,7 +9,7 @@ const uuid = (seq: number) => `10000000-0000-4000-8000-${String(seq).padStart(12
 const control = { kind: 'control', control_runtime_id: uuid(1) } as const;
 const session = { kind: 'session', endpoint_id: uuid(2), runtime_instance_id: uuid(3) } as const;
 const route: OwnerRoute = { type: 'route', device_id: device, purpose: 'control', target: control, route_id: 'r1', traffic_class: 'control', ct: 'opaque text, not an inner payload' };
-const start = { type: 'start_slot', control_version: 1, request_id: 'req', channel_id: 'tab-x', project_id: uuid(4) } as const;
+const start = { type: 'start_slot', control_version: CONTROL_VERSION, request_id: 'req', channel_id: 'tab-x', project_id: uuid(4) } as const;
 const parse = (direction: Parameters<typeof decodeOuter>[0], frame: unknown) => decodeOuter(direction, JSON.stringify(frame));
 const length = (text: string) => new TextEncoder().encode(text).length;
 
@@ -25,7 +25,7 @@ test('hello accepts only Outer 4 and rejects unknown role, fields, and noncanoni
   }
 });
 
-const versions = { control_version: 1, session_version: 2 };
+const versions = { control_version: CONTROL_VERSION, session_version: 2 };
 const discovery = { ...versions, host_build: 0 };
 const offline = { type: 'device_state', device_id: device, online: false };
 const unresolved = { type: 'pairing_target', in_reply_to: 'req', found: false };
@@ -55,6 +55,8 @@ test('discovery metadata is mandatory, integer-bounded and limited to visible br
     }
   }
   expect(() => parse('relayToOwner', { ...target, ...discovery })).toThrow();
+  const historicalTarget = { ...target, control_version: 1, session_version: 2 };
+  expect(parse('relayToOwner', historicalTarget)).toEqual(historicalTarget);
 });
 
 test('authentication preserves canonical nonce/sig, sizes and directions', () => {
@@ -95,11 +97,11 @@ test('target, purpose and reserved lane cannot be mixed', () => {
 
 test('only the control domain accepts control requests and no remote filesystem commands', () => {
   expect(decodeControlRequest(encodeControlRequest(start))).toEqual(start);
-  for (const extra of [{ path: '/fixture' }, { command: 'fixture' }, { type: 'revoke' }, { control_version: 2 }, { type: 'stop_slot', slot_id: 'not-uuid', runtime_instance_id: uuid(3) }]) {
+  for (const extra of [{ path: '/fixture' }, { command: 'fixture' }, { type: 'revoke' }, { control_version: 1 }, { type: 'stop_slot', slot_id: 'not-uuid', runtime_instance_id: uuid(3) }]) {
     expect(() => decodeControlRequest(btoa(JSON.stringify({ ...start, ...extra })))).toThrow();
   }
   expect(() => decodeClientFrameV2(start)).toThrow();
-  const pair = { type: 'pair_ok', control_version: 1, in_reply_to: 'pair', device_id: device } as const;
+  const pair = { type: 'pair_ok', control_version: CONTROL_VERSION, in_reply_to: 'pair', device_id: device } as const;
   expect(decodePairOk(encodePairOk(pair))).toEqual(pair);
   expect(() => decodePairOk(btoa(JSON.stringify({ ...pair, session_name: 'not a device field' })))).toThrow();
   expect(() => decodeControlRequest(encodePairOk(pair))).toThrow();
@@ -128,7 +130,7 @@ test('complete encoded up/down envelope sizes include UTF-8, escaping and the de
 });
 
 test('a full project and slot page of bounded items fits the encoded 64 KiB route', () => {
-  const common = { control_version: 1, in_reply_to: 'r'.repeat(96), target_channel_id: 'c'.repeat(96), status: 'ok' } as const;
+  const common = { control_version: CONTROL_VERSION, in_reply_to: 'r'.repeat(96), target_channel_id: 'c'.repeat(96), status: 'ok' } as const;
   const projects = Array.from({ length: MAX_CONTROL_PAGE_ITEMS }, (_, i) => ({ project_id: uuid(i + 20), name: '测'.repeat(32) }));
   const slots = projects.map(({ project_id }, i) => ({ slot_id: uuid(i + 60), session_id: uuid(i + 90), project_id, state: 'unknown' as const }));
   for (const ct of [
@@ -145,7 +147,7 @@ test('a full project and slot page of bounded items fits the encoded 64 KiB rout
 test('a response settles only the matching device, generation, request and channel', () => {
   const routeBinding = { device_id: device, control_runtime_id: uuid(1), request_id: 'req', channel_id: 'tab-x' };
   const expected = { ...routeBinding };
-  const response = { type: 'start_slot_result', status: 'error', control_version: 1, in_reply_to: 'req', target_channel_id: 'tab-x', error: { code: 'capacity' } } as const;
+  const response = { type: 'start_slot_result', status: 'error', control_version: CONTROL_VERSION, in_reply_to: 'req', target_channel_id: 'tab-x', error: { code: 'capacity' } } as const;
   expect(matchesControlResponse(expected, routeBinding, response)).toBe(true);
   expect(matchesControlResponse(expected, { ...routeBinding, device_id: owner }, response)).toBe(false);
   expect(matchesControlResponse(expected, { ...routeBinding, control_runtime_id: uuid(2) }, response)).toBe(false);

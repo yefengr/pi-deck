@@ -166,7 +166,7 @@ test('真实运行代只提供原生叶和当前工具预览，完成后不返�
       assert.partialDeepStrictEqual(frame, { type: 'tool_details_chunk', in_reply_to: open.id, target_channel_id: open.channel_id, final: true });
       return JSON.parse(Buffer.from(frame.data_base64, 'base64').toString());
     });
-    const result = await executeControl(w.ctx, ownerId, { type: 'session_resource', control_version: 1, request_id: randomUUID(),
+    const result = await executeControl(w.ctx, ownerId, { type: 'session_resource', control_version: 2, request_id: randomUUID(),
       slot_id, session_id, channel_id: open.channel_id, frame: open }, connection.signal, async event => {
       assert.partialDeepStrictEqual(event, { type: 'session_resource_event', slot_id, session_id, target_channel_id: open.channel_id });
       details.push(event.frame);
@@ -222,7 +222,7 @@ test('真实撤回先作废等待 ACK 的旧详情，保留分支的工具可重
     const open = sessionFrame(w.slot, 'tool_details_open', {
       leaf_id: kept.end.leaf_id, group_id: partial.group_id, tool_ref: partial.tool_ref,
     });
-    const request = (frame, push) => executeControl(w.ctx, ownerId, { type: 'session_resource', control_version: 1,
+    const request = (frame, push) => executeControl(w.ctx, ownerId, { type: 'session_resource', control_version: 2,
       request_id: randomUUID(), slot_id, session_id, channel_id: open.channel_id, frame }, connection.signal, push);
     const old = [];
     assert.equal((await request(open, async event => { old.push(event.frame); return ack.promise; })).status, 'ok');

@@ -29,7 +29,7 @@ export function readTimelinePreview(target: TimelinePreviewTarget, mode: "live" 
 
 type Bookmark = ReadingPosition & { following: false };
 type Landing = { saved: Bookmark; preserve: boolean; head?: number };
-type Pending = { visible: boolean; saved?: ReadingPosition; events: TimelineEvent[] };
+type Pending = { generation: number; visible: boolean; saved?: ReadingPosition; events: TimelineEvent[] };
 type Connection = { loader: TimelineHistoryLoader; head: number; mismatch: () => void; current: () => boolean };
 
 /** 重进只恢复最新连续段里的近处位置。已在屏幕上阅读的同一会话不受两屏限制。 */
@@ -41,6 +41,7 @@ export class TimelineReadingWindow {
   private previewVisible = false;
   private restoring = false;
   private uncertain = false;
+  private generation = 0;
 
   constructor(private runtime: TimelineRuntime, private viewport: TimelineViewport, private setUncertain: (value: boolean) => void) {}
 
@@ -83,6 +84,14 @@ export class TimelineReadingWindow {
     if (this.uncertain) this.setUncertain(this.uncertain = false);
   };
 
+  /** 仅放弃被点击会话的书签和已取出的恢复计划。后续手动阅读仍由普通视口接管。 */
+  forceLatest = (key: string) => {
+    this.positions.set(key, null);
+    if (!this.target || positionKey(this.target) !== key) return;
+    this.generation++;
+    this.latest();
+  };
+
   latest = () => {
     this.landing = undefined;
     this.viewport.showLatest();
@@ -112,7 +121,7 @@ export class TimelineReadingWindow {
     const saved = invalidated ? undefined : this.landing?.saved ?? (visible ? this.capture(events) ?? undefined : this.positions.get(positionKey(scope)));
     this.target = scope;
     this.restoring = true;
-    return { visible, saved, events };
+    return { generation: this.generation, visible, saved, events };
   }
 
   /** 同一页面重连时保留已在读的正文。只从新末段向前补到已核对的重叠事件，不靠向下滚动填洞。 */
@@ -124,6 +133,7 @@ export class TimelineReadingWindow {
       this.viewport.reset();
       return true;
     }
+    if (pending.generation !== this.generation) return true;
     const { events, visible } = pending;
     const saved = visible && !this.landing ? this.capture(events) : pending.saved;
     if (!saved || saved.following || !saved.anchorEvent) return true;
@@ -150,6 +160,7 @@ export class TimelineReadingWindow {
       }
     }
     // 补齐期间也允许往回读或点「最新」，以交接时的手势为准。
+    if (pending.generation !== this.generation) return true;
     const final = preserve ? this.capture(events) : saved;
     if (final && !final.following) this.landing = { saved: final, preserve, head: connection.head };
     return true;

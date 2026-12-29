@@ -14,14 +14,14 @@ test("decodes strict Outer 4 owner challenge and discovery frames", () => {
     device_id: deviceId,
     online: true,
     control_runtime_id: runtimeId,
-    control_version: 1, session_version: 2, host_build: 0,
+    control_version: 2, session_version: 2, host_build: 0,
     endpoints: [{
       endpoint_id: "11111111-1111-4111-8111-111111111111",
       runtime_instance_id: runtimeId,
       metadata: { name: "daemon", started_at: 1, working: true },
     }],
   });
-  expect(frame).toMatchObject({ type: "device_state", control_version: 1, session_version: 2, host_build: 0 });
+  expect(frame).toMatchObject({ type: "device_state", control_version: 2, session_version: 2, host_build: 0 });
   const old = { ...frame } as Record<string, unknown>;
   delete old.control_version; delete old.session_version; delete old.host_build;
   expectOuterCode(() => parseRelayFrame(old), "schema");

@@ -7,6 +7,7 @@ import {
   openPwaDatabase,
   PwaDatabase,
   removePwaDeviceData,
+  savePairedDevice,
   RELAY_SETTING,
   type PwaTimelineEventRecord,
   type PwaTimelineSessionRecord,
@@ -36,6 +37,19 @@ function timelineRecord(deviceId: string): PwaTimelineEventRecord {
     },
   };
 }
+
+test("re-pairing at the same instant or after a clock rollback advances the persisted pairing stamp", async () => {
+  const db = await openPwaDatabase();
+  const deviceId = btoa("a".repeat(32));
+  const device = { id: makePwaDeviceId(deviceId), deviceId, relayUrl: "ws://127.0.0.1", pairedAt: new Date(1000).toISOString() };
+  try {
+    await db.devices.put(device);
+    await savePairedDevice(device);
+    expect((await db.devices.get(device.id))?.pairedAt).toBe(new Date(1001).toISOString());
+    await savePairedDevice({ ...device, pairedAt: new Date(900).toISOString() });
+    expect((await db.devices.get(device.id))?.pairedAt).toBe(new Date(1002).toISOString());
+  } finally { await db.devices.delete(device.id); }
+});
 
 test("creates stable device and endpoint keys without room aliases", () => {
   const device = "ER0CaBbQVX";

@@ -75,6 +75,19 @@ describe("versioned shell worker", () => {
     expect(await load("/app-settings", { mode: "navigate" })).toBeUndefined();
   });
 
+  it("leaves the push script and reserved navigations to the browser even with an offline shell", async () => {
+    const { load, open, dispatch, network, skipWaiting } = await harness();
+    await (await open("pi-air-release-shell")).put("/app", shellResponse());
+    for (const path of ["/app/_push", "/app/_push/", "/app/_push/key/", "/app/%5fpush%2fkey/", "/air-push.js"]) {
+      expect(await load(path, { mode: "navigate" })).toBeUndefined();
+      expect(await load(path)).toBeUndefined();
+    }
+    await dispatch("message", { source: { ...page, url: `${origin}/app/_push/key/` }, data: { type: "SKIP_WAITING" } });
+    expect(skipWaiting).not.toHaveBeenCalled();
+    expect(network).not.toHaveBeenCalled();
+    expect(await (await load("/app/_push-other", { mode: "navigate" }))?.text()).toBe(shell);
+  });
+
   it.each(["/icon.svg", "/app-icon-192.png", "/manifest.webmanifest"])("does not overwrite %s with HTML fallbacks", async url => {
     const { network, load, open } = await harness();
     await (await open("pi-air-release-shell")).put(url, new Response("previous"));

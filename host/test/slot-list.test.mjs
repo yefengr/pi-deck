@@ -6,7 +6,7 @@ import { executeControl } from '../dist/daemon/control.js';
 const id = (index) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
 const project_id = id(100);
 const owner = Buffer.alloc(32, 1).toString('base64');
-const request = { type: 'list_slots', request_id: 'request', channel_id: 'channel', control_version: 1 };
+const request = { type: 'list_slots', request_id: 'request', channel_id: 'channel', control_version: 2 };
 const listedIds = (page) => page.result.items.map((slot) => slot.slot_id);
 
 function world(slots, creation) {

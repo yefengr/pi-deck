@@ -3,6 +3,7 @@ import type { AgentSession, ExtensionError } from '@earendil-works/pi-coding-age
 import { WorkspaceActivity } from './workspace-activity.js';
 
 type Child = { promise?: Promise<void> };
+type Preflight = NonNullable<NonNullable<Parameters<AgentSession['prompt']>[1]>['preflightResult']>;
 type Run = {
   invocationName: string;
   children: Set<Child>;
@@ -19,6 +20,7 @@ export type CommandDisposition = 'handled' | 'unknown' | 'failed' | 'unsupported
 export class ExtensionCommandRun {
   private readonly scope = new AsyncLocalStorage<Scope>();
   private active?: Run;
+  private readonly rejected = new WeakSet<Preflight>();
   readonly activity: WorkspaceActivity;
 
   constructor(private readonly session: AgentSession) {
@@ -32,9 +34,19 @@ export class ExtensionCommandRun {
       // SDK 在 settled 阶段可以延迟调用 prompt；回放时不会再经过 sendUserMessage。
       const context = this.scope.getStore();
       if (context && !this.isCurrent(context.run)) return Promise.resolve();
-      return this.activity.track(() => prompt.apply(session, args));
+      return this.activity.track(() => {
+        const original = prompt.apply(session, args);
+        const preflight = args[1]?.preflightResult;
+        // 只给原 SDK 调用的 Promise 拒绝作证。外层锁、会话准备或回执异常不能冒充启动失败。
+        if (preflight) void original.catch(error => {
+          if (error?.name !== 'AbortError') this.rejected.add(preflight);
+        });
+        return original;
+      });
     };
   }
+
+  rejectedPrompt(callback: Preflight): boolean { return this.rejected.has(callback); }
 
   get isCancelling(): boolean { return this.active?.cancelled === true; }
   cancel(): void { if (this.active) this.active.cancelled = true; }

@@ -36,6 +36,37 @@ export function matchesControlResponse(
   );
 }
 
+/** 必须与外层路由匹配一起使用；核对通知回包的类型和请求资源。 */
+export function matchesNotificationResponse(request: ControlRequest, response: ControlResponse): boolean {
+  if (response.in_reply_to !== request.request_id || response.target_channel_id !== request.channel_id) return false;
+  switch (request.type) {
+    case "notification_binding": {
+      if (response.type !== "notification_binding_result") return false;
+      if (response.status === "error" || request.operation.kind === "get") return true;
+      const operation = request.operation;
+      return response.result.pairing_id === operation.pairing_id && (operation.kind === "put"
+        ? response.result.binding_id === operation.binding_id && response.result.key_id === operation.key_id
+        : response.result.binding_id === undefined);
+    }
+    case "page_activity":
+      return response.type === "page_activity_result" && (response.status === "error" || request.pairing_id === undefined
+        || response.result.pairing_id === request.pairing_id);
+    case "completion_list": {
+      if (response.type !== "completion_list_result") return false;
+      const ids = request.slot_ids;
+      return response.status === "error" || ids === undefined || (response.result.next_cursor === undefined
+        && response.result.items.every((item) => ids.includes(item.slot_id)));
+    }
+    case "completion_read":
+      return response.type === "completion_read_result" && (response.status === "error"
+        // 过期读回执可返回同会话当前记录，所以不能强制匹配旧 result_id 或修订。
+        || (response.result.items.length <= 1 && response.result.next_cursor === undefined
+          && response.result.items.every((item) => item.slot_id === request.slot_id && item.session_id === request.session_id)));
+    default:
+      return false;
+  }
+}
+
 /** 必须与外层路由匹配一起使用；成功回包还须核对内层请求与资源。 */
 export function matchesSessionResourceResponse(
   request: Extract<ControlRequest, { type: "session_resource" }>,

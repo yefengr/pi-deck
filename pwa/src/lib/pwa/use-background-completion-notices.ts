@@ -1,130 +1,101 @@
-import { useCallback, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import type { CompletionRecord } from "@pi-air/protocol/control";
 import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
-import { BackgroundCompletionNotices, type BackgroundCompletionInput, type BackgroundCompletionNoticeSets } from "./background-completion-notices";
-import { chatFooterOf } from "./chat-footer-space";
-import type { PwaDeviceRecord } from "./db";
-import { projectTimeline } from "./timeline-presentation";
+import { workspaceSessionKey } from "./active-selection-keys";
+import { BackgroundCompletionNotices, type BackgroundCompletionInput, type BackgroundCompletionNoticeSets, type CompletionSelection } from "./background-completion-notices";
+import { completionIntentStore } from "./completion-read-intents";
+import { matchingCompletionEnd, replySelectors, usesStandaloneCompletionMarker, visibleCompletionElement } from "./completion-visibility";
 import type { TimelineViewItem } from "./timeline-runtime";
 import { TIMELINE_GEOMETRY_EVENT } from "./timeline-viewport-observers";
+import type { UnifiedSessions } from "./use-unified-sessions";
+import { usePageActivity } from "./use-page-activity";
 
-type CompletionInput = Omit<BackgroundCompletionInput, "devices"> & {
-  devices: readonly PwaDeviceRecord[];
+type CompletionInput = BackgroundCompletionInput & Pick<UnifiedSessions, "getControlClient" | "deviceReads"> & {
   viewingKey: string | null;
   items: readonly TimelineViewItem[];
   listRef: { current: HTMLDivElement | null };
+  selected: CompletionSelection | null;
 };
 
-type CompletionNotices = BackgroundCompletionNoticeSets & { noteReply: (key: string, event: TimelineEvent) => void };
-type RunEnd = Extract<TimelineEvent, { kind: "run_end" }>;
+type CompletionNotices = BackgroundCompletionNoticeSets & {
+  noteReply: (key: string, event: TimelineEvent) => void;
+  completion: CompletionRecord | null;
+  markerRef: RefObject<HTMLElement | null>;
+  noteNotificationClick: (clickedAt: number) => void;
+};
 
-function visibleRow(list: HTMLDivElement, row: HTMLElement): boolean {
-  if (row.closest("[hidden], [aria-hidden='true'], [inert]") || getComputedStyle(row).visibility !== "visible"
-    || row.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) return false;
-  const view = window.visualViewport;
-  const listBounds = list.getBoundingClientRect();
-  const box = row.getBoundingClientRect();
-  const top = Math.max(listBounds.top, box.top, view?.offsetTop ?? 0);
-  const bottom = Math.min(listBounds.bottom, box.bottom, (view?.offsetTop ?? 0) + (view?.height ?? window.innerHeight));
-  const left = Math.max(listBounds.left, box.left, view?.offsetLeft ?? 0);
-  const right = Math.min(listBounds.right, box.right, (view?.offsetLeft ?? 0) + (view?.width ?? window.innerWidth));
-  if (top >= bottom || left >= right) return false;
-  const x = (left + right) / 2;
-  const footer = chatFooterOf(list)?.getBoundingClientRect();
-  const visibleBottom = footer && x >= footer.left && x < footer.right && top < footer.bottom ? Math.min(bottom, footer.top) : bottom;
-  if (top >= visibleBottom) return false;
-  // 浮层可能盖住列表但不改变它的滚动几何；只在可见交叉区确实命中回复时确认已读。
-  return row.contains(document.elementFromPoint(x, (top + visibleBottom) / 2));
-}
-
-function replySelectors(events: readonly TimelineEvent[], end: RunEnd): string[] {
-  const turn = CSS.escape(end.group_id);
-  const completionSelector = `[data-viewport-completion=${turn}]`;
-  const endIndex = events.indexOf(end);
-  // 即使失败行在缺口另一侧，也不能把这轮中断当成一般正文结束。
-  const interruptedAfterFailure = end.status === "interrupted" && events.some((event, index) =>
-    index < endIndex && event.kind === "provider_error" && event.group_id === end.group_id);
-  let nextSeq = end.event_seq;
-  let hasProcess = false;
-  for (let i = endIndex - 1; i >= 0; i--) {
-    const event = events[i]!;
-    if (nextSeq !== undefined && event.event_seq !== nextSeq - 1) return [];
-    nextSeq = event.event_seq;
-    if (event.kind === "run_end") break;
-    if (event.group_id !== end.group_id) continue;
-    if (event.kind === "provider_error") {
-      // 失败必须能从正式结束连续回溯到对应的那次尝试，不能由同组更早的正文或错误代替。
-      if (end.status === "error") return end.event_seq === undefined ? [] : [`.pwa-message.provider_error[data-viewport-row=${CSS.escape(event.event_id)}]`];
-      if (end.status === "interrupted") return end.event_seq === undefined ? [] : [completionSelector];
-      // 成功轮只认最后一次失败之后的回复或过程。
-      break;
-    }
-    if (event.kind === "tool") hasProcess = true;
-    if (event.kind !== "assistant") continue;
-    if (end.status === "error") return [];
-    if (interruptedAfterFailure) continue;
-    const projected = projectTimeline([{ kind: "event", event }]).entries;
-    const reply = projected.flatMap(entry => entry.kind === "text"
-      ? [`.pwa-message.assistant:not(.partial)[data-viewport-turn=${turn}][data-viewport-row=${CSS.escape(entry.key)}]`] : []);
-    if (reply.length) return reply;
-    if (projected.length) hasProcess = true;
-  }
-  // 只有过程的轮次没有正文行；正式结束标记是现有时间线对应这轮的可见结尾。
-  return hasProcess && end.status !== "error" && !interruptedAfterFailure ? [completionSelector] : [];
-}
-
-export function useBackgroundCompletionNotices({ ownerId, devices, sessions, viewingKey, items, listRef }: CompletionInput): CompletionNotices {
-  const [notices] = useState(() => new BackgroundCompletionNotices());
+export function useBackgroundCompletionNotices({ ownerId, devices, sessions, viewingKey, items, listRef,
+  selected, getControlClient, deviceReads }: CompletionInput): CompletionNotices {
+  const [notices] = useState(() => new BackgroundCompletionNotices(completionIntentStore));
   const completed = useSyncExternalStore(notices.subscribe, notices.getSnapshot, notices.getSnapshot);
-  const noteReply = useCallback((key: string, event: TimelineEvent) => { notices.noteReply(key, event); }, [notices]);
-  const events = useMemo(() => {
-    if (!viewingKey) return [];
-    const sessionId = viewingKey.split("\0")[2];
-    return items.flatMap(item => item.kind === "event" && item.event.session_id === sessionId ? [item.event] : []);
-  }, [items, viewingKey]);
-  useLayoutEffect(() => { notices.update({ ownerId, devices, sessions }); }, [devices, notices, ownerId, sessions]);
+  const { active, sample, noteNotificationClick } = usePageActivity(notices.report, notices.refresh);
+  const markerRef = useRef<HTMLElement>(null);
+  const getClientRef = useRef(getControlClient);
+  const getClient = useCallback((deviceId: string) => getClientRef.current(deviceId), []);
+  const denied = useMemo(() => new Set([...deviceReads].filter(([, read]) => read.error === "unauthorized"
+    || read.slotError === "unauthorized" || read.projectError === "unauthorized").map(([id]) => id)), [deviceReads]);
+
+  const { deviceId, slotId, sessionId } = selected ?? {};
+  const selection = useMemo(() => deviceId && slotId && sessionId ? { deviceId, slotId, sessionId } : null, [deviceId, slotId, sessionId]);
+  const selectedKey = selection && workspaceSessionKey(selection.deviceId, selection.slotId, selection.sessionId);
+  const completion = selectedKey ? completed.records.get(selectedKey) ?? null : null;
+  const noteReply = useCallback((key: string, event: TimelineEvent) => {
+    if (event.kind !== "run_end") return;
+    const [device, slot, session] = key.split("\0");
+    if (device && slot && session === event.session_id && key === workspaceSessionKey(device, slot, session)) notices.refresh(device);
+  }, [notices]);
+  const selectors = useMemo(() => {
+    if (!completion?.unread || completion.kind !== "run" || completion.empty || !viewingKey || viewingKey !== selectedKey) return [];
+    const events = items.flatMap(item => item.kind === "event" && item.event.session_id === completion.session_id ? [item.event] : []);
+    const end = matchingCompletionEnd(events, completion);
+    return end ? replySelectors(events, end) : [];
+  }, [completion, items, selectedKey, viewingKey]);
+
   useLayoutEffect(() => {
-    const list = listRef.current;
-    if (!viewingKey || !events.length || !list) return;
-    // 记录已核实时间线的边界；无需为没有提醒的正文安装观察器。
-    notices.matchingEnd(viewingKey, events);
-    if (!completed.completedSessionKeys.has(viewingKey)) return;
+    getClientRef.current = getControlClient;
+    notices.update({ ownerId, devices, sessions }, getClient, denied, sample);
+  }, [denied, devices, getClient, getControlClient, notices, ownerId, sample, sessions]);
+  useLayoutEffect(() => () => notices.close(), [notices]);
+  useLayoutEffect(() => {
+    if (!active || !selection || !completion?.unread) return;
+    const standalone = usesStandaloneCompletionMarker(completion);
+    if (!standalone && !selectors.length) return;
     let frame: number | undefined;
-    let previousEnd: RunEnd | undefined;
-    let selectors: string[] = [];
     const check = () => {
       frame = undefined;
-      if (document.hidden || listRef.current !== list || !list.isConnected || list.hasAttribute("data-preparing")) return;
-      const end = notices.matchingEnd(viewingKey, events);
-      if (!end) return;
-      if (end !== previousEnd) {
-        previousEnd = end;
-        selectors = replySelectors(events, end);
-      }
-      const visible = selectors.some(selector => {
-        const row = list.querySelector<HTMLElement>(selector);
-        return row !== null && visibleRow(list, row);
-      });
-      if (visible) notices.acknowledge(viewingKey, end);
+      // 休眠恢复和失焦可能先于 React 提交，同一帧再次核实实际窗口活动。
+      if (!sample().active) return;
+      const list = listRef.current;
+      const marker = markerRef.current;
+      const visible = standalone ? marker !== null && marker.dataset.completionId === completion.result_id
+        && marker.dataset.completionRevision === String(completion.revision) && visibleCompletionElement(marker, list)
+        : list?.isConnected && selectors.some(selector => {
+          const row = list.querySelector<HTMLElement>(selector);
+          return row !== null && visibleCompletionElement(row, list);
+        });
+      if (visible) notices.acknowledge(selection, completion);
     };
     const schedule = () => { frame ??= requestAnimationFrame(check); };
-    const listEvents = ["scroll", TIMELINE_GEOMETRY_EVENT, "transitionend", "animationend"];
-    for (const type of listEvents) list.addEventListener(type, schedule, { passive: true });
-    const prepare = new MutationObserver(schedule);
-    prepare.observe(list, { attributes: true, attributeFilter: ["data-preparing"] });
-    document.addEventListener("visibilitychange", schedule);
-    window.visualViewport?.addEventListener("resize", schedule);
-    window.visualViewport?.addEventListener("scroll", schedule);
+    // Portal、侧栏和没有 MessageList 的故障提示也可能在不滚动列表时进入或退出可见区。
+    const observer = new MutationObserver(schedule);
+    observer.observe(document.body, { subtree: true, childList: true, attributes: true,
+      attributeFilter: ["class", "style", "aria-hidden", "hidden", "inert", "open", "data-preparing", "data-completion-id", "data-completion-revision"] });
+    const events = ["scroll", TIMELINE_GEOMETRY_EVENT, "transitionend", "transitioncancel", "animationend", "animationcancel"];
+    for (const event of events) document.addEventListener(event, schedule, { capture: true, passive: true });
+    const viewport = window.visualViewport;
+    viewport?.addEventListener("resize", schedule);
+    viewport?.addEventListener("scroll", schedule);
     window.addEventListener("resize", schedule);
     schedule();
     return () => {
       if (frame !== undefined) cancelAnimationFrame(frame);
-      for (const type of listEvents) list.removeEventListener(type, schedule);
-      prepare.disconnect();
-      document.removeEventListener("visibilitychange", schedule);
-      window.visualViewport?.removeEventListener("resize", schedule);
-      window.visualViewport?.removeEventListener("scroll", schedule);
+      observer.disconnect();
+      for (const event of events) document.removeEventListener(event, schedule, true);
+      viewport?.removeEventListener("resize", schedule);
+      viewport?.removeEventListener("scroll", schedule);
       window.removeEventListener("resize", schedule);
     };
-  }, [completed.completedSessionKeys, events, listRef, notices, ownerId, viewingKey]);
-  return { ...completed, noteReply };
+  }, [active, completion, listRef, notices, sample, selection, selectors]);
+  return { completedSessionKeys: completed.completedSessionKeys, completedDeviceIds: completed.completedDeviceIds,
+    noteReply, completion, markerRef, noteNotificationClick };
 }

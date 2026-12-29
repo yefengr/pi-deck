@@ -1,7 +1,9 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { afterEach, expect, test, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
+import type { CompletionRecord } from "@pi-air/protocol/control";
+import type { ControlClient } from "../control/control-client";
 import { MessageList } from "@/components/pwa/message-list";
 import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 import { renderPwa } from "@/test/browser/render";
@@ -31,7 +33,8 @@ function reply(group: string, seq: number, text: string): Extract<TimelineEvent,
     kind: "assistant", status: "complete", blocks: [{ type: "text", text }] };
 }
 
-function end(group: string, seq: number, status: Extract<TimelineEvent, { kind: "run_end" }>["status"] = "complete"): TimelineEvent {
+type RunEnd = Extract<TimelineEvent, { kind: "run_end" }>;
+function end(group: string, seq: number, status: RunEnd["status"] = "complete"): RunEnd {
   return { session_id: sessionId, leaf_id: null, timestamp: seq, event_seq: seq, event_id: `end-${seq}`, group_id: group, kind: "run_end", status };
 }
 
@@ -45,30 +48,57 @@ const newEnd = end("new-turn", 4);
 const displayed = [...earlier, newReply, newEnd];
 const itemsOf = (events: readonly TimelineEvent[]): TimelineViewItem[] => events.map(event => ({ kind: "event", event }));
 
-type HarnessState = { ownerId: string; sessions: readonly UnifiedSession[]; viewingKey: string | null; events: readonly TimelineEvent[] };
+type HarnessState = { ownerId: string; sessions: readonly UnifiedSession[]; viewingKey: string | null; events: readonly TimelineEvent[];
+  standalone?: "fault" | "empty" | "incorrect"; clicked?: boolean; mountList?: boolean };
+const selection = { deviceId, slotId: endpointId, sessionId };
+const deviceReads = new Map();
+const asRecord = (end: RunEnd, revision: number): Extract<CompletionRecord, { kind: "run" }> => ({ kind: "run", status: end.status, empty: false,
+  slot_id: endpointId, session_id: sessionId, project_id: "project", result_id: end.event_id, group_id: end.group_id,
+  completed_at: end.timestamp, revision, unread: true });
 
 async function mount(initial: Partial<HarnessState> = {}) {
   let result!: ReturnType<typeof useBackgroundCompletionNotices>;
   let update!: (changes: Partial<HarnessState>) => void;
-  const defaults: HarnessState = { ownerId: "owner-a", sessions: [row(true)], viewingKey: null, events: earlier };
+  let revision = 0;
+  let record: CompletionRecord | null = null;
+  let changed: ((revision: number) => void) | undefined;
+  const getPage = () => ({ revision, items: record ? [record] : [] });
+  const readCompletion = vi.fn<ControlClient["readCompletion"]>(async target => {
+    if (record?.slot_id === target.slot_id && record.session_id === target.session_id && record.result_id === target.result_id
+      && record.revision === target.revision && record.unread) record = { ...record, unread: false, revision: ++revision };
+    return getPage();
+  });
+  const pageActivity = vi.fn<ControlClient["pageActivity"]>(async () => ({ pairing_id: "paired", revision }));
+  const client = { readCompletion, listCompletions: async () => getPage(), pageActivity,
+    onCompletionsChanged(listener: typeof changed) { changed = listener; return () => { changed = undefined; }; } } as unknown as ControlClient;
+  const getControlClient = () => client;
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const defaults: HarnessState = { ownerId: "owner-a", sessions: [row(true)], viewingKey: null, events: earlier, clicked: true, mountList: true };
   function Harness() {
     const [state, setState] = useState({ ...defaults, ...initial });
     const listRef = useRef<HTMLDivElement>(null);
     const bottomRef = useRef<HTMLDivElement>(null);
     const items = useMemo(() => itemsOf(state.events), [state.events]);
     const { ownerId, sessions, viewingKey } = state;
-    const notices = useBackgroundCompletionNotices({ ownerId, sessions, viewingKey, devices, items, listRef });
+    const notices = useBackgroundCompletionNotices({ ownerId, sessions, viewingKey, devices, items, listRef,
+      deviceReads, getControlClient, selected: viewingKey || state.standalone ? selection : null });
+    const { noteNotificationClick } = notices;
+    useLayoutEffect(() => { if (state.clicked) noteNotificationClick(Date.now()); }, [state.clicked, noteNotificationClick]);
     useLayoutEffect(() => {
       result = notices;
       update = changes => setState(previous => ({ ...previous, ...changes }));
     }, [notices]);
     return <main className="pwa-main" style={{ width: 560, height: 280, display: "flex", flexDirection: "column" }}>
-      <MessageList items={items} isLive={false} hasEarlier={false} listRef={listRef} bottomSentinelRef={bottomRef} onScroll={noop} />
+      {state.mountList && <MessageList items={items} isLive={false} hasEarlier={false} listRef={listRef} bottomSentinelRef={bottomRef} onScroll={noop} />}
+      {state.standalone && notices.completion && <aside ref={notices.markerRef} data-completion-id={notices.completion.result_id}
+        data-completion-revision={state.standalone === "incorrect" ? "0" : notices.completion.revision}>Completion marker</aside>}
     </main>;
   }
   await renderPwa(<Harness />);
   const list = document.querySelector<HTMLDivElement>(".pwa-message-list")!;
-  return { list, result: () => result, update: (changes: Partial<HarnessState>) => flushSync(() => update(changes)),
+  return { list, result: () => result, readCompletion, pageActivity, update: (changes: Partial<HarnessState>) => flushSync(() => update(changes)),
+    focused: (value: boolean) => { focus.mockReturnValue(value); window.dispatchEvent(new Event(value ? "focus" : "blur")); },
+    publish: (next: RunEnd | CompletionRecord) => { revision++; record = next.kind === "run_end" ? asRecord(next, revision) : { ...next, revision }; changed?.(revision); },
     showLatest: () => list.scrollTo({ top: list.scrollHeight, behavior: "instant" }) };
 }
 
@@ -81,22 +111,29 @@ function setHidden(initial: boolean) {
   return (value: boolean) => { hidden.mockReturnValue(value); document.dispatchEvent(new Event("visibilitychange")); };
 }
 
+async function expectUnread(app: Awaited<ReturnType<typeof mount>>) {
+  await expect.poll(() => app.result().completedSessionKeys).toEqual(new Set([key]));
+  await painted();
+  expect(app.readCompletion).not.toHaveBeenCalled();
+}
+
 afterEach(() => { vi.restoreAllMocks(); });
 
 test("the selected session retains its reminder while reading an earlier turn, then clears on actual scroll into the new reply", async () => {
   const app = await mount({ viewingKey: key });
   const noteReply = app.result().noteReply;
   noteReply(key, newReply);
-  // Host discovery can become idle before the formal end marker makes it through the timeline channel.
+  // 发现页、时间线以及正式结束回调都不是蓝点来源。
   app.update({ sessions: [row(false)], events: [...earlier, newReply] });
-  await painted();
-  expect(app.result().completedSessionKeys).toEqual(new Set([key]));
   noteReply(key, newEnd);
+  await painted();
+  expect(app.result().completedSessionKeys.size).toBe(0);
+  app.publish(newEnd);
   app.update({ events: displayed });
   await painted();
   const replyRow = app.list.querySelector<HTMLElement>(".pwa-message.assistant[data-viewport-turn='new-turn']")!;
   expect(replyRow.getBoundingClientRect().top).toBeGreaterThan(app.list.getBoundingClientRect().bottom);
-  expect(app.result().completedSessionKeys).toEqual(new Set([key]));
+  await expectUnread(app);
   expect(app.result().completedDeviceIds).toEqual(new Set([deviceId]));
   expect(app.result().noteReply).toBe(noteReply);
   app.showLatest();
@@ -107,11 +144,10 @@ test("the selected session retains its reminder while reading an earlier turn, t
 test("an onscreen completed reply stays unread in a hidden document and while settings is shown", async () => {
   const hidden = setHidden(true);
   const app = await mount({ viewingKey: key });
-  app.result().noteReply(key, newEnd);
+  app.publish(newEnd);
   app.update({ sessions: [row(false)], events: displayed });
   app.showLatest();
-  await painted();
-  expect(app.result().completedSessionKeys).toEqual(new Set([key]));
+  await expectUnread(app);
   app.update({ viewingKey: null });
   hidden(false);
   await painted();
@@ -124,13 +160,14 @@ test("an onscreen completed reply stays unread in a hidden document and while se
   await expect.poll(() => app.result().completedSessionKeys.size).toBe(0);
 });
 
-test("discovery-only completion transfers to the verified native history and clears without a live reply callback", async () => {
+test("authoritative completion uses the exact native key and clears without a live reply callback", async () => {
   const app = await mount({ sessions: [row(true, false)], events: [] });
   app.update({ sessions: [row(false, false)] });
-  expect(app.result().completedSessionKeys).toEqual(new Set([discoveryKey]));
+  app.publish(newEnd);
+  await expectUnread(app);
+  expect(app.result().completedSessionKeys.has(discoveryKey)).toBe(false);
   app.update({ sessions: [row(false)], viewingKey: key, events: displayed });
-  await painted();
-  expect(app.result().completedSessionKeys).toEqual(new Set([key]));
+  await expectUnread(app);
   app.showLatest();
   await expect.poll(() => app.result().completedSessionKeys.size).toBe(0);
   expect(app.result().completedDeviceIds.size).toBe(0);
@@ -141,7 +178,7 @@ test("an earlier reply in the same turn and a final reply hidden by preparation 
   const filler = reply("new-turn", 4, Array.from({ length: 28 }, () => "Still in this same turn.").join("\n\n"));
   const finalReply = reply("new-turn", 5, "Only the actual final reply clears the badge");
   const finalEnd = end("new-turn", 6);
-  app.result().noteReply(key, finalEnd);
+  app.publish(finalEnd);
   app.update({ sessions: [row(false)], viewingKey: key, events: [...earlier, newReply, filler, finalReply, finalEnd] });
   const [first, , last] = app.list.querySelectorAll<HTMLElement>(".pwa-message.assistant[data-viewport-turn='new-turn']");
   const listBounds = app.list.getBoundingClientRect();
@@ -149,7 +186,7 @@ test("an earlier reply in the same turn and a final reply hidden by preparation 
   await painted();
   expect(first!.getBoundingClientRect().top).toBeLessThan(listBounds.bottom);
   expect(last!.getBoundingClientRect().top).toBeGreaterThan(listBounds.bottom);
-  expect(app.result().completedSessionKeys).toEqual(new Set([key]));
+  await expectUnread(app);
   app.list.setAttribute("data-preparing", "true");
   app.showLatest();
   await painted();
@@ -166,10 +203,9 @@ test("a pure model failure stays unread in the background and clears when foregr
   app.result().noteReply(key, error);
   await painted();
   expect(app.result().completedSessionKeys.size).toBe(0);
-  app.result().noteReply(key, failure);
+  app.publish(failure);
   app.update({ sessions: [row(false)], events: [error, failure] });
-  await painted();
-  expect(app.result().completedSessionKeys).toEqual(new Set([key]));
+  await expectUnread(app);
   hidden(false);
   await expect.poll(() => app.result().completedSessionKeys.size).toBe(0);
   expect(app.list.scrollTop).toBe(0);
@@ -188,7 +224,7 @@ test.each(["error", "complete"] as const)("earlier body and attempts do not clea
   app.update({ viewingKey: key, events: earlierAttempts });
   await painted();
   expect(app.result().completedSessionKeys.size).toBe(0);
-  app.result().noteReply(key, finalEnd);
+  app.publish(finalEnd);
   app.update({ sessions: [row(false)], events: [...earlierAttempts, final, finalEnd] });
   await painted();
   const listBounds = app.list.getBoundingClientRect();
@@ -196,7 +232,7 @@ test.each(["error", "complete"] as const)("earlier body and attempts do not clea
     const row = app.list.querySelector(`[data-viewport-row="${attempt.event_id}"]`)!;
     expect(row.getBoundingClientRect().top).toBeLessThan(listBounds.bottom);
   }
-  expect(app.result().completedSessionKeys).toEqual(new Set([key]));
+  await expectUnread(app);
   app.showLatest();
   await expect.poll(() => app.result().completedSessionKeys.size).toBe(0);
 });
@@ -210,10 +246,9 @@ test("a successful retry with only a tool process clears on the end marker, not 
   };
   const completed = end("retry", 4);
   const app = await mount({ viewingKey: key, events: [body, error, tool] });
-  app.result().noteReply(key, completed);
+  app.publish(completed);
   app.update({ sessions: [row(false)], events: [body, error, tool, completed] });
-  await painted();
-  expect(app.result().completedSessionKeys).toEqual(new Set([key]));
+  await expectUnread(app);
   app.showLatest();
   await expect.poll(() => app.result().completedSessionKeys.size).toBe(0);
 });
@@ -223,36 +258,41 @@ test("a normal interrupted reply still clears on the visible body", async () => 
   const body = { ...reply("new-turn", 1, "Partial output"), status: "interrupted" } as const;
   const interrupted = end("new-turn", 2, "interrupted");
   const app = await mount({ viewingKey: key, events: [body] });
-  app.result().noteReply(key, interrupted);
+  app.publish(interrupted);
   app.update({ sessions: [row(false)], events: [body, interrupted] });
-  expect(app.result().completedSessionKeys).toEqual(new Set([key]));
+  await expectUnread(app);
   hidden(false);
   await expect.poll(() => app.result().completedSessionKeys.size).toBe(0);
 });
 
-test("discovery-only final failure waits for its missing attempt instead of acknowledging the visible older error", async () => {
+test("a Host final failure waits for its missing attempt instead of acknowledging the visible older error", async () => {
   const attempt = providerError("retry", 1);
   const final = providerError("retry", 2);
   const failed = end("retry", 3, "error");
   const app = await mount({ events: [attempt], sessions: [row(true, false)] });
   app.update({ sessions: [row(false, false)] });
-  expect(app.result().completedSessionKeys).toEqual(new Set([discoveryKey]));
+  app.publish(failed);
   app.update({ sessions: [row(false)], viewingKey: key, events: [attempt, failed] });
-  await painted();
-  expect(app.result().completedSessionKeys).toEqual(new Set([key]));
+  await expectUnread(app);
   app.update({ events: [attempt, final, failed] });
   await expect.poll(() => app.result().completedSessionKeys.size).toBe(0);
   expect(app.list.scrollTop).toBe(0);
 });
 
-test("reconnected history advances a pending reminder to a later failure on the same branch without a live callback", async () => {
+test("an authoritative replacement waits for its own body, not the already visible prior failure", async () => {
   const previous = end("previous", 2, "error");
   const app = await mount({ sessions: [row(false)], events: [providerError("previous", 1), previous] });
-  app.result().noteReply(key, previous);
+  app.publish(previous);
+  await expectUnread(app);
+  const later = end("later", 5, "error");
+  app.publish(later);
+  await expect.poll(() => app.result().completedSessionKeys).toEqual(new Set([key]));
+  app.update({ viewingKey: key });
+  await expect.poll(() => app.result().completion?.result_id).toBe(later.event_id);
+  await expectUnread(app);
   const body = reply("later", 3, Array.from({ length: 30 }, (_, i) => `Before failure ${i}`).join("\n\n"));
-  app.update({ viewingKey: key, events: [providerError("previous", 1), previous, body, providerError("later", 4), end("later", 5, "error")] });
-  await painted();
-  expect(app.result().completedSessionKeys).toEqual(new Set([key]));
+  app.update({ events: [providerError("previous", 1), previous, body, providerError("later", 4), later] });
+  await expectUnread(app);
   app.showLatest();
   await expect.poll(() => app.result().completedSessionKeys.size).toBe(0);
 });
@@ -267,10 +307,9 @@ test("cancelling a retry without body clears only on seeing the interrupted comp
   app.list.scrollTo({ top: errorRow.getBoundingClientRect().top - bottom + 16, behavior: "instant" });
   expect(errorRow.getBoundingClientRect().top).toBeLessThan(bottom);
   expect(marker.getBoundingClientRect().top).toBeGreaterThan(bottom);
-  app.result().noteReply(key, interrupted);
+  app.publish(interrupted);
   app.update({ sessions: [row(false)], viewingKey: key });
-  await painted();
-  expect(app.result().completedSessionKeys).toEqual(new Set([key]));
+  await expectUnread(app);
   app.showLatest();
   await expect.poll(() => app.result().completedSessionKeys.size).toBe(0);
 });
@@ -287,13 +326,83 @@ test("the model error remains unread behind its reader and clears after the Port
   await expect.element(reader).not.toHaveAttribute("data-pwa-moving");
   const scroll = vi.fn();
   app.list.addEventListener("scroll", scroll);
-  app.result().noteReply(key, failure);
+  app.publish(failure);
   app.update({ sessions: [row(false)], events: [error, failure] });
-  await painted();
-  expect(app.result().completedSessionKeys).toEqual(new Set([key]));
+  await expectUnread(app);
   document.querySelector<HTMLButtonElement>(".pwa-summary-reader .pwa-tool-reader-close")!.click();
   await expect.element(reader).not.toBeInTheDocument();
   await expect.poll(() => app.result().completedSessionKeys.size).toBe(0);
   expect(scroll).not.toHaveBeenCalled();
   expect(document.activeElement).toBe(trigger);
+});
+
+test.each(["fault", "empty"] as const)("a standalone %s marker needs its exact revision and actual visibility even without MessageList", async kind => {
+  const app = await mount({ mountList: false, events: [], standalone: "incorrect" });
+  const base = asRecord(end("no-output", 1), 1);
+  const completion: CompletionRecord = kind === "empty" ? { ...base, empty: true } : {
+    kind: "fault", reason: "blocked", project_id: base.project_id, slot_id: base.slot_id, session_id: base.session_id,
+    completed_at: base.completed_at, result_id: "failed-to-start", unread: true, revision: 1,
+  };
+  app.publish(completion);
+  await expectUnread(app);
+  expect(document.querySelector(".pwa-message-list")).toBeNull();
+  const marker = document.querySelector<HTMLElement>("aside[data-completion-id]")!;
+  const rect = marker.getBoundingClientRect();
+  const x = (rect.left + rect.right) / 2, y = (rect.top + rect.bottom) / 2;
+  expect(marker.contains(document.elementFromPoint(x, y))).toBe(true);
+  const overlay = document.createElement("div");
+  overlay.style.cssText = "position: fixed; inset: 0; background: black; z-index: 999;";
+  // 在 DOM 中放一个真实遮挡；不能用伪造的命中结果测试遮挡。
+  document.body.append(overlay);
+  try {
+    app.update({ standalone: kind });
+    expect(document.elementFromPoint(x, y)).toBe(overlay);
+    await expectUnread(app);
+    // 模拟没有 checkVisibility 的设备，仍由浏览器计算透明祖先和命中点。
+    Object.defineProperty(marker, "checkVisibility", { value: undefined });
+    marker.parentElement!.style.opacity = "0";
+  } finally {
+    overlay.remove();
+  }
+  expect(marker.contains(document.elementFromPoint(x, y))).toBe(true);
+  await expectUnread(app);
+  marker.parentElement!.style.removeProperty("opacity");
+  await expect.poll(() => app.result().completion?.unread).toBe(false);
+  expect(app.readCompletion).toHaveBeenCalledExactlyOnceWith({ slot_id: endpointId, session_id: sessionId,
+    result_id: completion.result_id, revision: 1 });
+  expect(marker.dataset.completionRevision).toBe("2");
+  expect(marker.isConnected).toBe(true);
+});
+
+test("a nonempty result with no body cannot be acknowledged by a placeholder carrying its exact identity", async () => {
+  const app = await mount({ mountList: false, events: [], standalone: "empty" });
+  app.publish(newEnd);
+  await expectUnread(app);
+  expect(document.querySelector("aside[data-completion-id]")?.getAttribute("data-completion-id")).toBe(newEnd.event_id);
+  app.update({ standalone: undefined, viewingKey: key, mountList: true, events: [newReply, newEnd] });
+  await expect.poll(() => app.result().completion?.unread).toBe(false);
+});
+
+test("an inactive visible page ignores programmatic scrolling and an expired click, then reads on real input", async () => {
+  const app = await mount({ viewingKey: key, events: displayed, clicked: false });
+  app.publish(newEnd);
+  app.showLatest();
+  app.result().noteNotificationClick(Date.now() - 300_000);
+  await expectUnread(app);
+  expect(app.pageActivity.mock.calls.some(([request]) => request.active)).toBe(false);
+  await userEvent.keyboard("a");
+  await expect.poll(() => app.result().completion?.unread).toBe(false);
+  expect(app.pageActivity.mock.calls.some(([request]) => request.active)).toBe(true);
+});
+
+test("a genuine notification click while unfocused does not clear the visible result until focus returns", async () => {
+  const app = await mount({ viewingKey: key, events: [newReply, newEnd], clicked: false });
+  app.focused(false);
+  app.publish(newEnd);
+  app.result().noteNotificationClick(Date.now() - 300);
+  await expectUnread(app);
+  expect(app.pageActivity.mock.calls.some(([request]) => request.active)).toBe(false);
+  app.focused(true);
+  await expect.poll(() => app.result().completion?.unread).toBe(false);
+  expect(app.pageActivity.mock.calls.some(([request]) => request.active && request.idle_ms >= 300)).toBe(true);
 });

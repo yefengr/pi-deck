@@ -1,4 +1,7 @@
 import Dexie, { type Table, type Transaction } from "dexie";
+import { completionReadIntentPrefix } from "./completion-read-key";
+import { clearLocalPush, forgetDevicePush } from "./push-store";
+import type { ControlClient } from "../control/control-client";
 import type { ProjectSummary, SlotSummary } from "@pi-air/protocol/control";
 import type { SessionStatus } from "@pi-air/protocol/session";
 import type { SavedExtension, SessionDisplayFields } from "./display-snapshot";
@@ -393,6 +396,18 @@ export async function openPwaDatabase(): Promise<PwaDatabase> {
   }
 }
 
+export async function savePairedDevice(device: PwaDeviceRecord): Promise<void> {
+  await forgetDevicePush(device.deviceId).catch(() => {});
+  const db = getPwaDatabase();
+  await db.transaction("rw", db.devices, async () => {
+    const previous = await db.devices.get(device.id);
+    // pairedAt 同时是本地配对代；同毫秒、系统时钟回拨以及跨窗口写入也不能复用旧代。
+    const last = previous && Date.parse(previous.pairedAt);
+    const pairedAt = last !== undefined && last >= Date.parse(device.pairedAt) ? new Date(last + 1).toISOString() : device.pairedAt;
+    await db.devices.put({ ...device, pairedAt });
+  });
+}
+
 export async function listPwaDevices(): Promise<PwaDeviceRecord[]> {
   return getPwaDatabase().devices.orderBy("pairedAt").reverse().toArray();
 }
@@ -401,11 +416,13 @@ export async function listPwaEndpoints(deviceId: string): Promise<PwaEndpointRec
   return getPwaDatabase().endpoints.where("deviceId").equals(deviceId).sortBy("updatedAt");
 }
 
-export async function removePwaDeviceData(deviceId: string, deviceRecordId: string, activeEndpointSettingKey?: string): Promise<void> {
+export async function removePwaDeviceData(deviceId: string, deviceRecordId: string, activeEndpointSettingKey?: string, client?: ControlClient | null): Promise<void> {
+  await forgetDevicePush(deviceId, client).catch(() => {});
   const db = getPwaDatabase();
   await db.transaction("rw", [db.devices, db.endpoints, db.projects, db.slots, db.events, db.sessions, db.settings, db.toolDetails, db.originals, db.originalBlobs], async () => {
     await Promise.all([
       db.devices.delete(deviceRecordId),
+      db.settings.where("key").startsWith(completionReadIntentPrefix(deviceId)).delete(),
       db.settings.where('key').startsWith(`${PROJECT_MODEL_PREFIX}${deviceId}:`).delete(),
       db.settings.where('key').startsWith(projectQuotaPrefix(deviceId)).delete(),
       db.projects.where("deviceId").equals(deviceId).delete(),
@@ -421,11 +438,13 @@ export async function removePwaDeviceData(deviceId: string, deviceRecordId: stri
   });
 }
 
-export async function clearPwaData(): Promise<void> {
+export async function clearPwaData(getClient?: (deviceId: string) => ControlClient | null): Promise<void> {
+  await clearLocalPush(getClient).catch(() => {});
   const db = getPwaDatabase();
   await db.transaction("rw", [db.identities, db.devices, db.endpoints, db.projects, db.slots, db.events, db.sessions, db.settings, db.toolDetails, db.originals, db.originalBlobs], async () => {
     await Promise.all([
       db.identities.clear(),
+      db.settings.where("key").startsWith(completionReadIntentPrefix()).delete(),
       db.toolDetails.clear(),
       db.originals.clear(),
       db.originalBlobs.clear(),

@@ -17,7 +17,7 @@ async function connect(t) {
   const { id, privateKey } = identity();
   const state = { deviceId: id, aclRevision: 0, owners: [], projects: [], slots: [] };
   const url = new URL(`ws://127.0.0.1:${server.address().port}`);
-  const link = new RelayLink(url, { store: { state, privateKey } });
+  const link = new RelayLink(url, { store: { state, privateKey, onProjectsChanged() {} } });
   t.after(async () => {
     link.close();
     for (const socket of server.clients) socket.terminate();

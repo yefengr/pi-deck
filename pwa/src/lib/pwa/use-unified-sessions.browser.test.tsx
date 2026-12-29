@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useState } from "react";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-react";
-import { decodeControlRequest, encodeControlEvent, encodeControlResponse, type ControlRequest, type ControlResponse, type SlotSummary } from "@pi-air/protocol/control";
+import { CONTROL_VERSION, decodeControlRequest, encodeControlEvent, encodeControlResponse, type ControlRequest, type ControlResponse, type SlotSummary } from "@pi-air/protocol/control";
 import type { OwnerRoute, RouteToOwner } from "@pi-air/protocol/outer";
 import { DEFAULT_CONTROL_TIMEOUT_MS } from "../control/control-client";
 import type { DiscoveredDevice } from "../pi-air/device-discovery";
@@ -48,12 +48,12 @@ class LoopbackControl {
     return !(this.refusePin && request.type === "set_session_pin");
   }
   pinsChanged({ route }: LoopbackControl["requests"][number]) {
-    const ct = encodeControlEvent({ type: "session_pins_changed", control_version: 1 });
+    const ct = encodeControlEvent({ type: "session_pins_changed", control_version: CONTROL_VERSION });
     for (const callback of this.routes) callback({ ...route, target_owner_id: owner, delivery_id: crypto.randomUUID(), ct });
   }
   reply(sent: LoopbackControl["requests"][number], result: { items: SlotSummary[]; next_cursor?: string } | "failure" | "invalid_cursor" | "unauthorized" | "project_failure" = { items: [] }) {
     const { route, request } = sent;
-    const head = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id };
+    const head = { control_version: CONTROL_VERSION, in_reply_to: request.request_id, target_channel_id: request.channel_id };
     let response: ControlResponse;
     if (request.type === "list_projects") response = result === "unauthorized" || result === "project_failure"
       ? { ...head, type: "list_projects_result", status: "error", error: { code: result === "unauthorized" ? result : "capacity" } }

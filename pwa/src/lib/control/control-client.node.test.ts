@@ -6,7 +6,7 @@ import {
   encodeControlResponse,
   QUOTA_SUBSCRIPTION_RENEW_MS,
 } from "@pi-air/protocol/control";
-import type { ControlRequest, ControlResponse, LaunchWireModel, ProviderQuotaEvent, SessionResourceEvent, SlotSummary, WorktreeSummary } from "@pi-air/protocol/control";
+import type { CompletionRecord, ControlRequest, ControlResponse, LaunchWireModel, NotificationBinding, ProviderQuotaEvent, SessionResourceEvent, SlotSummary, WorktreeSummary } from "@pi-air/protocol/control";
 import type { OwnerRoute, RouteToOwner } from "@pi-air/protocol/outer";
 import { QuotaTransportDisconnected } from "./provider-quota-subscription";
 import {
@@ -480,6 +480,167 @@ describe("ControlClient session resources", () => {
       await expect(client.sessionResource(SLOT_ID, SESSION_ID, { ...tool, channel_id: "other" })).rejects.toMatchObject({ code: "invalid" });
       expect(transport.sent).toHaveLength(0);
     } finally { client.close(); }
+  });
+});
+
+describe("ControlClient notifications", () => {
+  const pairingId = "88888888-8888-4888-8888-888888888888";
+  const keyId = "99999999-9999-4999-8999-999999999999";
+  const bindingId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const mutationId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const publicKey = "A".repeat(87);
+  const completion: CompletionRecord = {
+    project_id: PROJECT_ID, slot_id: SLOT_ID, session_id: SESSION_ID, revision: 4,
+    completed_at: 123, unread: true, result_id: "result-new", kind: "run", group_id: "turn", status: "complete", empty: false,
+  };
+  const replyHeader = (request: ControlRequest) => ({
+    control_version: CONTROL_VERSION, in_reply_to: request.request_id, target_channel_id: request.channel_id,
+  });
+  const deliver = (transport: FakeTransport, response: ControlResponse, overrides?: Partial<RouteToOwner>) => {
+    transport.emitRoute(routeFor(encodeControlResponse(response), overrides));
+  };
+
+  test("gets and replaces the binding only on a scoped reply, and surfaces a delete error", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    const binding: NotificationBinding = { pairing_id: pairingId, version: 0, key_id: keyId, public_key: publicKey, configured: false };
+    try {
+      const get = client.notificationBinding({ kind: "get" });
+      const getRequest = lastRequest(transport);
+      expect(getRequest).toMatchObject({ type: "notification_binding", control_version: CONTROL_VERSION, channel_id: client.channelId, operation: { kind: "get" } });
+      deliver(transport, { ...replyHeader(getRequest), type: "notification_binding_result", status: "ok", result: binding });
+      await expect(get).resolves.toEqual(binding);
+
+      const mutation = { pairing_id: pairingId, expected_version: 0, mutation_id: mutationId };
+      const operation = { kind: "put" as const, ...mutation, key_id: keyId, binding_id: bindingId,
+        subscription: { endpoint: "https://example.invalid/sub", p256dh: publicKey, auth: "A".repeat(22) } };
+      const put = client.notificationBinding(operation);
+      const putRequest = lastRequest(transport);
+      expect(putRequest).toMatchObject({ type: "notification_binding", operation });
+      expect(putRequest.request_id).not.toBe(getRequest.request_id);
+      const settled = vi.fn(); void put.then(settled, settled);
+      const result = { ...binding, binding_id: bindingId, version: 1, configured: true };
+      const reply = { ...replyHeader(putRequest), type: "notification_binding_result", status: "ok", result } as const;
+      for (const route of [
+        { target_owner_id: "another-owner" }, { device_id: OTHER_DEVICE_ID },
+        { target: { kind: "control" as const, control_runtime_id: OTHER_CONTROL_RUNTIME_ID } },
+      ]) deliver(transport, reply, route);
+      deliver(transport, { ...reply, in_reply_to: getRequest.request_id });
+      deliver(transport, { ...reply, target_channel_id: "another-page" });
+      deliver(transport, { ...replyHeader(putRequest), type: "page_activity_result", status: "ok", result: { revision: 0, pairing_id: pairingId } });
+      for (const field of ["pairing_id", "key_id", "binding_id"] as const) {
+        deliver(transport, { ...reply, result: { ...result, [field]: OTHER_CONTROL_RUNTIME_ID } });
+      }
+      await flushMicrotasks();
+      expect(settled).not.toHaveBeenCalled();
+      deliver(transport, reply);
+      await expect(put).resolves.toEqual(result);
+
+      const remove = client.notificationBinding({ kind: "delete", ...mutation, expected_version: 1 });
+      const removeRequest = lastRequest(transport);
+      expect(removeRequest).toMatchObject({ type: "notification_binding", operation: { kind: "delete", ...mutation, expected_version: 1 } });
+      const rejected = expect(remove).rejects.toMatchObject({ code: "notification_storage" });
+      deliver(transport, { ...replyHeader(removeRequest), type: "notification_binding_result", status: "error", error: { code: "notification_storage" } });
+      await rejected;
+    } finally { client.close(); }
+  });
+
+  test("uses the probe's activity pairing and rejects a different pairing on a bound reply", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    try {
+      await expect(client.pageActivity({ sequence: 1, active: true, idle_ms: 0 })).rejects.toMatchObject({ code: "invalid" });
+      expect(transport.sent).toHaveLength(0);
+      const probe = client.pageActivity({ sequence: 1, active: false, idle_ms: 300_000 });
+      const request = lastRequest(transport);
+      expect(request).toMatchObject({ type: "page_activity", sequence: 1, active: false, idle_ms: 300_000 });
+      expect(request).not.toHaveProperty("pairing_id");
+      const result = { pairing_id: pairingId, revision: 3 };
+      deliver(transport, { ...replyHeader(request), type: "page_activity_result", status: "ok", result });
+      await expect(probe).resolves.toEqual(result);
+
+      const activity = client.pageActivity({ sequence: 2, active: true, idle_ms: 100, pairing_id: pairingId });
+      const bound = lastRequest(transport);
+      expect(bound).toMatchObject({ type: "page_activity", sequence: 2, active: true, idle_ms: 100, pairing_id: pairingId });
+      const settled = vi.fn(); void activity.then(settled, settled);
+      const reply = { ...replyHeader(bound), type: "page_activity_result", status: "ok", result } as const;
+      deliver(transport, { ...reply, result: { ...result, pairing_id: keyId } });
+      await flushMicrotasks();
+      expect(settled).not.toHaveBeenCalled();
+      deliver(transport, reply);
+      await expect(activity).resolves.toEqual(result);
+    } finally { client.close(); }
+  });
+
+  test("separates completion pagination and exact slots; read only accepts the current record of the target session", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    try {
+      await expect(client.listCompletions({ cursor: NEXT_CURSOR, slot_ids: [SLOT_ID] })).rejects.toMatchObject({ code: "invalid" });
+      expect(transport.sent).toHaveLength(0);
+      const page = client.listCompletions({ cursor: NEXT_CURSOR });
+      const pageRequest = lastRequest(transport);
+      expect(pageRequest).toMatchObject({ type: "completion_list", cursor: NEXT_CURSOR });
+      expect(pageRequest).not.toHaveProperty("slot_ids");
+      const result = { revision: 4, items: [completion] };
+      deliver(transport, { ...replyHeader(pageRequest), type: "completion_list_result", status: "ok", result: { ...result, next_cursor: SLOT_ID } });
+      await expect(page).resolves.toEqual({ ...result, next_cursor: SLOT_ID });
+
+      const ids = [SLOT_ID];
+      const exact = client.listCompletions({ slot_ids: ids });
+      const exactRequest = lastRequest(transport);
+      expect(exactRequest).toMatchObject({ type: "completion_list", slot_ids: [SLOT_ID] });
+      ids[0] = NEXT_CURSOR;
+      const exactSettled = vi.fn(); void exact.then(exactSettled, exactSettled);
+      const exactReply = { ...replyHeader(exactRequest), type: "completion_list_result", status: "ok", result } as const;
+      deliver(transport, { ...exactReply, result: { ...result, next_cursor: SLOT_ID } });
+      deliver(transport, { ...exactReply, result: { ...result, items: [{ ...completion, slot_id: NEXT_CURSOR }] } });
+      await flushMicrotasks();
+      expect(exactSettled).not.toHaveBeenCalled();
+      deliver(transport, exactReply);
+      await expect(exact).resolves.toEqual(result);
+
+      const target = { slot_id: SLOT_ID, session_id: SESSION_ID, result_id: "result-old", revision: 3 };
+      const read = client.readCompletion(target);
+      const readRequest = lastRequest(transport);
+      expect(readRequest).toMatchObject({ type: "completion_read", ...target });
+      const readSettled = vi.fn(); void read.then(readSettled, readSettled);
+      const readReply = { ...replyHeader(readRequest), type: "completion_read_result", status: "ok", result } as const;
+      deliver(transport, { ...readReply, result: { ...result, items: [{ ...completion, session_id: NEXT_CURSOR }] } });
+      await flushMicrotasks();
+      expect(readSettled).not.toHaveBeenCalled();
+      deliver(transport, readReply);
+      await expect(read).resolves.toEqual(result);
+    } finally { client.close(); }
+  });
+
+  test("broadcasts completion invalidation only on the current authenticated route, including across page channels", () => {
+    const transport = new FakeTransport();
+    const source = createClient(transport);
+    const anotherPage = createClient(transport);
+    const first = vi.fn(); const second = vi.fn();
+    const unsubscribe = source.onCompletionsChanged(first);
+    anotherPage.onCompletionsChanged(second);
+    const ct = encodeControlEvent({ type: "completions_changed", control_version: CONTROL_VERSION, revision: 5 });
+    try {
+      for (const route of [
+        { target_owner_id: "another-owner" }, { device_id: OTHER_DEVICE_ID }, { purpose: "pairing" as const },
+        { target: { kind: "control" as const, control_runtime_id: OTHER_CONTROL_RUNTIME_ID } },
+      ]) transport.emitRoute(routeFor(ct, route));
+      transport.setState("closed");
+      transport.emitRoute(routeFor(ct));
+      expect(first).not.toHaveBeenCalled();
+      expect(second).not.toHaveBeenCalled();
+      transport.setState("open");
+      transport.emitRoute(routeFor(ct));
+      expect(first).toHaveBeenCalledExactlyOnceWith(5);
+      expect(second).toHaveBeenCalledExactlyOnceWith(5);
+      unsubscribe(); anotherPage.close();
+      transport.emitRoute(routeFor(ct));
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(second).toHaveBeenCalledTimes(1);
+      expect(transport.sent).toHaveLength(0);
+    } finally { source.close(); anotherPage.close(); }
   });
 });
 

@@ -46,7 +46,7 @@ function setup(t, customPath) {
     unavailableProjects: new Set(), projectLaunch: inspector };
   let requestId = 0;
   const inspect = async (worktree_id, options) => {
-    const response = await executeControl(ctx, OWNER, { type: 'inspect_project_launch', control_version: 1,
+    const response = await executeControl(ctx, OWNER, { type: 'inspect_project_launch', control_version: 2,
       request_id: String(++requestId), channel_id: 'preview', project_id: project.project_id,
       ...(worktree_id ? { worktree_id } : {}), ...options,
     });

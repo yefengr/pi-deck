@@ -5,6 +5,7 @@ import { type AttachmentMetadata, type ClientFrame, MAX_QUEUED_BYTES, MAX_QUEUED
   SESSION_WITHDRAW_BUSY, SESSION_WITHDRAW_FAILED, SESSION_WITHDRAW_INVALID_TARGET, SESSION_WITHDRAW_QUEUE_NOT_EMPTY,
   type ServerFrame, type TimelineEvent, TOOL_DETAILS_CAPABILITY } from '@pi-air/protocol/session';
 import { AgentRetry } from './agent-retry.js';
+import { CompletionTracker } from './completion-tracker.js';
 import { QueuePublisher, queueFrames } from './queue-snapshot.js';
 import { getExtensionCommand, isSessionReloadCommand, listCommands, skillInvocation } from './commands.js';
 import { ExtensionCommandRun, type CommandDisposition } from './extension-command-run.js';
@@ -19,7 +20,7 @@ import { sdkIdle } from './session-idle.js';
 import { SessionOutput, type OutputFrame } from './session-output.js';
 import { type ReloadRequest, sdkReloadBusy, SessionReloadTask } from './session-reload.js';
 import { CHANNEL_TTL_MS, isAttachmentFrame, SessionResources } from './session-resources.js';
-import type { ResourceTool, WorkerResourceSnapshot } from '../daemon/supervisor-ipc.js';
+import { MAX_RETAINED_RESULTS, type CompletionBatch, type ResourceTool, type WorkerResourceSnapshot } from '../daemon/supervisor-ipc.js';
 import { prepareWithdrawDraft, SessionWithdrawTask, type WithdrawOutcome, type WithdrawRequest } from './session-withdraw.js';
 import { TimelineHistoryPager } from './timeline/history.js';
 import { TimelineRequestScope } from './timeline/request_scope.js';
@@ -38,7 +39,7 @@ type StatusRequest = Extract<ClientFrame, { type: 'user_message_status_request' 
 type Receipt = Extract<ServerFrame, { type: 'user_message_status' }>;
 type Channel = { owner: string; advanced: boolean; seen: number };
 type Queued = { id: string; frame: UserMessage; owner: string; source?: Channel; created: number; bytes: number;
-  sessionName?: string; delegated?: (accepted: boolean) => void };
+  sessionName?: string; delegated?: (accepted: boolean) => void; completionTaken?: boolean };
 type SteerReceipt = { item: Queued; execution: Execution; message: object; started?: TimelineStarted };
 type QueueResult = Extract<ServerFrame, { type: 'queued_message_result' }>;
 type CompactionStatus = Extract<ServerFrame, { type: 'compaction_activity' }>['status'];
@@ -81,6 +82,7 @@ export class WorkerConversation {
   private readonly history: TimelineHistoryPager;
   private readonly requestScope: TimelineRequestScope;
   private readonly commandRun: ExtensionCommandRun;
+  private readonly completion: CompletionTracker;
   private readonly retry: AgentRetry;
   private readonly activity: SessionExecution;
   private awaitingTitle: boolean;
@@ -94,12 +96,15 @@ export class WorkerConversation {
       await execute(); return true;
     }, private readonly projectSessionName: (sessionId: string, name: string | undefined) => void = () => {},
     private readonly activityChanged: () => void = () => {},
-    private readonly resourceBranchChanged: (sessionId: string) => void = () => {}) {
+    private readonly resourceBranchChanged: (sessionId: string) => void = () => {},
+    completion: (snapshot: CompletionBatch) => void = () => {}) {
     // 恢复和切换到有历史的会话时不追补标题，包括其他分支已有的原生消息。
     this.awaitingTitle = !session.sessionManager.getEntries().some(entry => entry.type === 'message' || entry.type === 'session_info');
     this.receipts = new DeliveryJournal(dataRoot, session.sessionId);
     this.commandRun = new ExtensionCommandRun(session);
     this.commandRun.activity.onChange = activityChanged;
+    this.completion = new CompletionTracker(session.sessionId, () => this.completionState(), completion);
+    this.commandRun.activity.onProgress = () => this.recheckCompletion();
     this.liveOutput = this.createLiveOutput();
     this.timeline = new TimelineRuntime(parseSessionEntries, {
       prepareStarted: (started, _manager, timeline) => {
@@ -108,6 +113,8 @@ export class WorkerConversation {
           ? this.resources.bind(started, active.attachment, timeline) : started;
       },
       onPublished: (event, correlation) => this.onPublished(event, correlation),
+      onRunEndPending: (group, marker) => this.completion.ending(group, marker),
+      onDiscarded: marker => this.completion.discarded(marker),
       onPartial: (partial) => this.liveOutput.output(partial),
     });
     this.resources = new SessionResources(session.sessionManager, attachmentRoot, (id, owner) => this.isAdvanced(id, owner), activityChanged);
@@ -142,6 +149,25 @@ export class WorkerConversation {
 
   get leaf(): string | null { return this.timeline.leafId; }
 
+  freezeCompletions(): void { this.completion.freeze(); }
+
+  private completionState() {
+    const activity = this.commandRun.activity;
+    // 已开始的本项可能尚未核实投递，也可能一直没有私有回执；它不是下一项。
+    const steers = !!this.execution?.pendingSteers?.size || [...this.steered.values()].some(record => !record.started);
+    const pending = !!(this.queue.length || (this.inFlight && !this.inFlight.completionTaken) ||
+      (!this.completion.cancelled && (steers || activity.hasPendingStart)));
+    const busy = !!(this.run || this.inFlight || this.execution || this.withdrawTask || this.session.isRetrying ||
+      activity.hasPendingRun || this.steered.size);
+    return { pending, busy };
+  }
+
+  private recheckCompletion(): void {
+    if (this.closed) return;
+    if (this.completion.awaitingPublication) this.timeline.onTurnEnd(this.session.sessionManager);
+    this.completion.changed();
+  }
+
   resourceSnapshot(sessionId: string, leasedPath: string | undefined, tool?: ResourceTool): WorkerResourceSnapshot | undefined {
     const manager = this.session.sessionManager;
     // SDK 导航及后置钩子之间可能有尚未确认的叶，不能授权该过渡分支。
@@ -171,6 +197,7 @@ export class WorkerConversation {
     const run = this.run;
     if (!run || this.execution?.owner !== owner || this.isCancelling) throw new Error('inactive workspace handoff');
     const execution = { owner, cancelled: false, extension: true as const, firstGroup: operationId };
+    this.freezeCompletions();
     next.continuation = execution;
     next.run = run.finally(async () => {
       await next.finishSteers(execution);
@@ -248,11 +275,14 @@ export class WorkerConversation {
         if (ending?.resuming && !ending.cancelled && !attempt?.cancelled && this.timeline.currentGroupId === ending.groupId) {
           // SDK continue 的新请求仍属于已落盘的正式用户组，不重开时间线 epoch。
           ending.resuming = false;
+          this.completion.start(ending.groupId);
           break;
         }
         if (attempt) this.finishRetry(attempt);
         // 首段输出前就同步主轮，包括没有投递请求的扩展通知唤醒。
         this.timeline.onAgentStart(this.continuation?.firstGroup);
+        if (this.attempt && (attempt || this.attempt.extension)) this.attempt.item.completionTaken = true;
+        this.completion.start(this.timeline.currentGroupId!, this.isCancelling);
         this.activity.changed();
         if (this.continuation) this.continuation.firstGroup = undefined;
         break;
@@ -262,7 +292,10 @@ export class WorkerConversation {
         const attempt = this.attempt;
         if (event.message.role === 'user' && started) {
           const inserted = this.steered.get(started.correlation.deliveryToken ?? '');
-          if (inserted?.message === event.message) inserted.started = started;
+          if (inserted?.message === event.message) {
+            inserted.started = started;
+            this.completion.changed();
+          }
           else if (attempt && this.timeline.currentCorrelation() === attempt.correlation) {
             if (attempt.candidate) attempt.ambiguous = true;
             else if (started.correlation.deliveryToken === attempt.correlation.deliveryToken) attempt.candidate = { message: event.message, started };
@@ -280,6 +313,7 @@ export class WorkerConversation {
         const attempt = this.ordinaryAttempt();
         const groupId = this.timeline.currentGroupId;
         if (event.willRetry) {
+          this.completion.retry();
           if (attempt && groupId) attempt.retryEnd = { groupId, messages: event.messages, resuming: false };
         } else {
           if (attempt) attempt.retryEnd = undefined;
@@ -291,6 +325,7 @@ export class WorkerConversation {
         break;
       }
       case 'auto_retry_start': {
+        this.completion.retry();
         const attempt = this.ordinaryAttempt();
         if (!attempt || attempt.cancelled || !attempt.retryEnd || this.timeline.currentGroupId !== attempt.retryEnd.groupId) break;
         attempt.retryEnd.resuming = true;
@@ -298,6 +333,7 @@ export class WorkerConversation {
         break;
       }
       case 'auto_retry_end': {
+        this.completion.changed();
         const attempt = this.ordinaryAttempt();
         if (!attempt) break;
         if (attempt.retryEnd) attempt.retryEnd.resuming = false;
@@ -314,6 +350,9 @@ export class WorkerConversation {
           this.timeline.onAgentEnd();
           this.activity.changed();
         }
+        // 扩展唤醒没有普通投递的 finally；在 SDK 结算时先核实本轮正式发布。
+        this.timeline.onTurnEnd(manager);
+        this.completion.settled();
         setImmediate(() => this.schedule());
         break;
       }
@@ -442,7 +481,7 @@ export class WorkerConversation {
     if (frame.type === 'session_status_subscribe') { this.statusBinding.subscribe(frame); return; }
     if (frame.type === 'retry_subscribe') return this.retry.subscribe(frame, owner);
     if (frame.type === 'retry_cancel') {
-      const result = this.retry.cancel(frame, owner);
+      const result = this.retry.cancel(frame, owner, () => this.completion.cancel());
       if (result.result === 'accepted' && this.attempt?.retryEnd) this.attempt.retryEnd.cancelled = true;
       return result;
     }
@@ -455,6 +494,7 @@ export class WorkerConversation {
         : !group && this.activity.backgroundActive && !this.inFlight && !this.execution && !this.session.isStreaming
           && !this.commandRun.activity.hasPendingRun;
       if (!valid || this.reloadTask || this.withdrawTask) return sessionError(frame, 'invalid_message', '当前任务不可停止');
+      if (group) this.completion.cancel();
       // 扩展必须先同步撤下待发通知。只确认已发出中断，不让 SDK 的等待占住下一条 IPC。
       this.activity.stopBackground();
       if (group) {
@@ -483,6 +523,7 @@ export class WorkerConversation {
   }
 
   async dispose(): Promise<void> {
+    this.freezeCompletions();
     this.cancel();
     this.shutdownBindings();
     await this.run;
@@ -586,6 +627,7 @@ export class WorkerConversation {
   }
 
   private onPublished(event: TimelineEvent, correlation: Correlation): void {
+    if (event.kind === 'run_end') this.completion.published(event, this.timeline.getPublishedEvents());
     const active = this.attempt;
     const candidate = active?.candidate;
     if (active && !active.cancelled && event.kind === 'user' && candidate && !active.ambiguous && this.didObserveInput && !active.committed
@@ -609,6 +651,7 @@ export class WorkerConversation {
     if (token && inserted && event.kind === 'user' && inserted.started?.eventId === event.event_id &&
         confirmsNativeUser(this.session.sessionManager, inserted.message, event.event_id)) {
       this.steered.delete(token);
+      this.completion.changed();
       const committed = { id: event.event_id, group: event.group_id };
       if (this.receipts.settle(inserted.item.owner, inserted.item.frame.client_request_id, committed)) {
         this.nameFromCommitted(inserted.item);
@@ -662,10 +705,12 @@ export class WorkerConversation {
     if (insert) void this.insert(item);
     else if (this.isIdle && this.queue.length === 0) {
       this.inFlight = item;
+      this.completion.accept();
       if (delegated) this.startInFlight(item);
       else setImmediate(() => this.startInFlight(item));
     } else {
       this.queue.push(item);
+      this.completion.accept();
       this.queueChanged();
       setImmediate(() => this.schedule());
     }
@@ -700,6 +745,8 @@ export class WorkerConversation {
     if (!cancelled) restored?.rollback();
     this.queue.splice(index, 1);
     this.resources.release(item.id);
+    if (!cancelled) this.completion.unknown();
+    else this.recheckCompletion();
     this.queueChanged();
     this.deliver(item, this.status(item.frame, { cancelled }));
     if (!cancelled) return { ...base, status: 'unknown_delivery' };
@@ -722,8 +769,13 @@ export class WorkerConversation {
     const pending = active.pendingSteers ??= new Set();
     const result = this.insertIntoSdk(item, active);
     pending.add(result);
-    const forget = () => { pending.delete(result); };
-    void result.then(forget, forget);
+    this.completion.accept();
+    const forget = (accepted: boolean) => {
+      pending.delete(result);
+      if (!accepted && !this.completion.cancelled) this.completion.unknown();
+      else this.recheckCompletion();
+    };
+    void result.then(forget, () => forget(false));
     return result;
   }
 
@@ -758,12 +810,14 @@ export class WorkerConversation {
   }
 
   private schedule(): void {
+    this.recheckCompletion();
     this.activityChanged();
     if (!this.canStartTurn) return;
     if (this.inFlight) { this.startInFlight(this.inFlight); return; }
     const item = this.queue.shift();
     if (!item) return;
     this.inFlight = item;
+    this.completion.changed();
     this.queueChanged();
     this.startInFlight(item);
   }
@@ -813,6 +867,15 @@ export class WorkerConversation {
       || this.execution?.pendingSteers?.size || this.session.getSteeringMessages().length || this.session.getFollowUpMessages().length);
   }
 
+  private retainedResults(sessionId: string): string[] | undefined {
+    const manager = this.session.sessionManager;
+    if (this.session.sessionId !== sessionId || manager.getSessionId() !== sessionId) return;
+    try {
+      return this.timeline.recover(manager).filter(event => event.kind === 'run_end').slice(-MAX_RETAINED_RESULTS)
+        .map(event => event.event_id);
+    } catch { return; } // 分支证据不可读时作废旧记录，不干扰原导航或资源栅栏。
+  }
+
   private async finishWithdraw(task: SessionWithdrawTask): Promise<void> {
     const { request, owner } = task;
     const channelIsCurrent = () => !this.closed && !task.cancelled && this.isAdvanced(request.channel_id, owner);
@@ -824,6 +887,7 @@ export class WorkerConversation {
       else if (this.hasWaitingInput()) outcome = SESSION_WITHDRAW_QUEUE_NOT_EMPTY;
       else {
         // 不清队列，不取消已落盘的投递事实；旧轮仍按原流程核对回执并 flush。
+        if (this.run || this.session.isStreaming || this.session.isRetrying) this.completion.cancel();
         this.activity.stopBackground();
         const backgroundIdle = this.activity.waitForBackgroundIdle(AbortSignal.any([
           task.signal, AbortSignal.timeout(WITHDRAW_BACKGROUND_STOP_TIMEOUT_MS),
@@ -852,7 +916,10 @@ export class WorkerConversation {
           try { outcome = await task.navigate(this.session, target, draft); }
           finally {
             // 即使导航失败或发起通道失效，只要实际换支就先作废资源，再结束轮次、回执和 reset。
-            if (task.changed) this.resourceBranchChanged(request.session_id);
+            if (task.changed) {
+              this.completion.invalidate(this.retainedResults(request.session_id));
+              this.resourceBranchChanged(request.session_id);
+            }
           }
         });
       }
@@ -958,12 +1025,15 @@ export class WorkerConversation {
         attempt.extension = true;
         await this.commandRun.prompt(input, command.invocationName, (result) => this.finishCommand(attempt, result));
       } else {
-        await this.timeline.runWithCorrelation(attempt.correlation, () => this.session.prompt(input, {
-          source: 'rpc', expandPromptTemplates: !item.delegated,
-        }));
+        await this.ordinaryPrompt(attempt, input);
       }
-    } catch { /* SDK 拒绝或抛错不证明当前消息未执行。 */ }
-    finally {
+    } catch {
+      // 回执仍由正式历史裁决，准备阶段的异常不能冒充 SDK 启动拒绝。
+      if (!item.completionTaken) {
+        item.completionTaken = true;
+        this.completion.unknown();
+      }
+    } finally {
       if (this.attempt === attempt && !attempt.extension) {
         this.retry.clear();
         this.finishRetry(attempt);
@@ -981,6 +1051,33 @@ export class WorkerConversation {
     }
   }
 
+  private async ordinaryPrompt(attempt: Attempt, input: string): Promise<void> {
+    const { item } = attempt;
+    let disposition: 'handled' | 'queued' | 'started' | undefined;
+    const preflightResult = (result: NonNullable<typeof disposition>) => {
+      disposition = result;
+      if (result === 'started' && !item.completionTaken) {
+        item.completionTaken = true;
+        this.completion.start();
+      }
+    };
+    try {
+      await this.timeline.runWithCorrelation(attempt.correlation, () => this.session.prompt(input, {
+        source: 'rpc', expandPromptTemplates: !item.delegated, preflightResult,
+      }));
+    } finally {
+      if (disposition === 'started' && this.completion.preparing) this.completion.unknown();
+      if (!item.completionTaken) {
+        item.completionTaken = true;
+        if (disposition === 'handled') this.completion.changed();
+        else if (!disposition && !attempt.cancelled && !attempt.ambiguous && !attempt.committed &&
+            !this.closed && !this.session.isStreaming && !this.timeline.currentGroupId && this.commandRun.rejectedPrompt(preflightResult)) {
+          this.completion.startupFailed();
+        } else this.completion.unknown();
+      }
+    }
+  }
+
   private async finishSteers(execution: Execution): Promise<void> {
     execution.steeringClosed = true;
     if (execution.pendingSteers) {
@@ -990,6 +1087,8 @@ export class WorkerConversation {
     }
     for (const [token, record] of this.steered) if (record.execution === execution) {
       this.timeline.unbindSteerMessage(record.message); this.steered.delete(token);
+      if (!record.started && !this.completion.cancelled) this.completion.unknown();
+      else this.completion.changed();
       this.deliver(record.item, this.status(record.item.frame));
     }
   }
@@ -1005,6 +1104,11 @@ export class WorkerConversation {
   private finishCommand(attempt: Attempt, result: CommandDisposition): void {
     if (this.closed || attempt.cancelled) return;
     const { owner, item: { frame } } = attempt;
+    if (!attempt.item.completionTaken) {
+      attempt.item.completionTaken = true;
+      if (result === 'handled') this.completion.changed();
+      else this.completion.unknown();
+    }
     const handled = result === 'handled' && this.receipts.markHandled(owner, frame.client_request_id);
     const reply = result === 'unsupported_ui' ? sessionError(frame, 'unsupported_type', 'extension_ui_unsupported')
       : result === 'failed' ? sessionError(frame, 'invalid_message', '扩展命令未完成')

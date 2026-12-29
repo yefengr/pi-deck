@@ -70,13 +70,15 @@ async function setPointer(site, target) {
 }
 
 async function makeSite(site) {
-  for (const generation of [1, 2]) {
+  for (const generation of [1, 2, 3, 4]) {
     const root = join(site, 'generations', String(generation));
-    await fixture(join(root, 'shell/index.html'), `<html>shell ${generation}</html>`);
-    await fixture(join(root, 'shell/sw.js'), `// sw ${generation}`);
-    await fixture(join(root, 'shell/manifest.webmanifest'), JSON.stringify({ name: `shell ${generation}` }));
+    const shell = generation % 2 ? 1 : 2;
+    await fixture(join(root, 'shell/index.html'), `<html>shell ${shell}</html>`);
+    await fixture(join(root, 'shell/sw.js'), `// sw ${shell}`);
+    await fixture(join(root, 'shell/manifest.webmanifest'), JSON.stringify({ name: `shell ${shell}` }));
+    if (shell === 2) await fixture(join(root, 'shell/air-push.js'), '// push 2');
     for (const icon of ['app-icon-192.png', 'app-icon-512.png', 'apple-touch-icon.png', 'icon.svg', 'logo.svg']) {
-      await fixture(join(root, 'shell', icon), `${icon} ${generation}`);
+      await fixture(join(root, 'shell', icon), `${icon} ${shell}`);
     }
     await fixture(join(root, 'catalog.json'), JSON.stringify({ generation }));
   }
@@ -91,7 +93,7 @@ async function makeSite(site) {
   for (const path of [
     'private.json', '.env', 'versions/7/.env', 'versions/7/private.json', 'versions/7/install.sh',
     'versions/7/assets/module-A_1.js.map', 'versions/7/assets/.private/token.js', 'assets/.env',
-    'assets/rc2.js.MAP', 'downloads/4/beta/x64.zip', 'versions/07/index.html', 'app.html',
+    'assets/rc2.js.MAP', 'downloads/4/beta/x64.zip', 'versions/07/index.html', 'app.html', 'versions/7/air-push.js',
     ...OLD_DOWNLOAD_PATHS.map(path => path.slice(1)),
   ]) await fixture(join(site, path), 'MUST NOT BE PUBLIC');
   await symlink('../../../private.json', join(site, 'versions/7/assets/linked.json'));
@@ -114,6 +116,20 @@ async function waitUntil(check) {
       await delay(100);
     }
   }
+}
+
+async function checkPushRoutes(origin, present) {
+  const script = await fetchText(origin, '/air-push.js', present ? 200 : 404, { redirect: 'manual' });
+  assert.equal(script.headers.get('cache-control'), 'no-cache');
+  assert.equal(script.headers.get('service-worker-allowed'), present ? '/app/_push/' : null);
+  assert.equal(script.headers.get('content-type'), present ? 'application/javascript' : 'text/plain');
+  if (present) assert.equal(script.text, '// push 2');
+  else assert.doesNotMatch(script.text, /<html>/i);
+  for (const path of ['/app/_push', '/app/_push/', '/app/_push/probe/settings', '/app/%5fpush%2Fprobe/settings']) {
+    const { text } = await fetchText(origin, path, 404, { redirect: 'manual' });
+    assert.doesNotMatch(text, /shell [123]/);
+  }
+  await fetchText(origin, '/versions/7/air-push.js', 404, { redirect: 'manual' });
 }
 
 async function staticSmoke(origin) {
@@ -165,6 +181,7 @@ async function staticSmoke(origin) {
 async function exerciseSite(origin) {
   await waitUntil(() => fetchText(origin, '/app'));
   await staticSmoke(origin);
+  await checkPushRoutes(origin, false);
   for (const build of [11, 22]) {
     await waitUntil(async () => assert.equal((await fetchText(origin, `/relay/${build}/health`)).text, `${build} /health`));
   }
@@ -201,6 +218,15 @@ async function exerciseSite(origin) {
     assert.equal((await fetchText(origin, '/versions/7/index.html')).text, '<html>version 7</html>');
     await fetchText(origin, OLD_DOWNLOAD_PATHS[1], 404, { redirect: 'manual' });
     await fetchText(origin, '/current/shell/index.html', 404);
+    await checkPushRoutes(origin, true);
+
+    console.log('restore');
+    await waitUntil(async () => assert.equal((await fetchText(origin, '/releases/catalog.json')).text, '{"generation":3}'));
+    assert.equal((await fetchText(origin, '/app/settings')).text, '<html>shell 1</html>');
+    await checkPushRoutes(origin, false);
+    console.log('upgrade-again');
+    await waitUntil(async () => assert.equal((await fetchText(origin, '/releases/catalog.json')).text, '{"generation":4}'));
+    await checkPushRoutes(origin, true);
   } finally {
     ws.close();
   }
@@ -226,7 +252,7 @@ function cleanup() {
 async function runProbe(nginx, stoppedRelay, site, config) {
   // 共享临时 Nginx 的网络命名空间，通过 loopback 探测，不发布端口或连接公网。
   const probe = join(temp, 'probe');
-  for (const file of ['test/channel-nginx-smoke.mjs', 'lib/channel-nginx.mjs']) {
+  for (const file of ['test/channel-nginx-smoke.mjs', 'lib/channel-nginx.mjs', 'lib/channel-docker-files.mjs']) {
     const target = join(probe, file);
     await mkdir(dirname(target), { recursive: true });
     await copyFile(new URL(`../${file}`, import.meta.url), target);
@@ -248,10 +274,14 @@ async function runProbe(nginx, stoppedRelay, site, config) {
       docker('exec', nginx, 'nginx', '-s', 'reload');
     } else if (line === 'switch') {
       await setPointer(site, 'generations/2');
+    } else if (line === 'restore') {
+      await setPointer(site, 'generations/3');
+    } else if (line === 'upgrade-again') {
+      await setPointer(site, 'generations/4');
     }
   }
   assert.equal((await closed)[0], 0, '隔离探针失败');
-  assert.deepEqual(phases, ['reload', 'switch', 'verified']);
+  assert.deepEqual(phases, ['reload', 'switch', 'restore', 'upgrade-again', 'verified']);
 }
 
 async function runSmoke() {

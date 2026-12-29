@@ -160,7 +160,7 @@ vi.mock("@/lib/pi-air/relay-client", () => ({
         slots[0] = { ...slots[0], workspace: { kind: "worktree", name: harness.worktree === "long" ? LONG_WORKTREE : "login-fix", available: true } };
       }
       if (harness.offlineSlot) slots.push(offlineSlot(harness.offlineSlot));
-      const header = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id, status: "ok" as const };
+      const header = { control_version: CONTROL_VERSION, in_reply_to: request.request_id, target_channel_id: request.channel_id, status: "ok" as const };
       const failHistory = request.type === "read_session_history" && harness.failHistoryOnce;
       if (failHistory) harness.failHistoryOnce = false;
       const operation = request.type === "provider_manage" ? request.operation : undefined;
@@ -533,7 +533,7 @@ export async function mountSessionWorkspace(layout: SceneLayout, options: Sessio
 
 export function emitDiscovery(relay: DemoRelay) {
   const shop = harness.shopRuntimeId ? { ...SHOP, runtime_instance_id: harness.shopRuntimeId } : SHOP;
-  const frame: ControlFrame = { type: "device_state", device_id: DEVICE, control_runtime_id: CONTROL, online: true, control_version: 1, session_version: 2, host_build: 0, endpoints: [shop, API] };
+  const frame: ControlFrame = { type: "device_state", device_id: DEVICE, control_runtime_id: CONTROL, online: true, control_version: CONTROL_VERSION, session_version: 2, host_build: 0, endpoints: [shop, API] };
   relay.emit("control", frame);
 }
 

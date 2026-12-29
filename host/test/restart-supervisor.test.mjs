@@ -150,7 +150,7 @@ test('端点移除随即触发的清单与精查等本代退出结算，失败�
     const a = f.add();
     const supervisor = await f.boot();
     const ctx = { store: f.store, supervisor, unavailableProjects: f.unavailableProjects, accepting: () => true };
-    const list = (who, ids) => executeControl(ctx, who, { type: 'list_slots', control_version: 1,
+    const list = (who, ids) => executeControl(ctx, who, { type: 'list_slots', control_version: 2,
       channel_id: randomUUID(), request_id: randomUUID(), slot_ids: ids });
     await a.resume();
     const stopping = supervisor.stop(a.slot_id, a.current().runtime_instance_id);
@@ -287,7 +287,7 @@ test('恢复前一会话时置顶和取消置顶，不跳过待恢复的会话',
     writeFileSync(f.hold, '');
     const supervisor = await f.boot();
     const ctx = { store: f.store, supervisor, unavailableProjects: f.unavailableProjects, accepting: () => true };
-    const setPin = ({ slot_id, session_id }, pinned) => executeControl(ctx, other, { type: 'set_session_pin', control_version: 1,
+    const setPin = ({ slot_id, session_id }, pinned) => executeControl(ctx, other, { type: 'set_session_pin', control_version: 2,
       channel_id: randomUUID(), request_id: randomUUID(), slot_id, session_id, pinned });
     const restarting = supervisor.restart(f.unavailableProjects);
     await eventually(f.granted);

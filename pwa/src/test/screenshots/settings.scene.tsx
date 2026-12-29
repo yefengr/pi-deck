@@ -1,4 +1,5 @@
 import { expect, vi } from "vitest";
+import { CONTROL_VERSION } from "@pi-air/protocol/control";
 import { parseCatalog } from "@pi-air/protocol/release";
 import type { ReleaseRuntime } from "@/release/runtime";
 import { page, userEvent } from "vitest/browser";
@@ -6,6 +7,10 @@ import { getMessages } from "@/lib/i18n";
 import { TEXT_SIZE_STORAGE_KEY } from "@/lib/ui/text-size";
 import { captureScene, prepareScene, sceneTest, type SceneLayout } from "./scenes";
 import { renderStartApp } from "./startup-fixtures";
+import { notificationSettingsScene } from "./settings-notifications-fixture";
+
+notificationSettingsScene("desktop", () => captureScene("desktop-notification-settings"));
+notificationSettingsScene("mobile", () => captureScene("mobile-notification-settings"));
 
 async function openSettings(layout: SceneLayout, options: Parameters<typeof prepareScene>[1] = {}, offer?: "ios") {
   await prepareScene(layout, options);
@@ -45,7 +50,7 @@ async function scrollSettingsSection(layout: SceneLayout, heading: string) {
 for (const layout of ["desktop", "mobile"] as const) {
   sceneTest(layout, "版本与下载：尚未配对时切换渠道及核对 Mac 安装包", async () => {
     const base = { id: 3, input: "1".repeat(64), outer: 4 };
-    const peer = { ...base, control: 1, session: 2 };
+    const peer = { ...base, control: CONTROL_VERSION, session: 2 };
     const record = { pwa: 3, host: 3, relay: 3, sha: "a".repeat(40) };
     const carrier = { ...record, version: "1.0.0" };
     const stable = { ...record, version: "1.0.1", sha: "b".repeat(40) };

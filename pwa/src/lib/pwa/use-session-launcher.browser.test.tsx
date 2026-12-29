@@ -1,7 +1,7 @@
 import { useLayoutEffect } from "react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-react";
-import { decodeControlRequest, encodeControlResponse, type ControlRequest, type ControlResponse, type SlotSummary } from "@pi-air/protocol/control";
+import { CONTROL_VERSION, decodeControlRequest, encodeControlResponse, type ControlRequest, type ControlResponse, type SlotSummary } from "@pi-air/protocol/control";
 import type { OwnerRoute, RouteToOwner } from "@pi-air/protocol/outer";
 import type { DiscoveredDevice } from "../pi-air/device-discovery";
 import { DEFAULT_CONTROL_TIMEOUT_MS, SLOT_LAUNCH_TIMEOUT_MS } from "../control/control-client";
@@ -65,7 +65,7 @@ class ProbeRelay {
   }
 
   reply({ route, request }: Sent, body: ResponseBody, overrides: Partial<RouteToOwner> = {}): void {
-    const response: ControlResponse = { ...body, control_version: 1, in_reply_to: request.request_id, target_channel_id: request.channel_id };
+    const response: ControlResponse = { ...body, control_version: CONTROL_VERSION, in_reply_to: request.request_id, target_channel_id: request.channel_id };
     const reply: RouteToOwner = { ...route, target_owner_id: this.ownerId, delivery_id: crypto.randomUUID(), ct: encodeControlResponse(response), ...overrides };
     for (const listener of [...this.routes]) listener(reply);
   }
@@ -361,7 +361,7 @@ test("checks resume identity, gates unsafe state, and settles a known journal fa
   await expect(retry).resolves.toEqual(READY);
 });
 
-test("a Control v1 query settles a resumed slot even if its current session changed", async () => {
+test("a Control v2 query settles a resumed slot even if its current session changed", async () => {
   const app = await mount();
   const { relay } = app;
   const launcher = app.get().launcher;

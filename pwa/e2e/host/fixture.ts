@@ -150,8 +150,8 @@ export async function pairPage(page: Page, world: World, wire: { received: Wire[
   await expect(trigger).toBeFocused();
   await trigger.click();
   await finishPairing(page, world);
-  await expect.poll(() => wire.received.find((frame) => frame.type === "pairing_target" && frame.device_id)).toMatchObject({ control_version: 1, session_version: 2 });
-  await expect.poll(() => wire.received.find((frame) => frame.type === "device_state" && frame.online === true)).toMatchObject({ control_version: 1, session_version: 2, host_build: 0 });
+  await expect.poll(() => wire.received.find((frame) => frame.type === "pairing_target" && frame.device_id)).toMatchObject({ control_version: 2, session_version: 2 });
+  await expect.poll(() => wire.received.find((frame) => frame.type === "device_state" && frame.online === true)).toMatchObject({ control_version: 2, session_version: 2, host_build: 0 });
   await expect(firstMessageInput(page)).toBeVisible();
 }
 

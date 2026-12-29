@@ -4,11 +4,12 @@ import { Agent as HttpsAgent } from 'node:https';
 import { hostname } from 'node:os';
 import { packageHostBuild } from './package-build.js';
 import WebSocket from 'ws';
-import { CONTROL_VERSION, decodeControlRequest, decodePairRequest, encodeControlEvent, encodeControlResponse, encodePairOk } from '@pi-air/protocol/control';
+import { CONTROL_VERSION, decodeControlRequest, decodePairRequest, encodeControlEvent, encodeControlResponse, encodePairOk, encodePairReply } from '@pi-air/protocol/control';
 import { decodeOuter, encodeOuter, LIMITS, PAIRING_TTL_MAX_MS, PAIRING_TTL_MIN_MS, PROTOCOL_VERSION, type Endpoint, type OuterFrame, type RouteToHost } from '@pi-air/protocol/outer';
 import { encodeServerFrameV2, PROTOCOL_VERSION_V2, TOOL_DETAILS_CAPABILITY, type ClientFrame, type ServerFrame } from '@pi-air/protocol/session';
 import { decodeSession, sessionError } from '../worker/session.js';
 import { executeControl, type ControlContext } from './control.js';
+import { notificationsFor } from './notifications.js';
 import { sanitizeDisplayName } from './display-name.js';
 import type { ManagedManifest } from './managed-manifest.js';
 import { RelayRoute } from './relay-route.js';
@@ -101,6 +102,7 @@ export class RelayLink {
     else {
       this.routeSelection = new RelayRoute(ctx.store.root, source, this.agent as HttpAgent, () => this.routeChanged());
     }
+    notificationsFor(ctx.store).connect(fixed ? undefined : source.site, ctx.unavailableProjects, revision => this.notifyCompletions(revision));
     try { this.displayHostname = sanitizeDisplayName(hostname()); } catch { /* 无法获取时省略可选名称。 */ }
   }
 
@@ -117,6 +119,7 @@ export class RelayLink {
     if (!url) return;
     const ws = new WebSocket(url, { agent: this.agent, handshakeTimeout: ACK_TIMEOUT_MS, perMessageDeflate: false, maxPayload: LIMITS.sessionBytes });
     const gen: Generation = { disconnected: new AbortController(), ws, control: randomUUID(), phase: 'challenge', announced: new Map(), listOwners: new Set() };
+    notificationsFor(this.ctx.store).activity.clear();
     this.generation = gen;
     this.deadline(gen);
     ws.on('error', () => ws.terminate());
@@ -138,6 +141,7 @@ export class RelayLink {
   }
 
   close(): void {
+    notificationsFor(this.ctx.store).close();
     this.closed = true;
     this.routeSelection?.close();
     clearTimeout(this.retry);
@@ -312,6 +316,10 @@ export class RelayLink {
     if (!this.allowed(route.source_owner_id)) return;
     if (route.purpose === 'control') {
       const request = decodeControlRequest(route.ct);
+      if (request.type === 'page_activity') {
+        gen.listOwners.add(route.source_owner_id);
+        return executeControl(this.ctx, route.source_owner_id, request).then(encodeControlResponse);
+      }
       if (this.controlPending >= 64) {
         return Promise.resolve(encodeControlResponse({
           type: `${request.type}_result`, control_version: CONTROL_VERSION, in_reply_to: request.request_id,
@@ -320,7 +328,7 @@ export class RelayLink {
       }
       this.controlPending++;
       const owner = route.source_owner_id;
-      if (request.type === 'list_slots') gen.listOwners.add(owner);
+      if (request.type === 'list_slots' || request.type === 'completion_list') gen.listOwners.add(owner);
       const previousPin = request.type === 'set_session_pin'
         ? this.ctx.store.state.slots.find(slot => slot.slot_id === request.slot_id)?.pinnedAt : undefined;
       return executeControl(this.ctx, owner, request, gen.disconnected.signal, (event) =>
@@ -363,12 +371,23 @@ export class RelayLink {
       if (offer.consumed.owner !== owner || offer.consumed.requestId !== request.request_id || offer.consumed.attempt !== route.pair_attempt_id) return;
       offer.consumed.route = route;
     } else {
-      if (!this.allowed(owner)) {
+      const notifications = notificationsFor(this.ctx.store);
+      notifications.forget(owner);
+      if (this.allowed(owner)) {
+        try { notifications.bindings.beforeRepair(owner); }
+        catch {
+          this.respond(gen, route, encodePairReply({ type: 'pair_error', control_version: CONTROL_VERSION,
+            in_reply_to: request.request_id, device_id: this.ctx.store.state.deviceId, code: 'notification_storage' }));
+          return;
+        }
+      } else {
         if (this.ctx.store.state.owners.length >= LIMITS.maxOwners) return;
+        const previous = this.ctx.store.state.aclRevision;
         this.ctx.store.update((draft) => {
           draft.owners.push({ publicKey: owner, permissions: {} });
           draft.aclRevision++;
         });
+        notifications.bindings.aclChanged(owner, previous);
       }
       offer.consumed = { owner, requestId: request.request_id, attempt: route.pair_attempt_id, route, revision: this.ctx.store.state.aclRevision };
     }
@@ -549,6 +568,19 @@ export class RelayLink {
   }
 
   // Relay 已按 Owner 分发到各窗口。只给同一 Owner 提供发起页标识，其他终端只看到失效提示。
+  private notifyCompletions(revision: number): void {
+    const gen = this.generation;
+    if (gen?.phase !== 'ready' || !this.ctx.accepting()) return;
+    const ct = encodeControlEvent({ type: 'completions_changed', control_version: CONTROL_VERSION, revision });
+    for (const owner of gen.listOwners) {
+      if (this.generation !== gen || !this.ctx.accepting()) return;
+      if (!this.allowed(owner)) continue;
+      this.send(gen, { type: 'route', device_id: this.ctx.store.state.deviceId, purpose: 'control',
+        target: { kind: 'control', control_runtime_id: gen.control }, route_id: randomUUID(), traffic_class: 'control',
+        ct, target_owner_id: owner });
+    }
+  }
+
   private notifyPinChange(gen: Generation, source: string, channel: string): void {
     if (this.generation !== gen || !this.ctx.accepting()) return;
     for (const owner of gen.listOwners) {

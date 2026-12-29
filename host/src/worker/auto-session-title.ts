@@ -1,12 +1,11 @@
 import { MAX_DISPLAY_NAME_BYTES } from '@pi-air/protocol/outer';
+import { CREDENTIAL, ENVELOPE, PATH_SEPARATOR } from '../notification-text.js';
 import { displaySessionName } from './session-name.js';
 
 const MAX_TITLE_CHARS = 30;
-const CREDENTIAL = /(?:password|passwd|secret|api[ _-]?key|token|authorization|cookie|密码|口令|密钥|令牌|验证码|凭据|bearer\s|private key|\bsk-|gh[pousr]_|github_pat_|AKIA[A-Z0-9]{16}|[a-z\d_-]{32,})/iu;
-const ENVELOPE = /<(?:system|developer|environment|skill|tool|attachments?|context|summary|instructions)\b|^[ \t]*(?:system|developer|tool)\s*:/imu;
 
 function withoutPath(word: string): string {
-  if (!/[\\/]/u.test(word)) return word;
+  if (!PATH_SEPARATOR.test(word)) return word;
   // 中文提问和路径之间常没有空格，保留开头的提问，路径末尾的文字不猜测边界。
   return word.match(/^\p{Script=Han}+/u)?.[0] ?? ' ';
 }

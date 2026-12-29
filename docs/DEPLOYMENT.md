@@ -49,6 +49,14 @@ pnpm release:channel receipt --generation "$GENERATION"
 
 开发期可在临时库和假远端运行 `node --test scripts/test/channel-*.test.mjs`；`node scripts/test/channel-nginx-smoke.mjs` 使用本地 Docker 缓存镜像和隔离网络。生产构建的 SW 与无 SW 场景见 [PWA 验收](../pwa/README.md#多版本模式)。本地成功不等同于真实 GitHub 门禁、生产回执或系统授权。
 
+### 完成通知的配套切换与验活
+
+[完成通知](reference/protocol-v3.md#通知绑定页面活跃与完成记录)要求两端都使用 Control 2，Outer 4 和 Session 2 不变，Relay 仍透明转发。不匹配的 Host 与 PWA 不进行在线业务；各台 Mac 可择时更新，无需重配或清除浏览器数据。受管 Host 从安装清单的 HTTPS `site` 取得 Web Push 联系地址；使用固定 Relay 的自托管 Host 按[通知配置](../host/README.md#自托管通知配置)设置。推送由每台 Host 直连浏览器服务，不经 Relay 或模型代理。出站被挡时先核对发送端网络；服务受理也不代表锁屏已展示。
+
+- 普通 PWA 和渠道壳都公开固定 `/air-push.js`，不放在 `/versions/<构建号>/` 或产品资源索引。新壳应返回 `200`、`Content-Type: application/javascript`、`Cache-Control: no-cache` 和 `Service-Worker-Allowed: /app/_push/`；`/app/_push` 和其子路径应返回 `404`，不得回落到应用页。反代保留这些响应，不缓存脚本，`/sw.js` 的应用壳路径不变。
+- 新构建的壳必须携带脚本并纳入 `shellSha256`。仅发 Host／Relay 或晋升历史产品而复用当前壳时，核对文件清单和摘要与已验证的上一代一致，不能按代次推断脚本存在，也不补写历史壳。切换前验活当前壳，切换后核对候选壳及脚本摘要；失败回退时验活恢复代。正常切换所选产品版本不替换站点壳。
+- 首次引入脚本前，在隔离环境演练旧壳 → 新壳 → 失败回退 → 再升级。回退到没有专用脚本的旧壳时，新路由须让 `/air-push.js` 返回 `404` 而不是 HTML。已安装的专用 Service Worker 不会因这个 `404` 立即消失；不能把回退当作撤销系统通知权限。回退使用配套的 Host/PWA，保留身份、授权和原生会话，不用清库作为回退步骤。
+
 ### 多版本 Mac 离线包隔离验收
 
 在已登录图形会话的 Mac 上使用冻结安装的工作区，准备 [Node 24.22.3 官方发行目录](https://nodejs.org/dist/v24.22.3/) 中对应芯片的 `.tar.xz`。构建器按固定摘要核验，只取 Node 与许可，不使用全局 npm 安装。以下命令只生成并清理临时测试包，使用临时 HOME、专用测试标签、回环站点、真实 Relay 和模型替身，**不执行真实安装、不更新默认服务**。

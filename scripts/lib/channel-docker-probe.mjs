@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { decodeCatalog } from '../../packages/protocol/dist/release/index.js';
-import { fileProof, frozenAsset, hashBytes, readBounded, requireDocker, SHA256, SHELL_FILES, validId } from './channel-docker-files.mjs';
+import { frozenAsset, hashBytes, PUSH_SCOPE, PUSH_SCRIPT, readBounded, requireDocker, ROOT_ICONS,
+  SHA256, validId } from './channel-docker-files.mjs';
+import { checkRoot, shellFiles, shellProof, shellSummaries } from './channel-transaction-files.mjs';
 
 const INDEX_LIMIT = 1024 * 1024;
 const CATALOG_LIMIT = 128 * 1024;
@@ -26,7 +28,7 @@ function originProbe(origin, timeout) {
   const request = secure ? httpsRequest : httpRequest;
   const agent = new Agent({ keepAlive: true, maxSockets: PARALLEL });
 
-  async function get(path, { maxBytes, bytes, sha256, type, cache, returnBody = false, status = 200, waitStatus }) {
+  async function get(path, { maxBytes, bytes, sha256, type, cache, scope, returnBody = false, status = 200, waitStatus }) {
     const limit = bytes ?? maxBytes;
     return new Promise((resolve, reject) => {
       const signal = AbortSignal.timeout(timeout);
@@ -38,6 +40,7 @@ function originProbe(origin, timeout) {
             throw new ProbeUnavailable(`站点尚不可达：${path}`);
           }
           requireDocker(res.statusCode === status && (!type || mime(res.headers, type)) && (!cache || cacheHas(res.headers, cache)) &&
+            (scope === undefined || (res.headers['service-worker-allowed'] ?? null) === scope) &&
             (!res.headers['content-encoding'] || res.headers['content-encoding'] === 'identity'), `验活响应不合法：${path}`);
           if (res.headers['content-length'] !== undefined) {
             const length = Number(res.headers['content-length']);
@@ -124,16 +127,29 @@ async function checkCatalog(client, root, catalog) {
   await client.get(CATALOG_PATH, { bytes: local.length, sha256: hashBytes(local), type: 'application/json', cache: 'no-store' });
 }
 
-async function checkShell(client, root, generation) {
-  await concurrent(SHELL_FILES, async name => {
-    const proof = await fileProof(join(root, 'web', 'generations', String(generation), 'shell', name));
+async function checkShell(client, root, generation, ref, waitForRoutes = false) {
+  requireDocker(ref?.generation === generation, '站点壳验活代次不匹配');
+  const dir = join(root, 'web', 'generations', String(generation), 'shell');
+  const files = shellFiles(dir, checkRoot(root), { installed: true });
+  const summaries = shellSummaries(dir, files);
+  requireDocker(shellProof(summaries) === ref.shellSha256, '站点壳验活本地摘要不匹配');
+  await concurrent(summaries, async ([name, proof]) => {
     if (name === 'index.html') {
       for (const path of ['/app', '/app/settings']) await client.get(path, { ...proof, type: 'text/html', cache: 'no-cache' });
+    } else if (name === PUSH_SCRIPT) {
+      await client.get(`/${name}`, { ...proof, type: 'application/javascript', cache: 'no-cache', scope: PUSH_SCOPE });
     } else {
       const types = { 'sw.js': 'application/javascript', 'manifest.webmanifest': 'application/manifest+json' };
       await client.get(`/${name}`, { ...proof, type: types[name], cache: 'no-cache' });
     }
   });
+  // 旧配置若尚未退出，会把专用地址当作应用页。切换前等新路由生效，不能将它认作 404。
+  for (const path of [PUSH_SCOPE.slice(0, -1), PUSH_SCOPE, `${PUSH_SCOPE}probe/settings`]) {
+    await client.get(path, { status: 404, maxBytes: 8192, waitStatus: waitForRoutes ? 200 : undefined });
+  }
+  if (!files.has(PUSH_SCRIPT)) {
+    await client.get(`/${PUSH_SCRIPT}`, { status: 404, maxBytes: 8192, type: 'text/plain', cache: 'no-cache', scope: null });
+  }
 }
 
 function indexFiles(body, build) {
@@ -144,7 +160,7 @@ function indexFiles(body, build) {
   let total = 0;
   for (const { path, bytes, sha256, ...extra } of files) {
     total += bytes;
-    requireDocker(!Object.keys(extra).length && (path === 'index.html' || SHELL_FILES.slice(3).includes(path) || frozenAsset(path)) &&
+    requireDocker(!Object.keys(extra).length && (path === 'index.html' || ROOT_ICONS.includes(path) || frozenAsset(path)) &&
       !paths.has(path) && Number.isSafeInteger(bytes) && bytes >= 0 && bytes <= 32 * 1024 * 1024 &&
       total <= 128 * 1024 * 1024 && typeof sha256 === 'string' && SHA256.test(sha256), '验活资源项不合法');
     paths.add(path);
@@ -181,21 +197,22 @@ export function createChannelProbes({ normal = STATIC_TIMEOUT, startup = STARTUP
     finally { client.close(); }
   }
   return {
-    async site(origin, { root, catalog, previous, plan }, legacyFiles = []) {
+    async site(origin, { root, catalog, previous, plan, candidateShell, previousShell }, legacyFiles = []) {
       await atOrigin(origin, async client => {
         const current = previous ?? catalog;
         await retryUnavailable(() => checkCatalog(client, root, current), startup);
-        await checkShell(client, root, current.generation);
+        await retryUnavailable(() => checkShell(client, root, current.generation,
+          previous ? previousShell : candidateShell, true), startup);
         // 当前候选的目标和保留的路由都要验活；探测只握手，不认证或操作真实设备。
         await concurrent(catalog.builds.relay, ({ id }) => retryUnavailable(() => checkRelay(client, `/relay/${id}/`), startup));
         await checkProduct(client, catalog, plan);
         await concurrent(legacyFiles, ({ path, ...proof }) => client.get(`/${path}`, { ...proof, cache: 'immutable' }));
       });
     },
-    async confirm(origin, root, catalog) {
+    async confirm(origin, root, catalog, ref) {
       await atOrigin(origin, async client => {
         await retryUnavailable(() => checkCatalog(client, root, catalog), startup);
-        await checkShell(client, root, catalog.generation);
+        await checkShell(client, root, catalog.generation, ref);
       });
     },
     async retired(origin, relayIds) {

@@ -112,7 +112,7 @@ function world(t, site, channel = 'preview') {
   const root = join(product, 'host');
   mkdirSync(agentDir, { mode: 0o700 });
   const store = Store.init(root);
-  const ctx = { store: { root, privateKey: store.privateKey, state: structuredClone(store.state) },
+  const ctx = { store: { root, privateKey: store.privateKey, state: structuredClone(store.state), onProjectsChanged() {} },
     agentDir, unavailableProjects: new Set(), accepting: () => true };
   const manifest = { schema: 1, site, channel, build: HOST_BUILD, data: 1, files: digest, arch: process.arch };
   const links = new Set();

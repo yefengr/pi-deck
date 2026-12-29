@@ -9,7 +9,8 @@ import { runInNewContext } from "node:vm";
 import { build } from "vite";
 import { ROOT_ICONS } from "../src/release/resource-paths.ts";
 import { createPwaConfig } from "../vite.config.ts";
-import { buildChannel, buildIife } from "./channel-build.mjs";
+import { buildIife } from "./build-push-worker.mjs";
+import { buildChannel } from "./channel-build.mjs";
 import { renderProductHtml, renderShellHtml } from "./channel-html.mjs";
 import { startupImages } from "./startup-images.mjs";
 
@@ -21,6 +22,7 @@ const versionedTemplate = template.replace(/href="\/(manifest\.webmanifest|icon\
   (_, file) => `href="${base}${file}"`);
 const selector = "(() => { window.sawLegacy = window.__PI_AIR_LEGACY_HTML__; })();";
 const worker = "(() => { self.fakeWorker = true; })();";
+const push = "(() => { self.fakePushWorker = true; })();";
 const legacy = '<!doctype html><!--<script>--><script>window.test="过渡\u2028\u2029";</sCRipt>';
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
@@ -42,7 +44,7 @@ async function mockProduct(buildId, output) {
   await writeFile(join(output, "index.html"), productEntry());
 }
 
-const mockScript = async (name) => ({ selector, "shell-worker": worker })[name];
+const mockScript = async (name) => ({ selector, "shell-worker": worker, "air-push": push })[name];
 
 async function allFiles(dir, prefix = "") {
   const paths = [];
@@ -75,7 +77,9 @@ test("packages deterministic, byte-exact version files and a self-contained root
     assert.equal(bytes, file.length);
     assert.equal(sha256, digest(file));
   }
-  assert.deepEqual(await allFiles(shellDir), ["index.html", "manifest.webmanifest", "sw.js", ...ROOT_ICONS].sort());
+  assert.deepEqual(await allFiles(shellDir), ["air-push.js", "index.html", "manifest.webmanifest", "sw.js", ...ROOT_ICONS].sort());
+  assert.equal(await readFile(join(shellDir, "air-push.js"), "utf8"), push);
+  assert.ok(!index.files.some(({ path }) => path.includes("air-push")));
   assert.deepEqual(await readFile(join(shellDir, "manifest.webmanifest")), await readFile(new URL("manifest.webmanifest", publicFolder)));
   for (const icon of ROOT_ICONS) assert.deepEqual(await readFile(join(shellDir, icon)), await readFile(join(versionDir, icon)));
   assert.equal(await readFile(join(shellDir, "sw.js"), "utf8"), worker);
@@ -118,6 +122,7 @@ test("refuses maps, unexpected resources, links and unindexed entry paths and re
   for (const corrupt of [
     (product) => writeFile(join(product, "assets/main.js.map"), "{}"),
     (product) => writeFile(join(product, "install.sh"), "no"),
+    (product) => writeFile(join(product, "air-push.js"), push),
     (product) => symlink("main.js", join(product, "assets/linked.js")),
     (product) => symlink("assets", join(product, "alternate")),
     (product) => link(join(product, "assets/main.js"), join(product, "assets/linked.js")),

@@ -556,7 +556,7 @@ test("emits downlink routes and returns credit exactly once, even without listen
   } finally { client.close(); }
 });
 
-test.each([[2, 2], [1, 3]])("blocks business routes and endpoint updates for Control %i / Session %i mismatch while still returning credit", async (control, session) => {
+test.each([[1, 2], [2, 3]])("blocks business routes and endpoint updates for Control %i / Session %i mismatch while still returning credit", async (control, session) => {
   const socket = new FakeWebSocket();
   const client = await createClient(socket);
   const routed = vi.fn();
@@ -565,7 +565,7 @@ test.each([[2, 2], [1, 3]])("blocks business routes and endpoint updates for Con
   client.on("control", discovery);
   const oldRuntime = "33333333-3333-4333-8333-333333333333";
   const currentRuntime = "44444444-4444-4444-8444-444444444444";
-  const online = { type: "device_state", device_id: deviceId, online: true, control_version: 1, session_version: 2, host_build: 0, endpoints: [] };
+  const online = { type: "device_state", device_id: deviceId, online: true, control_version: 2, session_version: 2, host_build: 0, endpoints: [] };
   const update = { type: "endpoint_upserted", device_id: deviceId, control_runtime_id: currentRuntime,
     endpoint: { endpoint_id: endpointId, runtime_instance_id: runtimeInstanceId, metadata: { name: "ignored" } } };
   const deliver = (frame: Record<string, unknown>) => socket.message(JSON.stringify(frame));

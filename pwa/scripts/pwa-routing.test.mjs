@@ -13,6 +13,7 @@ function fixtureStaticMiddleware(request, response) {
     ["/index.html", ["text/html; charset=utf-8", INDEX_HTML]],
     ["/assets/app-D34DB33F.js", ["text/javascript; charset=utf-8", ASSET_SOURCE]],
     ["/sw.js", ["text/plain", "service-worker"]],
+    ["/air-push.js", ["text/plain", "push-worker"]],
     ["/manifest.webmanifest", ["text/plain", "{}"]],
   ]);
   const fixture = fixtures.get(url.pathname);
@@ -126,6 +127,22 @@ test("applies the shared PWA routing and cache contract over HTTP", async () => 
     assert.equal(serviceWorker.status, 200);
     assert.equal(serviceWorker.headers.get("cache-control"), "no-cache");
     assert.match(serviceWorker.headers.get("content-type") ?? "", /^application\/javascript\b/);
+
+    assert.equal(serviceWorker.headers.get("service-worker-allowed"), null);
+    const push = await request(fixture.baseUrl, "/air-push.js?update=1");
+    assert.equal(push.status, 200);
+    assert.equal(push.headers.get("cache-control"), "no-cache");
+    assert.equal(push.headers.get("service-worker-allowed"), "/app/_push/");
+    assert.match(push.headers.get("content-type") ?? "", /^application\/javascript\b/);
+    assert.equal(await push.text(), "push-worker");
+    for (const path of ["/app/_push", "/app/_push/", "/app/_push/key/settings", "/app/%5Fpush%2Fkey/settings"]) {
+      const reserved = await request(fixture.baseUrl, path);
+      assert.equal(reserved.status, 404, path);
+      assert.equal(reserved.headers.get("x-rewritten-url"), null, path);
+      assert.notEqual(await reserved.text(), INDEX_HTML, path);
+    }
+    const adjacent = await request(fixture.baseUrl, "/app/_push-other");
+    assert.equal(await adjacent.text(), INDEX_HTML);
 
     const manifest = await request(fixture.baseUrl, "/manifest.webmanifest");
     assert.equal(manifest.status, 200);

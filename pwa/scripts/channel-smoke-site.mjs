@@ -4,8 +4,10 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { CONTROL_VERSION } from "@pi-air/protocol/control";
 import { parseCatalog } from "@pi-air/protocol/release";
 import { build } from "vite";
+import { AIR_PUSH_SCOPE, AIR_PUSH_SCRIPT, isAppPath, isPushPath, ROOT_ICONS } from "../src/release/resource-paths.ts";
 
 const SOURCE_BUILD = 1;
 const ORIGINAL = "/app";
@@ -15,7 +17,8 @@ const MIME = {
   ".mjs": "text/javascript", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2",
   ".webmanifest": "application/manifest+json",
 };
-const SHELL_FILES = ["index.html", "sw.js", "manifest.webmanifest", "logo.svg", "icon.svg", "app-icon-192.png", "app-icon-512.png", "apple-touch-icon.png"];
+const SHELL_FILES = ["index.html", "sw.js", "manifest.webmanifest", AIR_PUSH_SCRIPT, ...ROOT_ICONS];
+const PUSH_WORKER = `/${AIR_PUSH_SCRIPT}`;
 export const LEGACY_ASSET = "/assets/rc2-channel-smoke.js";
 export const LEGACY_ASSET_TEXT = "/* Frozen RC.2 asset */\n";
 export const CATALOG = "/releases/catalog.json";
@@ -38,7 +41,7 @@ async function readProducts(output) {
   assert.equal(index.schema, 1);
   assert.equal(index.build, SOURCE_BUILD);
   const files = new Map(await Promise.all(index.files.map(async ({ path, ...expected }) => {
-    assert(!path.startsWith("/") && !path.split("/").some(part => ["", ".", ".."].includes(part)), `非法版本资源路径：${path}`);
+    assert(path !== AIR_PUSH_SCRIPT && !path.startsWith("/") && !path.split("/").some(part => ["", ".", ".."].includes(part)), `非法版本资源路径：${path}`);
     const data = await readFile(join(dir, path));
     assert.deepEqual(descriptor(data), expected, `原始构建资源不符：${path}`);
     return [path, data];
@@ -86,7 +89,7 @@ function catalogFor(products, revision) {
   const channels = { preview, stable: revision > 1 ? [stable] : [] };
   const ids = component => [...new Set([...preview, ...channels.stable].map(entry => entry[component]))];
   const base = id => ({ id, input: sha256(`input-${id}`), outer: 4 });
-  const peer = id => ({ ...base(id), control: 1, session: 2 });
+  const peer = id => ({ ...base(id), control: CONTROL_VERSION, session: 2 });
   const descriptors = (id, channel) => ({
     arm64: descriptor(fixtureZip(id, channel, "arm64")), x64: descriptor(fixtureZip(id, channel, "x64")),
   });
@@ -132,7 +135,9 @@ async function legacyWorker() {
 export async function startSite(output) {
   const [products, { shell, legacy }, worker] = await Promise.all([readProducts(output), readShell(output), legacyWorker()]);
   const revisions = new Map([1, 2, 3, 4].map(revision => [revision, catalogFor(products, revision)]));
-  const state = { revision: 1, legacy: false, fault: null, catalogUnavailable: false, legacyAssetMissing: false };
+  const baseline = { revision: 1, legacy: false, fault: null, catalogUnavailable: false, legacyAssetMissing: false,
+    pushUnavailable: false, pushRevision: 1 };
+  const state = { ...baseline };
   const requests = [];
   const server = createServer((request, response) => {
     if (state.networkDown) return response.destroy();
@@ -141,7 +146,15 @@ export async function startSite(output) {
     let status = 200;
     let body;
     let type = MIME[extname(path)] ?? "application/octet-stream";
-    if (path === ORIGINAL || path.startsWith(`${ORIGINAL}/`)) {
+    if (isPushPath(path)) {
+      status = 404;
+    } else if (path === PUSH_WORKER) {
+      if (!state.legacy && !state.pushUnavailable) {
+        const script = shell.get(PUSH_WORKER);
+        body = state.pushRevision === 1 ? script : Buffer.concat([script, Buffer.from(`\n// smoke ${state.pushRevision}\n`)]);
+      }
+      type = "application/javascript";
+    } else if (isAppPath(path)) {
       body = state.legacy ? legacy : shell.get("/index.html");
       type = MIME[".html"];
     } else if (path === "/fixture") {
@@ -171,7 +184,8 @@ export async function startSite(output) {
     if (path === CATALOG || path.startsWith("/versions/")) requests.push({ path, status });
     response.writeHead(status, {
       "Content-Type": status === 200 ? type : "text/plain",
-      "Cache-Control": "no-store",
+      "Cache-Control": path === PUSH_WORKER ? "no-cache" : "no-store",
+      ...(path === PUSH_WORKER && status === 200 ? { "Service-Worker-Allowed": AIR_PUSH_SCOPE } : {}),
     }).end(body ?? "");
   });
   try {
@@ -188,7 +202,7 @@ export async function startSite(output) {
     state, requests,
     catalog: () => revisions.get(state.revision),
     faultPath: id => `/versions/${id}/${products.get(id).faultPath}`,
-    reset: () => { Object.assign(state, { revision: 1, legacy: false, fault: null, catalogUnavailable: false, legacyAssetMissing: false }); requests.length = 0; },
+    reset: () => { Object.assign(state, baseline); requests.length = 0; },
     close: () => new Promise((resolve, reject) => {
       server.close(error => error ? reject(error) : resolve());
       server.closeAllConnections();

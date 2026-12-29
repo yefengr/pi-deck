@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **328 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **334 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -46,6 +46,7 @@
 
 | 场景 | 桌面 | 手机触屏 |
 | --- | --- | --- |
+| 会话终态 | [无缓存的阻断提示](session/desktop-completion-fault.png) · [已完成但无输出](session/desktop-completion-empty.png) | [执行中断](session/mobile-completion-fault.png) · [无输出完成标记](session/mobile-completion-empty.png) |
 | 进入会话 | [加载骨架](session/desktop-session-loading.png) · [空热会话复用新会话空态](session/desktop-empty-session.png) · [完整对话与右侧状态卡](session/desktop-conversation.png) · [桌面深色对话](session/desktop-conversation-dark.png) | [空热会话复用新会话空态](session/mobile-empty-session.png) · [实时会话（深色）](session/mobile-conversation-dark.png) · [会话状态抽屉](session/mobile-session-status.png) |
 | 未命名会话 | [项目顶栏与首条消息侧栏预览](session/desktop-unnamed-session.png) | [窄屏导航中的首条消息预览](session/mobile-unnamed-session-navigation.png) |
 | 导航焦点 | [桌面会话行间距、去重与外焦点框](session/desktop-session-navigation-focus.png) | [窄屏抽屉保留完整外框](session/mobile-session-navigation-focus.png) |
@@ -126,6 +127,7 @@
 
 | 场景 | 桌面 | 手机触屏 |
 | --- | --- | --- |
+| 系统通知 | [多台电脑的通知状态](settings/desktop-notification-settings.png) | [继续启用与隐私提示](settings/mobile-notification-settings.png) |
 | 设置首屏 | [外观选项焦点、字号与工作区](settings/desktop-appearance-and-workspace.png) | [深色外观选项焦点与字号](settings/mobile-appearance-dark.png) · [大字号排版](settings/mobile-text-size-large.png) · [设置中的安装引导](settings/mobile-install-guide.png) |
 | 首次配置 | [尚未配置](settings/desktop-provider-empty.png) | [尚未配置（深色）](settings/mobile-provider-empty.png) |
 | 管理错误 | [连接中断](settings/desktop-provider-error.png) | [重新加载（深色）](settings/mobile-provider-error.png) |

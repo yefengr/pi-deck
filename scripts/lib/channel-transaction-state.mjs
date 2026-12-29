@@ -6,7 +6,7 @@ import { compareProductVersions, decodeCatalog, parseCatalog, releaseTag } from 
 import { catalogDigest, COMPONENTS, validVersionWater } from './channel-plan.mjs';
 import {
   checkRoot, directory, HASH, ID, info, mkdirDurable, moveDurable, need, ownKeys, regular,
-  sha256, shellFiles, shellProof, syncPath, writeAtomic,
+  sha256, shellFiles, shellProof, shellSummaries, syncPath, writeAtomic,
 } from './channel-transaction-files.mjs';
 
 const RECORD_LIMIT = 2 * 1024 * 1024;
@@ -218,7 +218,7 @@ export function readGeneration(paths, ref, dev) {
   const catalog = decodeCatalog(raw.toString('utf8'));
   need(catalog.generation === ref.generation && sha256(raw) === ref.digest && catalogDigest(catalog) === ref.digest, BAD_STATE);
   const shell = join(path, 'shell');
-  need(hash(ref.shellSha256) && shellProof(shell, shellFiles(shell, dev, true)) === ref.shellSha256, BAD_STATE);
+  need(hash(ref.shellSha256) && shellProof(shellSummaries(shell, shellFiles(shell, dev, { installed: true }))) === ref.shellSha256, BAD_STATE);
   return catalog;
 }
 

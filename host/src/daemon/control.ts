@@ -1,4 +1,5 @@
 import { CONTROL_VERSION, MAX_CONTROL_PAGE_ITEMS, controlErrorCodeSchema, controlResponseFitsRelayFrame, type ControlRequest, type ControlResponse } from '@pi-air/protocol/control';
+import { notificationsFor } from './notifications.js';
 import { AirError, type Slot, type Store } from './store.js';
 import { formatStatusBranch } from '../status-branch.js';
 import { samePersistentIdentity } from './filesystem-identity.js';
@@ -93,6 +94,19 @@ export async function executeControl(
   try {
     assertControlOwner(ctx, owner);
     switch (request.type) {
+      case 'notification_binding':
+      case 'page_activity': return { ...ok, ...notificationsFor(store).control(owner, request) };
+      case 'completion_list':
+      case 'completion_read': {
+        const result = notificationsFor(store).ledger.page(request, ctx.unavailableProjects);
+        const response = { ...ok, type: `${request.type}_result` as const, result };
+        while (!controlResponseFitsRelayFrame(response)) {
+          if (request.type !== 'completion_list' || request.slot_ids || result.items.length <= 1) throw new AirError('capacity');
+          result.items.pop();
+          result.next_cursor = result.items.at(-1)!.slot_id;
+        }
+        return response;
+      }
       case 'provider_manage': {
         const bindings = ctx.projectLaunchBindings;
         if (!ctx.providers || !bindings || ctx.unavailableProjects.has(request.project_id)) throw new AirError('project_unavailable');

@@ -51,6 +51,21 @@ async function startContainer(id, cleanup, configuration = []) {
   return { port, uid };
 }
 
+async function verifyPushRoutes(base) {
+  const get = path => fetch(base + path, { redirect: "manual", signal: AbortSignal.timeout(3_000) });
+  const script = await get("/air-push.js");
+  assert.equal(script.status, 200);
+  assert.equal(script.headers.get("content-type"), "application/javascript");
+  assert.equal(script.headers.get("cache-control"), "no-cache");
+  assert.equal(script.headers.get("service-worker-allowed"), "/app/_push/");
+  assert.match(await script.text(), /["']push["']/);
+  for (const path of ["/app/_push", "/app/_push/", "/app/_push/probe/settings"]) {
+    const response = await get(path);
+    assert.equal(response.status, 404, path);
+    assert.doesNotMatch(await response.text(), /id="root"/, path);
+  }
+}
+
 async function browserRoundTrip(f, base, relayUrl, project) {
   const browser = await chromium.launch({ headless: true });
   try {
@@ -115,13 +130,14 @@ try {
   const relayUrl = `ws://127.0.0.1:${relay.port}`;
   const pwa = await startContainer(ids.pwa, cleanup, ["--env", `PI_AIR_DEFAULT_RELAY_URL=${relayUrl}`]);
   const base = `http://127.0.0.1:${pwa.port}`;
+  await verifyPushRoutes(base);
   const f = await fixture({ after: (close) => cleanup.push(close) }, { relay: false, hostname: "air-container-host" });
   const project = await f.cli("project", "add", f.project);
   await f.host(relay.port);
   await eventually(async () => (await f.cli("status")).relay_online);
   await browserRoundTrip(f, base, relayUrl, project);
   console.log(JSON.stringify({ images: ids, relay_uid: relay.uid, pwa_uid: pwa.uid,
-    healthy: ["relay", "pwa"], runtime_relay_url: "verified", pair_and_worker_reply: "verified" }));
+    healthy: ["relay", "pwa"], runtime_relay_url: "verified", push_routes: "verified", pair_and_worker_reply: "verified" }));
 } finally {
   const failures = [];
   for (const close of cleanup.reverse()) {

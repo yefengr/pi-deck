@@ -154,7 +154,26 @@ export const managedWorktreeRequestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('remove'), worktreeId: worktreeIdSchema, confirmed: z.literal(true), deleteBranch: z.boolean().optional() }),
 ]) satisfies z.ZodType<ManagedWorktreeRequest>;
 
+export const MAX_RETAINED_RESULTS = 128;
+export const MAX_NOTIFICATION_PREVIEW = 500;
+const completionCandidate = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('run'), resultId: idSchema, groupId: idSchema,
+    status: z.enum(['complete', 'interrupted', 'error']), empty: z.boolean(),
+    preview: z.string().regex(/^[^\p{Cc}\p{Cs}\p{Bidi_Control}\p{Zl}\p{Zp}]+$/u)
+      .refine(text => text.length <= MAX_NOTIFICATION_PREVIEW).optional() }),
+  z.strictObject({ kind: z.literal('fault'), resultId: z.uuid(), reason: z.literal('startup') }),
+]);
+export const completionBatchSchema = z.strictObject({
+  type: z.literal('completion_batch'), sessionId: z.uuid(), seq: seqSchema.positive(),
+  batchId: z.uuid(), executionId: z.uuid(), phase: z.enum(['waiting', 'running', 'settling', 'settled', 'invalidated']),
+  cancelled: z.boolean(), pending: z.boolean(), candidate: completionCandidate.optional(),
+  retainedResultIds: z.array(idSchema).max(MAX_RETAINED_RESULTS).optional(),
+}).refine(batch => (batch.phase !== 'settled' || !batch.pending) &&
+  (batch.phase === 'invalidated' || batch.retainedResultIds === undefined));
+export type CompletionBatch = z.infer<typeof completionBatchSchema>;
+
 const workerMessageSchema = z.union([
+  completionBatchSchema,
   z.strictObject({ type: z.literal('idle_state'), sessionId: z.uuid(),
     idle: z.strictObject({ token: z.uuid(), version: z.string().max(160).regex(/^\d+(?::\d+){5}$/).nullable() }).nullable() }),
   z.strictObject({ type: z.literal('idle_locked'), id: z.uuid(), allowed: z.boolean() }),

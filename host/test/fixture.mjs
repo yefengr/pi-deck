@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { CONTROL_VERSION, decodeControlResponse, decodePairOk, encodeControlRequest, encodePairRequest } from '@pi-air/protocol/control';
+import { CONTROL_VERSION, decodeControlEvent, decodeControlResponse, decodePairOk, encodeControlRequest, encodePairRequest } from '@pi-air/protocol/control';
 import { decodeServerFrameV2, encodeClientFrameV2, PROTOCOL_VERSION_V2 } from '@pi-air/protocol/session';
 import { startRelay } from '@pi-air/relay';
 import { Client, controlRoute, bulkRoute, withLimit } from '../../relay/test/client.mjs';
@@ -221,7 +221,7 @@ export async function pair(f, client, { ttl, resolveId = randomUUID(), requestId
   assert.equal(await client.route(packet), 'accepted');
   const pf = await client.next((frame) => frame.type === 'route' && frame.purpose === 'pairing');
   const { hostname, ...reply } = decodePairOk(pf.ct);
-  assert.deepEqual(reply, { type: 'pair_ok', control_version: 1, in_reply_to: requestId, device_id: f.device });
+  assert.deepEqual(reply, { type: 'pair_ok', control_version: CONTROL_VERSION, in_reply_to: requestId, device_id: f.device });
   return { packet, generation: target.control_runtime_id, requestId, hostname };
 }
 
@@ -231,11 +231,12 @@ export async function subscribe(client, device) {
 }
 
 export async function control(client, f, generation, type, fields = {}, { id = randomUUID(), channel = 'healthy', dropResult = false } = {}) {
-  const ct = encodeControlRequest({ type, control_version: 1, request_id: id, channel_id: channel, ...fields });
+  const ct = encodeControlRequest({ type, control_version: CONTROL_VERSION, request_id: id, channel_id: channel, ...fields });
   assert.equal(await client.route(controlRoute(f.device, generation, ct)), 'accepted');
   if (dropResult) return id;
   const reply = await client.next((frame) => {
     if (frame.type !== 'route' || frame.purpose !== 'control' || frame.target.control_runtime_id !== generation) return false;
+    try { if (decodeControlEvent(frame.ct).type === 'completions_changed') return false; } catch { /* 定向响应 */ }
     const response = decodeControlResponse(frame.ct);
     return response.type === `${type}_result` && response.in_reply_to === id && response.target_channel_id === channel;
   }, requestTimeout);

@@ -17,6 +17,8 @@ import { version as developmentVersion } from "../../../package.json";
 import { releaseRuntime } from "@/release/runtime";
 import { ReleasePanel } from "@/release/release-panel";
 import { customRelay } from "@/release/route";
+import type { usePushNotifications } from "@/lib/pwa/use-push-notifications";
+import { NotificationSettings } from "./notification-settings";
 
 export type SettingsPagePreferences = {
   appearance?: PwaAppearance;
@@ -37,6 +39,7 @@ type SettingsPageProps = {
   issues?: string[];
   hostBuild?: number;
   preferences?: SettingsPagePreferences;
+  pushNotifications?: ReturnType<typeof usePushNotifications>;
   viewportDiagnostics?: boolean;
   viewportDiagnosticsOnline?: boolean;
   relayUrl: string;
@@ -75,7 +78,7 @@ function PersistedSettingsPage(props: Omit<SettingsPageProps, "preferences">) {
   return <SettingsPageContent {...props} preferences={{ language: preference, setLanguage: setLanguagePreference, enterSends, setEnterSends, showSessionStatusCard, setShowSessionStatusCard, textSize, setTextSize, textSizeFollowsSystem: followsSystem }} />;
 }
 
-function SettingsPageContent({ preferences, issues, hostBuild, viewportDiagnostics = false, viewportDiagnosticsOnline = false, relayUrl, defaultRelayUrl, relayVersion, relayStatus, extensionVersion, extensionStatus, extensionTarget, onSave, onBack, onOpenWorktrees, worktreesOpen, backLabel, onClearData, onResetSettings, onRefreshApp = refreshPwaApp, onShowShortcuts, titleRef }: Omit<SettingsPageProps, "preferences"> & { preferences: SettingsPagePreferences }) {
+function SettingsPageContent({ preferences, issues, hostBuild, pushNotifications, viewportDiagnostics = false, viewportDiagnosticsOnline = false, relayUrl, defaultRelayUrl, relayVersion, relayStatus, extensionVersion, extensionStatus, extensionTarget, onSave, onBack, onOpenWorktrees, worktreesOpen, backLabel, onClearData, onResetSettings, onRefreshApp = refreshPwaApp, onShowShortcuts, titleRef }: Omit<SettingsPageProps, "preferences"> & { preferences: SettingsPagePreferences }) {
   const pageRef = useRef<HTMLDivElement>(null);
   const [value, setValue] = useState(relayUrl);
   const [saving, setSaving] = useState(false);
@@ -193,6 +196,7 @@ function SettingsPageContent({ preferences, issues, hostBuild, viewportDiagnosti
         </div>
         <p className="pwa-settings-section-description pwa-settings-footnote">{s.keyboardHint}</p>
       </section>
+      {pushNotifications ? <NotificationSettings status={pushNotifications} /> : null}
       {runtime && <ReleasePanel runtime={runtime} />}
       <section className="pwa-settings-section" aria-labelledby="pwa-connection-heading">
         <h2 id="pwa-connection-heading" className="pwa-settings-section-title">{s.connection}</h2>
