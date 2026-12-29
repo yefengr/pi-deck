@@ -323,7 +323,8 @@ test("真实 Host：冷启动首条直接在途，停机保留对话，普通发
     const wire = await observeWire(page, world);
     await pairPage(page, world, wire);
     const main = page.getByRole("main");
-    await expect(main.getByRole("heading", { name: "开始新会话", exact: true })).toBeVisible();
+    await expect(main.getByRole("heading", { name: "开始新会话", exact: true })).toHaveClass("pwa-sr-only");
+    await expect(main.locator(".pwa-chat-new-mark")).toBeVisible();
     expect(await world.cli("ps")).toHaveLength(0);
     await main.evaluate((node) => {
       const initial = node.querySelector(".pwa-chat-empty-slot");

@@ -1,5 +1,5 @@
 import { Button, Menu, UnstyledButton } from "@mantine/core";
-import { Check, ChevronDown, Computer, Folder } from "lucide-react";
+import { Check, ChevronDown, Computer, Folder, MonitorOff } from "lucide-react";
 import type { KeyboardEvent, Ref } from "react";
 import type { ProjectSummary, WorktreeSummary } from "@pi-air/protocol/control";
 import type { ControlClient } from "@/lib/control/control-client";
@@ -113,12 +113,15 @@ export function TargetSelectionTray({ target, devices, onSelect, onMore, disable
 export function SessionEmptyContent({ offline = false, onManage }: { offline?: boolean; onManage?: () => void }) {
   const { t } = useI18n();
   return <div className="pwa-chat-new-content" data-offline={offline || undefined}>
-    <BrandMark size={36} className="pwa-brand-mark pwa-chat-new-mark" />
-    <h1>{offline ? t.chat.noOnlineComputers : t.chat.startNew}</h1>
     {offline ? <>
+      <MonitorOff size={36} aria-hidden="true" />
+      <h1>{t.chat.noOnlineComputers}</h1>
       <p>{t.chat.noOnlineNote}</p>
       {onManage ? <Button variant="default" type="button" onClick={onManage}>{t.chat.manageComputers}</Button> : null}
-    </> : null}
+    </> : <>
+      <BrandMark size={72} className="pwa-chat-new-mark" />
+      <h1 className="pwa-sr-only">{t.chat.startNew}</h1>
+    </>}
   </div>;
 }
 

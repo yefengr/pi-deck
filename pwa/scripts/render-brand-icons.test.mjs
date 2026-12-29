@@ -48,13 +48,33 @@ function rgbPixels(file, size) {
   return (x, y) => pixels.subarray((y * size + x) * 3, (y * size + x) * 3 + 3);
 }
 
-test("favicon and logo use the shared D1-6 strokes", () => {
-  for (const file of ["icon.svg", "logo.svg"]) {
-    const svg = asset(file).toString("utf8");
-    assert.ok(svg.includes(`viewBox="${brandMark.viewBox}"`), file);
-    assert.deepEqual([...svg.matchAll(/<path d="([^"]+)"/g)].map((match) => match[1]), brandMark.paths, file);
-    assert.doesNotMatch(svg, /Gradient/);
-  }
+function checkSvg(file, paths, transforms) {
+  const svg = asset(file).toString("utf8");
+  assert.ok(svg.includes('viewBox="0 0 100 100"'));
+  assert.deepEqual([...svg.matchAll(/<path [^>]*\bd="([^"]+)"/g)].map((match) => match[1]), paths);
+  assert.deepEqual([...svg.matchAll(/transform="([^"]+)"/g)].map((match) => match[1]), transforms);
+  assert.doesNotMatch(svg, /Gradient|stroke|filter|<text/);
+  return svg;
+}
+
+test("transparent logo keeps the full Air dot and both counters", () => {
+  const { p, i, air } = brandMark;
+  const svg = checkSvg("logo.svg", [p.d, i.d, air.a, air.r], [
+    "translate(-12 -10) scale(1.27)", "translate(-1 0)", "translate(1 0)",
+    "translate(62.6625 28.49048913043481) scale(0.16711956521739)", "translate(7 0)",
+  ]);
+  assert.deepEqual(svg.match(/\bfill="[^"]+"/g), ['fill="currentColor"']);
+  assert.equal(svg.match(/fill-rule="evenodd"/g)?.length, 2);
+  assert.ok(svg.includes('<circle cx="48.2" cy="1" r="5.45"/>'));
+  assert.ok(svg.includes('<rect x="43" y="10.8" width="10.4" height="35" rx="5.2"/>'));
+});
+
+test("only the favicon enlarges unshifted Pi and replaces Air with a round dot", () => {
+  const svg = checkSvg("icon.svg", [brandMark.p.d, brandMark.i.d], ["translate(-12 -13) scale(1.25)"]);
+  assert.ok(svg.includes('<rect width="100" height="100" rx="14" fill="#446396"/>'));
+  assert.ok(svg.includes('<g fill="#FFFFFF"'));
+  assert.ok(svg.includes('fill-rule="evenodd"'));
+  assert.deepEqual(svg.match(/<circle[^>]+>/g), ['<circle cx="69.35" cy="32.45" r="6.2"/>']);
 });
 
 test("HTML and manifest reference the generated install assets", () => {
@@ -75,7 +95,7 @@ test("HTML and manifest reference the generated install assets", () => {
 });
 
 for (const [file, size] of [["app-icon-192.png", 192], ["app-icon-512.png", 512], ["apple-touch-icon.png", 180]]) {
-  test(`${file} keeps all three strokes inside the maskable safe zone on a full-bleed background`, () => {
+  test(`${file} keeps the complete Pi Air mark inside the maskable safe zone on a full-bleed background`, () => {
     const pixel = rgbPixels(file, size);
     const isMistBlue = (color) => mistBlue.every((channel, index) => color[index] === channel);
     for (let y = 0; y < size; y += 1) {
@@ -86,8 +106,12 @@ for (const [file, size] of [["app-icon-192.png", 192], ["app-icon-512.png", 512]
       }
     }
     const at = (x, y) => [...pixel(Math.floor(size * x / 100), Math.floor(size * y / 100))];
-    // 在规范的 100 坐标系内分别取三笔、横画下的留白及两竖之间的留白。
-    for (const [x, y] of [[50, 32], [36, 58], [61, 58]]) assert.deepEqual(at(x, y), white);
-    for (const [x, y] of [[36, 41], [49, 58]]) assert.deepEqual(at(x, y), mistBlue);
+    // Pi、Air 的 A 横画与小 i 两部分；反向核对 P/A 字腔、字符间隙和 Air 下方留白。
+    for (const [x, y] of [[27, 70], [48, 57], [71, 55], [64, 34], [66.45, 33.6], [71.9, 28.65], [71.9, 33.8]]) {
+      assert.deepEqual(at(x, y), white, `missing foreground at ${x},${y}`);
+    }
+    for (const [x, y] of [[40, 44], [66.45, 32], [61, 44], [70, 39]]) {
+      assert.deepEqual(at(x, y), mistBlue, `missing space at ${x},${y}`);
+    }
   });
 }

@@ -3,7 +3,6 @@ import { Drawer } from "@mantine/core";
 import { PWA_DRAWER_EASE, pwaDrawerTransitions, usePwaMotionDuration } from "@/components/pwa/use-pwa-motion";
 import { useI18n } from "@/lib/i18n";
 import { getActiveDevice, WorkspaceHistorySection, WorkspaceNavigationFooter, WorkspaceRunningPiSection, type WorkspaceNavigationProps } from "@/components/pwa/workspace-view";
-import { BrandMark } from "@/components/pwa/brand-mark";
 import { useSwipe } from "@/components/pwa/use-swipe";
 import { useDrawerSwipeClose } from "@/components/pwa/use-drawer-swipe-close";
 import type { NavigationGesture } from "@/components/pwa/use-navigation-drag";
@@ -294,7 +293,7 @@ export function SessionSheet({ onClose, focusOrigin = null, withinPortal = true,
     <Drawer.Content ref={setContentRef} role="dialog" aria-modal="true" data-swipe-drag={dragPreview ? "" : undefined} onFocusCapture={(event) => {
       if (event.target instanceof HTMLElement) onFocusedElement(event.target);
     }}>
-      <Drawer.Header><Drawer.Title className="pwa-sidebar-brand"><BrandMark className="pwa-brand-mark" size={20} /><span>Pi Air</span><span className="pwa-sr-only"> · {t.navigation.workspace}</span></Drawer.Title><Drawer.CloseButton className="pwa-icon-button pwa-navigation-close" aria-label={t.navigation.close} title={t.navigation.close} /></Drawer.Header>
+      <Drawer.Header><Drawer.Title className="pwa-sidebar-brand"><span>Pi Air</span><span className="pwa-sr-only"> · {t.navigation.workspace}</span></Drawer.Title><Drawer.CloseButton className="pwa-icon-button pwa-navigation-close" aria-label={t.navigation.close} title={t.navigation.close} /></Drawer.Header>
       <Drawer.Body>
         <div className="pwa-navigation-content">
           {chat ? <SessionNavigation key={chat.computerFilter.deviceId} scrollRef={scrollRef} restoreScrollTop={restoreScrollTop}

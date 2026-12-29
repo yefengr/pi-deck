@@ -140,6 +140,22 @@ test("keeps the single pairing state when Pi Air cannot be installed from this t
   await expect.element(screen.getByRole("button", { name: "Start pairing" })).toHaveAttribute("data-variant", "filled");
 });
 
+test.each(["ios", "mac-safari", "prompt"] as const)("%s previews the full app icon only on the installation step", async offer => {
+  const screen = await renderPwa(<DeferrableInstall offer={offer} />);
+  const stepIcon = () => document.querySelector(".pwa-onboarding-step .pwa-workspace-state-icon svg")!;
+  const icon = stepIcon();
+  const { width, height } = icon.getBoundingClientRect();
+  expect([width, height]).toEqual([64, 64]);
+  expect(icon).toHaveAttribute("fill", "#FFFFFF");
+  expect(icon.firstElementChild).toHaveAttribute("rx", "22");
+  expect(icon.firstElementChild).toHaveAttribute("fill", "#446396");
+  expect(icon.querySelectorAll("path")).toHaveLength(4);
+  expect(icon.querySelectorAll('[fill-rule="evenodd"]')).toHaveLength(2);
+  await screen.getByRole("button", { name: "Use in browser for now" }).click();
+  await expect.element(screen.getByRole("heading", { name: "Pair a computer" })).toHaveFocus();
+  expect(stepIcon()).toHaveClass("lucide-link-2");
+});
+
 test.each([1280, 390])("hands off the iPhone install and pairing steps at %ipx", async (width) => {
   await page.viewport(width, 844);
   const screen = await renderPwa(<div className="pwa-main"><DeferrableInstall offer="ios" /></div>);

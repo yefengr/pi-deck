@@ -3,7 +3,7 @@ import type { HistoryReadBudget } from "@/lib/pwa/history-read-budget";
 import { CopyCommand, PAIR_COMMAND } from "@/components/pwa/copy-command";
 import { Button } from "@mantine/core";
 import { ChevronRight, CloudOff, Computer, Download, History, Link2, LoaderCircle, Radio, WifiOff } from "lucide-react";
-import { BrandMark } from "@/components/pwa/brand-mark";
+import { InstallIcon } from "@/components/pwa/brand-mark";
 import { OnboardingStepTransition, type OnboardingStepTransitionHandle } from "@/components/pwa/onboarding-step-transition";
 import { InstallSteps, useInstallCopy, usePwaInstall, type InstallOffer } from "@/components/pwa/pwa-install";
 import type { ConnectionHintStage, ConnectionIssueKind } from "@/lib/pwa/connection-hint";
@@ -177,7 +177,7 @@ function InstallStep({ offer, headingRef, onInstall, onContinue }: { offer: Inst
   const n = useI18n().t.install;
   const { title, lead } = useInstallCopy(offer);
   return <WorkspaceStateBody
-    icon={<span className="pwa-onboarding-mark"><BrandMark size={24} /></span>}
+    icon={<InstallIcon />}
     title={title}
     detail={<InstallSteps offer={offer} thenPair />}
     action={<div className="pwa-onboarding-actions">

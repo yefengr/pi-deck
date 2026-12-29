@@ -135,7 +135,10 @@
 .pwa-root .pwa-desktop-navigation .pwa-sidebar { width: 100%; height: 100%; padding-top: 0; padding-left: 8px; }
 .pwa-root[data-chat-workspace] .pwa-desktop-navigation .pwa-sidebar { padding: calc(var(--pwa-float-inset) + var(--pwa-safe-top)) 8px 0 calc(8px + var(--pwa-safe-left)); }
 .pwa-root[data-chat-workspace] .pwa-desktop-navigation .pwa-sidebar-brand { min-height: var(--pwa-workspace-title-band); }
-.pwa-root .pwa-desktop-navigation .pwa-sidebar-brand { padding-right: calc(var(--pwa-hit-target) + 8px); font-size: var(--pwa-text-list); font-weight: var(--pwa-weight-regular); white-space: nowrap; }
+.pwa-root .pwa-desktop-navigation .pwa-sidebar-brand { padding-right: calc(var(--pwa-hit-target) + 8px); font-size: var(--pwa-text-body); white-space: nowrap; }
+@media (pointer: coarse) {
+  .pwa-root .pwa-desktop-navigation .pwa-sidebar-brand { font-size: var(--pwa-text-list); }
+}
 /* 命中区完全在侧栏右侧，避开品牌行按钮和列表滚动条；视觉分隔只由侧栏自身边框承担。 */
 .pwa-root .pwa-sidebar-resizer { position: absolute; z-index: var(--pwa-z-sidebar-toggle); top: calc(var(--pwa-safe-top) + var(--pwa-float-inset) + var(--pwa-topbar-height)); bottom: var(--pwa-main-bottom-gap); left: var(--pwa-sidebar-span); width: 8px; cursor: col-resize; touch-action: none; }
 .pwa-root .pwa-sidebar-resizer::before { content: ""; position: absolute; top: 8px; bottom: 8px; left: -1px; width: 2px; border-radius: var(--pwa-radius-xs); background: transparent; pointer-events: none; }
@@ -168,7 +171,7 @@
 /* 侧栏内部复用导航结构；浮动边界由桌面外框承担。 */
 .pwa-root .pwa-sidebar { min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 0 8px; background: var(--pwa-panel); }
 .pwa-root .pwa-navigation-content { min-width: 0; min-height: 0; height: 100%; display: flex; flex-direction: column; }
-.pwa-root .pwa-sidebar-brand { min-height: var(--pwa-topbar-height); flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 0 8px; color: var(--pwa-ink); font-size: var(--pwa-text-title); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-ui); }
+.pwa-root .pwa-sidebar-brand { min-height: var(--pwa-topbar-height); flex: 0 0 auto; display: flex; align-items: center; padding: 0 8px; color: var(--pwa-ink); font-size: var(--pwa-text-title); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-ui); }
 /* 桌面侧栏品牌行是固定层：列表离开顶部时淡入发丝线（data-scroll-edge，见 useScrollIndicator）；与其它顶栏一样贯穿品牌行，面板内边距使线不碰外框。 */
 .pwa-root .pwa-desktop-navigation .pwa-sidebar-brand { position: relative; }
 .pwa-root .pwa-desktop-navigation .pwa-sidebar-brand::after { content: ""; position: absolute; right: 0; bottom: 0; left: 0; border-bottom: var(--pwa-hairline) solid var(--pwa-separator); opacity: 0; pointer-events: none; transition: opacity var(--pwa-duration-fade) var(--pwa-ease-standard); }
@@ -313,7 +316,6 @@
 .pwa-root .pwa-onboarding-dots { display: inline-flex; gap: 4px; }
 .pwa-root .pwa-onboarding-dots > span { width: 6px; height: 6px; border-radius: 50%; background: var(--pwa-line); }
 .pwa-root .pwa-onboarding-dots > span[data-reached] { background: var(--pwa-accent); }
-.pwa-root .pwa-onboarding-mark { display: grid; color: var(--pwa-ink); }
 /* 真实步骤决定布局，退场副本原位覆盖；两层在反选前后保持相同的绘制顺序。 */
 .pwa-root .pwa-onboarding-stage { position: relative; isolation: isolate; width: 100%; min-width: 0; }
 .pwa-root .pwa-onboarding-step { position: relative; display: grid; justify-items: center; }

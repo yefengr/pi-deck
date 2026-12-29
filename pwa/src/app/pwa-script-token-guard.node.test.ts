@@ -155,7 +155,10 @@ describe("script token guard", () => {
       const text = readFileSync(path, "utf8");
       const file = relative(SOURCE_ROOT, path);
       return [
-        ...iconAttributes(text, "size").filter(({ value }) => !ICON_SIZES.has(value)),
+        ...iconAttributes(text, "size").filter(({ tag, value }) => {
+          if (file === "components/pwa/new-session-workspace.tsx" && tag === "MonitorOff") return value !== "36";
+          return !ICON_SIZES.has(value);
+        }),
         ...iconAttributes(text, "strokeWidth").filter(({ value }) => !ICON_STROKES.has(value)),
       ].map(({ value, index, tag }) => `${file}:${lineOf(text, index)} <${tag}> ${value}`);
     });

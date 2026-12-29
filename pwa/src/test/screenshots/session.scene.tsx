@@ -194,7 +194,7 @@ sceneTest(DESKTOP, "initialization and empty conversation", async () => {
   await captureScene("desktop-session-loading");
 
   await ready(channel);
-  await expect.element(page.getByRole("heading", { name: "开始新会话", exact: true })).toBeVisible();
+  await expect.element(page.getByRole("heading", { name: "开始新会话", exact: true })).toHaveClass("pwa-sr-only");
   await expect.element(page.getByRole("button", { name: /模型与思考设置，当前 Atlas Pro/ })).toBeVisible();
   await captureScene("desktop-empty-session");
 });
@@ -202,7 +202,7 @@ sceneTest(DESKTOP, "initialization and empty conversation", async () => {
 sceneTest(MOBILE, "空热会话在窄屏沿用新会话空态", async () => {
   await mountSessionWorkspace(MOBILE, { history: false });
   await ready(await defaultSession());
-  await expect.element(page.getByRole("heading", { name: "开始新会话", exact: true })).toBeVisible();
+  await expect.element(page.getByRole("heading", { name: "开始新会话", exact: true })).toHaveClass("pwa-sr-only");
   await expect.element(input()).toBeEnabled();
   await expect.element(page.getByTestId("chat-target-project")).not.toBeInTheDocument();
   await captureScene("mobile-empty-session");
@@ -241,7 +241,7 @@ const REPLACEMENT_SESSION = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 async function openRemoteEmptySession(layout: SceneLayout) {
   const { channel } = await openLogin(layout);
   await ready(await replaceDefaultSession(channel, REPLACEMENT_SESSION), [], REPLACEMENT_SESSION);
-  await expect.element(page.getByRole("heading", { name: "开始新会话", exact: true })).toBeVisible();
+  await expect.element(page.getByRole("heading", { name: "开始新会话", exact: true })).toHaveClass("pwa-sr-only");
   await expect.element(page.getByText(getMessages().workspace.sessionSwitched, { exact: true })).toBeVisible();
   const list = document.querySelector(".pwa-message-list")!;
   expect(list.scrollHeight).toBe(list.clientHeight);

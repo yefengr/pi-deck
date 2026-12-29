@@ -82,17 +82,17 @@ test("ordinary safe areas protect the floating frame and settings covers both br
   const screen = await mount();
   const nav = document.querySelector<HTMLElement>(".pwa-desktop-navigation")!;
   const brand = nav.querySelector<HTMLElement>(".pwa-sidebar-brand")!;
-  const logo = brand.querySelector("svg")!;
+  expect(brand).toHaveTextContent(/^Pi Air$/);
+  expect(brand.querySelector("svg")).toBeNull();
   const toggle = screen.getByRole("button", { name: "Collapse sidebar" });
   const settings = screen.getByRole("button", { name: "Open settings" });
   const frame = nav.getBoundingClientRect();
   // 四周等距 12 各加对应安全区；底部取 max(12, 安全区)，安全区更大时不叠加。
   expect([frame.left, frame.top, window.innerHeight - frame.bottom].map(Math.round)).toEqual([36, 28, 20]);
-  for (const [size, pixels] of [["standard", 14], ["large", 16], ["xlarge", 18]] as const) {
+  for (const [size, pixels] of [["standard", 16], ["large", 18], ["xlarge", 20]] as const) {
     document.documentElement.dataset.pwaTextSize = size;
     await expect.poll(() => getComputedStyle(brand).fontSize).toBe(`${pixels}px`);
-    expect(getComputedStyle(brand).fontWeight).toBe("400");
-    expect(Math.round(logo.getBoundingClientRect().width)).toBe(20);
+    expect(getComputedStyle(brand).fontWeight).toBe("600");
     for (const button of [toggle.element(), settings.element()]) {
       const box = button.getBoundingClientRect();
       expect([box.width, box.height].map(Math.round)).toEqual([44, 44]);

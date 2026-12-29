@@ -11,12 +11,17 @@ import { DEMO_PAIRED_HOST, DEMO_PAIRING_TARGET, pairingLaunchActions, renderStar
 const noop = () => {};
 const DEMO_CAMERA_UA = "Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Version/18.5 Mobile Safari/604.1";
 
-sceneTest("mobile", "启动加载页", async () => {
-  await prepareScene("mobile");
-  const screen = await renderScene(<StartupLoading />);
-  await expect.element(screen.getByText("正在打开本地工作区…")).toBeVisible();
-  await captureScene("mobile-startup-loading");
-});
+for (const layout of ["desktop", "mobile"] as const) {
+  sceneTest(layout, "启动加载页", async () => {
+    await prepareScene(layout, { appearance: layout === "desktop" ? "dark" : "light" });
+    const screen = await renderScene(<StartupLoading />);
+    const status = screen.getByRole("status");
+    await expect.element(status).toHaveTextContent(getMessages().startup.opening);
+    expect(status.element().querySelector(".pwa-loading-mark")).toBeVisible();
+    if (layout === "desktop") await captureScene("desktop-startup-loading");
+    else await captureScene("mobile-startup-loading");
+  });
+}
 
 for (const [layout, offer, title, capture] of [
   ["desktop", "prompt", "安装 Pi Air", () => captureScene("desktop-install-chromium")],
@@ -27,6 +32,9 @@ for (const [layout, offer, title, capture] of [
     await prepareScene(layout);
     const screen = await renderStartApp({ offer });
     await expect.element(screen.getByRole("heading", { name: title, exact: true })).toBeVisible();
+    const icon = document.querySelector(".pwa-workspace-state-icon svg")!;
+    expect(icon.getBoundingClientRect().width).toBe(64);
+    expect(icon.querySelector("rect")).toHaveAttribute("rx", "22");
     await capture();
     if (offer === "ios") {
       await screen.getByRole("button", { name: "先在浏览器中使用" }).click();
@@ -64,7 +72,8 @@ sceneTest("desktop", "配对成功后进入新会话，不启动 Worker", async 
   await expect.element(screen.getByText(`已与 ${DEMO_PAIRED_HOST} 配对`, { exact: true })).toBeVisible();
   const { chat, composer } = getMessages();
   const main = screen.getByRole("main");
-  await expect.element(main.getByRole("heading", { level: 1, name: chat.startNew, exact: true })).toBeVisible();
+  await expect.element(main.getByRole("heading", { level: 1, name: chat.startNew, exact: true })).toBeInTheDocument();
+  expect(main.element().querySelector(".pwa-chat-new-mark")).toBeVisible();
   await expect.element(main.getByTestId("chat-target-computer")).toHaveTextContent(DEMO_PAIRED_HOST);
   await expect.element(main.getByTestId("chat-target-project")).toBeVisible();
   await expect.element(main.getByTestId("chat-target-worktree")).toHaveTextContent("主工作区");

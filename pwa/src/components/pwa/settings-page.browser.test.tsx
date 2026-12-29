@@ -164,6 +164,35 @@ test("delegates the notification switch and explicit continuation without reques
   expect(changeEnabled.mock.calls).toEqual([[true], [false]]);
 });
 
+test("320px keeps a long Preview version and About actions clear of branding", async () => {
+  await page.viewport(320, 700);
+  const version = "12.34.56-rc.1234";
+  window.__PI_AIR_RELEASE__ = {
+    selection: { channel: "preview", version, pwa: 1, host: 1, cache: 1, generation: 1, cacheName: "demo", indexSha256: "a".repeat(64) },
+    catalog: null, offline: true, check: vi.fn().mockRejectedValue(new Error("offline")), select: vi.fn(),
+  };
+  try {
+    const screen = await renderPwa(<SettingsHarness />);
+    const release = screen.getByTestId("air-release");
+    const label = release.getByText(`Preview ${version}`, { exact: true }).element();
+    label.scrollIntoView({ block: "center" });
+    expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth);
+    expect(label.getBoundingClientRect().right).toBeLessThan(release.getByRole("button", { name: "Check now" }).element().getBoundingClientRect().left);
+    expect(label.parentElement!.querySelector("svg, img")).toBeNull();
+    await page.screenshot({ path: "../../../.vitest/screenshots/settings-preview-320.png" });
+    const about = screen.getByRole("region", { name: "About", exact: true });
+    expect(about.element().querySelector('.pwa-brand-mark, img, svg[viewBox="0 0 100 100"]')).toBeNull();
+    for (const name of ["Copy version information", "Refresh app"]) {
+      const button = about.getByRole("button", { name });
+      button.element().scrollIntoView({ block: "nearest" });
+      await expect.element(button).toBeEnabled();
+    }
+    const view = document.querySelector(".pwa-settings-view")!;
+    expect(view.scrollWidth).toBeLessThanOrEqual(view.clientWidth);
+    await page.screenshot({ path: "../../../.vitest/screenshots/settings-about-320.png" });
+  } finally { delete window.__PI_AIR_RELEASE__; }
+});
+
 test("one click on Refresh app in About delegates to the existing app refresh helper", async () => {
   const screen = await renderPwa(<SettingsHarness />);
   const about = screen.getByRole("region", { name: "About", exact: true });

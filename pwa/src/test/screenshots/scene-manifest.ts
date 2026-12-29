@@ -20,7 +20,7 @@ const group = <const Id extends string, const Rows extends readonly ReturnType<t
 /** 分组、行和列的先后顺序即索引顺序；同一场景只在这里登记一次。 */
 export const PWA_SCENE_GROUPS = [
   group("onboarding", "启动、安装与配对",
-    row("启动加载", scene("mobile-startup-loading", "正在打开本地工作区")),
+    row("启动加载", scene("desktop-startup-loading", "单色标识（深色）"), scene("mobile-startup-loading", "单色标识")),
     row("安装引导", scene("desktop-install-chromium", "Chromium 安装"), scene("desktop-install-safari-dock", "Safari 添加到程序坞"), scene("mobile-install-ios-home-screen", "iOS 添加到主屏幕")),
     row("开始配对", scene("desktop-unpaired", "未配对工作区"), scene("mobile-pairing-step", "跳过安装后的配对步骤")),
     row("配对对话框", scene("desktop-pairing-code", "输入配对码"), scene("desktop-pairing-connecting", "连接中"), scene("desktop-pairing-expired", "配对码过期"), scene("mobile-pairing-scan", "扫码取景"), scene("mobile-pairing-code", "切到输入配对码"), scene("mobile-pairing-camera-denied", "摄像头不可用")),
@@ -29,7 +29,9 @@ export const PWA_SCENE_GROUPS = [
     row("PWA 浏览器提示", scene("desktop-offline-mode-unavailable", "不支持离线应用模式"), scene("mobile-update-ready", "发现可更新版本（深色）")),
   ),
   group("devices", "跨电脑工作区与电脑管理",
-    row("新会话", scene("desktop-new-session-target", "电脑菜单与项目默认模型"), scene("desktop-no-online-computers", "没有在线电脑"), scene("mobile-new-session-target", "手机项目菜单与默认模型")),
+    row("新会话", scene("desktop-new-session", "准备发送首条消息"), scene("mobile-new-session", "准备发送首条消息（深色）")),
+    row("没有在线电脑", scene("desktop-no-online-computers", "管理已配对电脑"), scene("mobile-no-online-computers", "管理已配对电脑（深色）")),
+    row("新会话目标", scene("desktop-new-session-target", "电脑菜单与项目默认模型"), scene("mobile-new-session-target", "手机项目菜单与默认模型")),
     row("新会话工作区", scene("desktop-worktree-picker", "主工作区与已有工作树"), scene("mobile-worktree-picker", "使用中的工作树可选（深色）")),
     row("新建工作树", scene("desktop-worktree-create", "高级选项与自定义分支"), scene("mobile-worktree-create", "指定提交与初始化确认（深色）")),
     row("新会话项目目录", scene("desktop-new-session-models", "项目模型选择列表"), scene("mobile-new-session-commands", "项目静态命令")),
