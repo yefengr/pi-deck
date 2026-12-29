@@ -58,7 +58,8 @@ async function verifyPushRoutes(base) {
   assert.equal(script.headers.get("content-type"), "application/javascript");
   assert.equal(script.headers.get("cache-control"), "no-cache");
   assert.equal(script.headers.get("service-worker-allowed"), "/app/_push/");
-  assert.match(await script.text(), /["']push["']/);
+  // 打包器可能使用反引号；检查事件注册本身，不把其他 push 字符串当作监听器。
+  assert.ok(/\baddEventListener\s*\(\s*(["'`])push\1\s*,/.test(await script.text()), "Missing push event listener");
   for (const path of ["/app/_push", "/app/_push/", "/app/_push/probe/settings"]) {
     const response = await get(path);
     assert.equal(response.status, 404, path);

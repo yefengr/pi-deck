@@ -93,6 +93,8 @@ ${shell.join('\n\n')}
     }
 
     location @air_push_missing {
+        # 命名位置仍保留 .js 扩展名，清空继承的 MIME 映射后才会采用纯文本类型。
+        types {}
         default_type text/plain;
         add_header Cache-Control "no-cache" always;
         return 404 "Not Found\n";
