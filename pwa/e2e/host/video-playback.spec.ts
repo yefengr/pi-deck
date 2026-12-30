@@ -4,7 +4,7 @@ import { delimiter, isAbsolute, join } from "node:path";
 import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from "playwright/test";
 import {
   composer, desktopNavigation, inner, observeWire, pairPage, prepareContext, reply,
-  resourceFrame, selectSession, sendMessage, sessionRows, startWorld, submitFirstMessage, type World,
+  resourceFrame, selectSession, sendMessage, sessionRows, startWorld, stopFixtureSlot, submitFirstMessage, type World,
 } from "./fixture";
 
 const DESKTOP = { width: 1440, height: 900 };
@@ -20,6 +20,12 @@ const desktopReader = (page: Page) => reader(page).and(page.getByRole("region"))
 const overlayReader = (page: Page) => reader(page).and(page.getByRole("dialog"));
 const player = (scope: Page | Locator) => scope.locator("video[controls]");
 const attachment = (page: Page, name: string) => page.locator(".pwa-user-row:not(.pwa-pending) button.pwa-attachment-card").and(page.getByRole("button", { name: `播放视频 ${name}`, exact: true }));
+const mediaGroup = (page: Page) => page.locator(".pwa-message-list > [data-media-members]");
+const mediaMembers = (page: Page) => mediaGroup(page).locator("[data-publication-id]");
+const mediaButton = (page: Page, action: string, name: string, position: string) => mediaGroup(page)
+  .getByRole("button", { name: `${action} · ${name} · ${position}`, exact: true });
+const memberIds = (page: Page) => mediaMembers(page).evaluateAll(nodes => nodes.map(node => node.getAttribute("data-publication-id")));
+const WORKER_REQUESTS = new Set(["start_slot", "resume_slot", "session_hello"]);
 
 async function devices(browser: Browser, world: World) {
   const contexts: BrowserContext[] = [];
@@ -106,6 +112,27 @@ async function downloadExact(page: Page, control: Locator, name: string, origina
   const [download] = await Promise.all([page.waitForEvent("download"), control.click()]);
   expect(download.suggestedFilename()).toBe(name);
   expect(readFileSync(await download.path())).toEqual(original);
+}
+
+type MediaOriginals = readonly [video: readonly [string, Buffer], image: readonly [string, Buffer]];
+
+async function downloadMediaList(page: Page, originals: MediaOriginals) {
+  const trigger = mediaGroup(page).getByRole("button", { name: "文件清单", exact: true });
+  await trigger.click();
+  const list = page.getByRole("dialog", { name: "文件清单", exact: true });
+  const items = list.getByRole("listitem");
+  await expect(items).toHaveCount(originals.length);
+  for (const [index, [name, bytes]] of originals.entries()) {
+    const item = items.nth(index);
+    await expect(item.getByText(name, { exact: true })).toBeVisible();
+    const action = { name: `下载 ${name}`, exact: true };
+    await downloadExact(page, item.getByRole("button", action).or(item.getByRole("link", action)), name, bytes);
+    await expect(reader(page)).toHaveCount(0);
+    await expect(player(page)).toHaveCount(0);
+  }
+  await list.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(list).toHaveCount(0);
+  await expect(trigger).toBeFocused();
 }
 
 async function closeReader(page: Page, surface: Locator) {
@@ -262,10 +289,81 @@ function supportsFdTool(world: World, name: "ffmpeg" | "ffprobe") {
   return false;
 }
 
-for (const unavailable of [false, true]) test(`真实 Host：${unavailable ? "抽帧失败后本地补图" : "受管环境提取封面"}，同轮交付、独立下载与正文链接`, async ({ browser }) => {
+async function verifyStoppedDelivery(browser: Browser, world: World, originals: MediaOriginals, ids: (string | null)[]) {
+  const [slot] = await world.cli("ps");
+  await stopFixtureSlot(world, slot);
+  const modelRequests = world.inputs.length;
+  const context = await browser.newContext({ acceptDownloads: true, serviceWorkers: "block", viewport: DESKTOP });
+  try {
+    // 新上下文未打开过会话，无上一端的历史、内存原件或缓存 URL。只延迟真实回包，不伪造核验结果。
+    await prepareContext(context, world);
+    const page = await context.newPage();
+    const heldHistory: (() => void)[] = [];
+    let deliverImmediately = false;
+    const wire = await observeWire(page, world, { deliverHistory(_result, deliver) {
+      if (deliverImmediately) deliver();
+      else heldHistory.push(deliver);
+    } });
+    await pairPage(page, world, wire);
+    expect(await world.cli("owners")).toHaveLength(3);
+    const stoppedRow = sessionRows(desktopNavigation(page), "stopped");
+    const sent = () => wire.sent.map(inner);
+    const reads = () => wire.sent.map(frame => resourceFrame(frame) ?? inner(frame)).filter(frame => READ_REQUESTS.has(String(frame?.type)));
+    const workerRequests = () => sent().filter(frame => WORKER_REQUESTS.has(String(frame?.type)));
+    await selectSession(stoppedRow);
+    await expect.poll(() => heldHistory.length).toBeGreaterThan(0);
+    expect(sent()).toContainEqual(expect.objectContaining({
+      type: "read_session_history", slot_id: slot.slot_id, session_id: slot.session_id,
+    }));
+    await expect(mediaGroup(page)).toHaveCount(0);
+    expect(reads()).toHaveLength(0);
+    expect(workerRequests()).toHaveLength(0);
+    deliverImmediately = true;
+    for (const deliver of heldHistory) deliver();
+
+    const [[name], [image]] = originals;
+    const picture = mediaButton(page, "查看图片", image, "2 / 2");
+    await expect(mediaGroup(page)).toContainText("1 张图片 · 1 个视频");
+    await expect(picture.locator("img")).toBeVisible();
+    expect(await memberIds(page)).toEqual(ids);
+    await expect.poll(() => reads().filter(frame => frame?.type !== "file_read")).toEqual([
+      expect.objectContaining({ type: "file_open", publication_id: ids[1] }),
+    ]);
+    await downloadMediaList(page, originals);
+
+    await picture.click();
+    const surface = desktopReader(page);
+    await expect(surface.getByRole("img", { name: image, exact: true })).toBeVisible();
+    await expect(surface.locator(".pwa-media-reader-position")).toHaveText("2 / 2");
+    await surface.getByRole("button", { name: "上一件", exact: true }).click();
+    await expect(surface.locator(".pwa-media-reader-position")).toHaveText("1 / 2");
+    const play = surface.getByRole("button", { name: `播放视频 ${name}`, exact: true });
+    await expect(play).toBeVisible();
+    await expect(player(page)).toHaveCount(0);
+    await play.click();
+    await expectPlayback(player(surface), VERTICAL);
+    await closeReader(page, surface);
+    expect(reads().filter(frame => frame?.type !== "file_read")).toEqual([
+      expect.objectContaining({ type: "file_open", publication_id: ids[1] }),
+      expect.objectContaining({ type: "file_open", publication_id: ids[0] }),
+    ]);
+    const opens = sent().filter(frame => frame?.type === "session_resource" && (frame.frame as { type?: string })?.type === "file_open");
+    expect(opens).toEqual([ids[1], ids[0]].map(publication_id => expect.objectContaining({
+      slot_id: slot.slot_id, session_id: slot.session_id, frame: expect.objectContaining({ publication_id }),
+    })));
+    await expect(stoppedRow).toHaveCount(1);
+    expect(await world.cli("ps")).toEqual([expect.objectContaining({ slot_id: slot.slot_id, session_id: slot.session_id, state: "stopped" })]);
+    expect((await world.cli("status")).active_workers).toBe(0);
+    expect(world.inputs).toHaveLength(modelRequests);
+    expect(workerRequests()).toHaveLength(0);
+  } finally { await context.close(); }
+}
+
+for (const unavailable of [false, true]) test(`真实 Host：${unavailable ? "抽帧失败后本地补图" : "受管环境提取封面"}，同轮成组、清单下载与正文链接`, async ({ browser }) => {
   const name = "交付.mp4";
   const image = "配图.png";
-  const document = "说明.md";
+  // 沿用假模型的暂停入口，最后一个工具结果落地后、发出正式轮末前先检查分组边界。
+  const document = "说明-fixture-hold.md";
   const clips = [name, image, document];
   const linked = "参考.mp4";
   const world = await startWorld({
@@ -274,9 +372,8 @@ for (const unavailable of [false, true]) test(`真实 Host：${unavailable ? "�
   });
   let setup: Awaited<ReturnType<typeof devices>> | undefined;
   try {
-    const original = videoBytes(VERTICAL);
-    writeFileSync(join(world.project, name), original);
-    writeFileSync(join(world.project, image), readFileSync("public/app-icon-192.png"));
+    const originals = [[name, videoBytes(VERTICAL)], [image, readFileSync("public/app-icon-192.png")]] as const satisfies MediaOriginals;
+    for (const [file, bytes] of originals) writeFileSync(join(world.project, file), bytes);
     writeFileSync(join(world.project, document), "# 同轮交付说明\n\n无需预读此文档。\n");
     writeFileSync(join(world.project, linked), videoBytes(HORIZONTAL));
     const marker = join(world.scratch, "extractions");
@@ -291,23 +388,32 @@ for (const unavailable of [false, true]) test(`真实 Host：${unavailable ? "�
     setup = await devices(browser, world);
     const [a, b] = setup.tabs;
     await submitFirstMessage(a.page, "一起交付视频、图片和文档");
+    await expect.poll(() => typeof world.inputs[clips.length]?.release).toBe("function");
+    await expect(a.page.locator(".pwa-published-file .pwa-published-name")).toHaveText(clips);
+    await expect(mediaGroup(a.page)).toHaveCount(0);
+    world.inputs[clips.length].release();
     await enterSharedSession(b);
-    const cards = (page: Page) => page.locator(".pwa-published-file");
-    const card = (page: Page, file: string) => cards(page).and(page.getByRole("article", { name: file, exact: true }));
-    const cover = (page: Page) => card(page, name).locator("button.pwa-video-cover");
+    const cover = (page: Page) => mediaButton(page, "播放视频", name, "1 / 2");
+    const picture = (page: Page) => mediaButton(page, "查看图片", image, "2 / 2");
     const link = (page: Page) => page.locator("button.pwa-file-reference").filter({ hasText: "参考录像" });
-    for (const device of [a, b]) {
-      const { page } = device;
-      const rows = page.locator(".pwa-message-list > :is(.pwa-message.assistant, .pwa-published-file, .pwa-turn-meta)");
-      await expect.poll(() => rows.evaluateAll(nodes => nodes.map(node => node.querySelector(".pwa-published-name")?.textContent ?? (node.matches(".pwa-turn-meta") ? "time" : "text"))))
-        .toEqual(["text", ...clips, "time"]);
+    for (const { page } of [a, b]) {
+      const rows = page.locator(".pwa-message-list > :is(.pwa-message.assistant, [data-media-members], .pwa-published-file, .pwa-turn-meta)");
+      await expect.poll(() => rows.evaluateAll(nodes => nodes.map(node => node.querySelector(".pwa-published-name")?.textContent
+        ?? (node.matches("[data-media-members]") ? "media" : node.matches(".pwa-turn-meta") ? "time" : "text"))))
+        .toEqual(["text", "media", document, "time"]);
+      await expect(mediaGroup(page)).toContainText("1 张图片 · 1 个视频");
+      await expect(mediaMembers(page)).toHaveCount(2);
       await expect(link(page)).toBeVisible();
-      await expect(card(page, image).locator("img")).toBeVisible();
+      await expect(picture(page).locator("img")).toBeVisible();
     }
+    const ids = await memberIds(a.page);
+    expect(ids).toEqual([expect.any(String), expect.any(String)]);
+    expect(new Set(ids).size).toBe(2);
+    expect(await memberIds(b.page)).toEqual(ids);
     await posterOnBoth([cover(a.page), cover(b.page)], VERTICAL, hasPoster, hasDuration);
     for (const device of [a, b]) {
       // W42 仍自动取小图片；它是首轮唯一允许发出的 file_open 和 file_read。
-      const imageId = await card(device.page, image).getAttribute("data-publication-id");
+      const imageId = ids[1];
       expect(device.reads().filter(frame => frame?.type !== "file_read")).toEqual([
         expect.objectContaining({ type: "file_open", publication_id: imageId }),
       ]);
@@ -318,18 +424,16 @@ for (const unavailable of [false, true]) test(`真实 Host：${unavailable ? "�
       expect(chunks.every(frame => frame?.transfer_id === imageTransfer?.transfer_id)).toBe(true);
     }
 
-    const videoId = await card(a.page, name).getAttribute("data-publication-id");
-    expect(videoId).toEqual(expect.any(String));
+    const videoId = ids[0];
     const opensForVideo = (device: Device) => device.reads().filter(frame => frame?.type === "file_open" && frame.publication_id === videoId);
-    await downloadExact(a.page, card(a.page, name).getByRole("button", { name: "下载", exact: true }), name, original);
-    await expect(reader(a.page)).toHaveCount(0);
-    await expect(a.page.locator("video")).toHaveCount(0);
+    await downloadMediaList(a.page, originals);
     expect(opensForVideo(a)).toEqual([expect.objectContaining({ publication_id: videoId })]);
     expect(opensForVideo(b)).toHaveLength(0);
 
     await cover(b.page).click();
     await expectPlayback(player(desktopReader(b.page)), VERTICAL);
     expect(opensForVideo(b)).toEqual([expect.objectContaining({ publication_id: videoId })]);
+    if (!hasPoster) await expect(cover(b.page).locator("img")).toBeAttached();
     await closeReader(b.page, desktopReader(b.page));
     if (!hasPoster) {
       const localImage = cover(b.page).locator("img");
@@ -357,7 +461,10 @@ for (const unavailable of [false, true]) test(`真实 Host：${unavailable ? "�
     await selectSession(sessionRows(desktopNavigation(b.page), "online").first());
     await expect(cover(b.page)).toBeVisible();
     await expect(cover(b.page).locator("img")).toHaveCount(hasPoster ? 1 : 0);
-    if (unavailable) expect(readFileSync(marker, "utf8")).toBe("x");
+    if (unavailable) {
+      expect(readFileSync(marker, "utf8")).toBe("x");
+      await test.step("新的已配对浏览器核验停机历史并下载原件，不启动 Worker", () => verifyStoppedDelivery(browser, world, originals, ids));
+    }
   } finally {
     await setup?.close();
     await world.cleanup();

@@ -2,10 +2,14 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExte
 import { decodeBase64, encodeBase64 } from "@/lib/pi-air/encoding";
 import type { PwaDeviceRecord } from "@/lib/pwa/db";
 import type { FileTransferController } from "@/lib/pwa/file-transfer";
+import { fileKey, type FileSource } from "@/lib/pwa/file-source";
+import type { MediaAccess, MediaGrant } from "@/lib/pwa/media-access";
+import { videoHint } from "@/lib/pwa/video-preview";
 import { SessionResourceTransport, type SessionResourceTarget } from "@/lib/pwa/session-resource-transport";
 import type { ToolDetailsConnection, ToolDetailsController } from "@/lib/pwa/tool-details";
 import { usePublishedFiles } from "@/lib/pwa/use-published-files";
 import { publishedFilesView } from "./published-files-bridge";
+import { IMAGE_MIME } from "./media-delivery";
 
 export type { SessionResourceTarget } from "@/lib/pwa/session-resource-transport";
 
@@ -14,13 +18,21 @@ type ResourceIdentity = Pick<SessionResourceTarget, "deviceId" | "endpointId" | 
 type CacheIdentity = ResourceIdentity & { ownerId: string; pairedAt: string };
 type Selection = { identity: CacheIdentity; client: SessionResourceTarget["client"] };
 type Binding = { selection: Selection; transport: SessionResourceTransport };
+type MediaBinding = { access: MediaAccess; source?: object; client?: object; key?: string; reset?: object };
 type Options = {
   target: SessionResourceTarget | null;
   ownerId: string | null;
   devices: readonly Pairing[];
   setReading: (reading: boolean) => void;
   toolDetailsController: ToolDetailsController;
+  media?: { access: MediaAccess; grant: MediaGrant | null; reset?: object; scope: ResourceIdentity | null };
 };
+
+function deliveryMedia(source?: FileSource, kind?: string): boolean {
+  // 附件与正文引用即便指向图片或视频，也不属于交付媒体授权。
+  return !!source && "publication_id" in source && (kind === "image" || kind === "video"
+    || IMAGE_MIME.test(source.mime_type) || videoHint(source.file_name, source.mime_type));
+}
 
 function sameSession(a: ResourceIdentity, b: ResourceIdentity): boolean {
   return a.deviceId === b.deviceId && a.endpointId === b.endpointId && a.sessionId === b.sessionId;
@@ -50,6 +62,8 @@ class ResourceConnection {
   private cached?: CacheIdentity;
   private targetScope: ResourceIdentity | null = null;
   private blockedBranch?: ResourceIdentity;
+  private denied?: Selection;
+  private mediaBinding?: MediaBinding;
   private mountGeneration = 0;
   private readonly reading = { tools: false, files: false };
 
@@ -58,7 +72,34 @@ class ResourceConnection {
     return () => { this.listeners.delete(listener); };
   };
   readonly snapshot = () => this.connected;
+  readonly mediaSnapshot = () => this.mediaBinding;
   get cacheIdentity() { return this.cached; }
+  mediaDenied(scope: ResourceIdentity | null | undefined, client: object | undefined): boolean {
+    return !!scope && !!this.denied && this.denied.client === client && sameSession(this.denied.identity, scope);
+  }
+
+  updateMedia(binding: MediaBinding, scope: ResourceIdentity | null, owner: Owner | undefined, files: FileTransferController) {
+    if (this.mediaBinding === binding) return;
+    const previous = this.mediaBinding;
+    this.mediaBinding = binding;
+    if (binding.reset && binding.reset !== previous?.reset) this.resetFiles(scope, owner, files);
+    const snapshot = files.snapshot();
+    const entry = snapshot.activeKey ? snapshot.files.get(snapshot.activeKey) : undefined;
+    if (binding.access !== "online" && deliveryMedia(entry?.descriptor, entry?.current?.preview.kind)) files.cancel(snapshot.activeKey);
+    this.notify();
+  }
+
+  private resetFiles(scope: ResourceIdentity | null, owner: Owner | undefined, files: FileTransferController) {
+    if (!scope || !this.cached || !sameSession(this.cached, scope)) return;
+    files.reset();
+    // 文件作用域变更只隔离原件与旧回调，不重启工具详情传输。
+    if (this.connected && owner?.ownerId === this.connected.selection.identity.ownerId) this.bindFiles(this.connected, owner, files);
+  }
+
+  private bindFiles({ selection: { identity }, transport }: Binding, owner: Owner, files: FileTransferController) {
+    files.connect({ deviceId: identity.deviceId, endpointId: identity.endpointId, sessionId: identity.sessionId,
+      selfSenderRef: owner.selfSenderRef, channelId: transport.channelId }, transport.sendFile, identity.pairedAt);
+  }
 
   isReady(binding: Binding): boolean {
     return this.readyRef.current && this.connected === binding;
@@ -83,10 +124,11 @@ class ResourceConnection {
     const binding = this.candidate ??= { selection, transport: new SessionResourceTransport(client, identity.endpointId, identity.sessionId) };
     const { transport } = binding;
     if (!transport.connect(frame => tools.receive(frame), () => {
-      if (this.connected === binding) this.detach(files, tools, true);
+      if (this.connected !== binding) return;
+      this.denied = selection;
+      this.detach(files, tools, true);
     })) return;
-    files.connect({ deviceId: identity.deviceId, endpointId: identity.endpointId, sessionId: identity.sessionId,
-      selfSenderRef: owner.selfSenderRef, channelId: transport.channelId }, transport.sendFile, identity.pairedAt);
+    this.bindFiles(binding, owner, files);
     this.cached = identity;
     this.connected = binding;
     this.readyRef.current = true;
@@ -136,7 +178,7 @@ class ResourceConnection {
 }
 
 /** 资源只绑定已核实的 Control 会话；普通叶推进和 Worker 换代均不重建传输。 */
-export function useSessionFiles({ target, ownerId, devices, setReading, toolDetailsController }: Options) {
+export function useSessionFiles({ target, ownerId, devices, setReading, toolDetailsController, media }: Options) {
   const { controller, state } = usePublishedFiles();
   const [resources] = useState(() => new ResourceConnection());
   const connected = useSyncExternalStore(resources.subscribe, resources.snapshot, resources.snapshot);
@@ -158,9 +200,19 @@ export function useSessionFiles({ target, ownerId, devices, setReading, toolDeta
     return () => { valid = false; };
   }, [ownerId]);
 
+  const mediaSource = media?.grant?.proof.source;
+  const mediaClient = media?.grant?.proof.client;
+  const mediaScope = media?.scope;
+  const resetMedia = media?.reset;
+  const mediaAccess = resources.mediaDenied(mediaScope, mediaClient) ? "blocked" : media?.access ?? "online";
+  const mediaKey = media?.grant?.key;
+  const mediaBinding = useMemo(() => ({ access: mediaAccess, source: mediaSource, client: mediaClient, key: mediaKey, reset: resetMedia }),
+    [mediaAccess, mediaSource, mediaClient, mediaKey, resetMedia]);
+  const committedMedia = useSyncExternalStore(resources.subscribe, resources.mediaSnapshot, resources.mediaSnapshot);
   useLayoutEffect(() => {
+    resources.updateMedia(mediaBinding, mediaScope ?? null, owner, controller);
     resources.update(selection, scope, owner, ownerId, devices, controller, toolDetailsController);
-  }, [resources, selection, scope, owner, ownerId, devices, controller, toolDetailsController]);
+  }, [resources, selection, scope, owner, ownerId, devices, controller, toolDetailsController, mediaBinding, mediaScope]);
   useLayoutEffect(() => resources.mount(controller, toolDetailsController), [resources, controller, toolDetailsController]);
 
   // 父入口收到真正换支时同步撤下旧绑定，不能等下一次渲染。
@@ -182,5 +234,42 @@ export function useSessionFiles({ target, ownerId, devices, setReading, toolDeta
       return !!current && controller.snapshot().scopeToken === state.scopeToken && isAuthorized(current, ownerId, devices)
         && (!scope || sameSession(current, scope));
     }), [controller, state, ready, resources, connected, onFileReading, ownerId, devices, scope]);
-  return { controller, readyRef: resources.readyRef, view, onToolReading, toolConnection, invalidateResourceBranch };
+  const guarded = media !== undefined;
+  const mediaCurrent = media?.grant?.proof.current;
+  const guardedView = useMemo(() => {
+    if (!guarded) return view;
+    const canShow = () => mediaBinding === committedMedia && resources.mediaSnapshot() === mediaBinding
+      && !!mediaScope && !!resources.cacheIdentity && sameSession(mediaScope, resources.cacheIdentity)
+      && mediaAccess !== "blocked" && (mediaAccess !== "online" || mediaCurrent?.());
+    const canOpen = (file: FileSource) => !deliveryMedia(file, controller.snapshot().files.get(fileKey(file))?.current?.preview.kind)
+      || (canShow() && mediaAccess === "online");
+    const isMedia = (id: string) => {
+      const entry = controller.snapshot().files.get(id);
+      return deliveryMedia(entry?.descriptor, entry?.current?.preview.kind);
+    };
+    return {
+      ...view,
+      get scopeToken() { return view.scopeToken; },
+      get active() { return view.active; },
+      get activeKey() { return view.activeKey; },
+      get activeIntent() { return view.activeIntent; },
+      getState(id) {
+        const state = view.getState(id);
+        if (!isMedia(id)) return state;
+        if (!canShow()) return undefined;
+        if (mediaAccess !== "retained" || state?.phase === "ready") return state;
+        // 已逐出的原件仍有核验过的类型与头部尺寸。断线不应让它重新并组或退回方形。
+        if (!state?.preview) return undefined;
+        const { fileName, mimeType, byteLength, preview } = state;
+        return { phase: "idle", receivedBytes: 0, fileName, mimeType, byteLength, preview };
+      },
+      open: (file, intent) => canOpen(file) ? view.open(file, intent) : Promise.resolve(),
+      retry: (file, intent) => canOpen(file) ? view.retry?.(file, intent) ?? Promise.resolve() : Promise.resolve(),
+      touch: (file) => { if (canOpen(file)) view.touch?.(file); },
+      pin: (id) => { if (!isMedia(id) || canShow()) view.pin(id); },
+      cancel: (id, consumer) => { if (!id || !isMedia(id) || canShow()) view.cancel(id, consumer); },
+      rememberPoster: (id, ...args) => { if (!isMedia(id) || canShow()) view.rememberPoster?.(id, ...args); },
+    } satisfies typeof view;
+  }, [view, controller, resources, guarded, mediaBinding, committedMedia, mediaAccess, mediaCurrent, mediaScope]);
+  return { controller, readyRef: resources.readyRef, view: guardedView, mediaAccess, onToolReading, toolConnection, invalidateResourceBranch };
 }

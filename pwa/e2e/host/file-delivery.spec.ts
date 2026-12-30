@@ -45,7 +45,14 @@ test("同轮真实发布、原件下载、续聊和停止后的历史回查", as
     expect(description).toContain("proactively call publish_file once per file");
     await expect(names).toHaveText([...originals.keys()]);
     await expect(page.locator(".pwa-turn-meta")).toHaveCount(0);
-    await expect(cards.first().getByRole("img")).toBeVisible();
+    const picture = cards.first();
+    await expect(picture.getByRole("img")).toBeVisible();
+    const pictureName = picture.locator("button.pwa-published-row");
+    await pictureName.click();
+    await expect(reader.getByRole("img", { name: "布局.png", exact: true })).toBeVisible();
+    await reader.getByRole("button", { name: "关闭文件阅读器" }).click();
+    await expect(reader).toHaveCount(0);
+    await expect(pictureName).toBeFocused();
     expect(requests("file_open")).toHaveLength(1);
     const report = cards.nth(1);
     await report.getByRole("button", { name: "预览 指南.md" }).click();

@@ -598,18 +598,17 @@ test("both image entrances can hand off while automatic fetching is active", asy
   const row = h.screen.getByRole("button", { name: "View", exact: true }).element() as HTMLButtonElement;
   expect(preview).toHaveClass("pwa-published-image");
   expect(row).toHaveClass("pwa-published-row");
-  const eye = h.screen.getByRole("button", { name: `Preview ${image.file_name}`, exact: true }).element() as HTMLButtonElement;
+  expect(h.screen.getByRole("button", { name: `Preview ${image.file_name}`, exact: true }).query()).toBeNull();
   await expect.element(h.screen.getByRole("button", { name: "Download", exact: true })).toBeDisabled();
   preview.click();
   row.click();
-  eye.click();
-  expect(h.onRead.mock.calls).toEqual([[image, preview], [image, row], [image, eye]]);
+  expect(h.onRead.mock.calls).toEqual([[image, preview], [image, row]]);
   await act(async () => {
     h.publish({ phase: "ready", receivedBytes: 100, preview: imagePreview, url: blobUrl(imageBlob) });
     pending.finish();
   });
   expect(h.open.mock.calls).toEqual([[image, "auto"]]);
-  expect(h.onRead).toHaveBeenCalledTimes(3);
+  expect(h.onRead).toHaveBeenCalledTimes(2);
   expect(h.screen.getByRole("button", { name: "View image", exact: true }).element()).toBe(preview);
   await h.screen.unmount();
 });
@@ -1346,18 +1345,20 @@ test.each([1280, 390])("image zoom preserves 12px screen-space corners through t
   }
 });
 
-test("ready image embeds once, visibility pins inline, zoom/pointer pan/pinch and reset work", async () => {
+test("ready image embeds once, only the reader pins, zoom/pointer pan/pinch and reset work", async () => {
   const h = await harness({ file: image, items: [event(published(image))], initial: { phase: "ready", receivedBytes: 100, preview: imagePreview, url: blobUrl(imageBlob) } });
   visibility(true);
-  expect(h.pin).toHaveBeenCalledTimes(1);
+  expect(h.pin).not.toHaveBeenCalled();
   const embedded = document.querySelector<HTMLElement>(".pwa-published-image")!;
-  expect(getComputedStyle(embedded).borderRadius).toBe("12px");
-  expect(getComputedStyle(embedded.querySelector("img")!).borderRadius).toBe("12px");
+  const card = embedded.closest(".pwa-media-card")!;
+  expect(getComputedStyle(card).borderRadius).toBe("12px");
+  expect(getComputedStyle(card).overflow).toBe("hidden");
+  expect(getComputedStyle(embedded.querySelector("img")!).objectFit).toBe("contain");
   await h.screen.getByRole("button", { name: "View image" }).click();
   await expect.element(h.screen.getByRole("button", { name: "Zoom in" })).toBeVisible();
-  expect(h.pin).toHaveBeenCalledTimes(2);
+  expect(h.pin).toHaveBeenCalledTimes(1);
   visibility(false);
-  expect(h.unpin).toHaveBeenCalledTimes(1);
+  expect(h.unpin).not.toHaveBeenCalled();
   await h.screen.getByRole("button", { name: "Zoom in" }).click();
   const stage = document.querySelector<HTMLDivElement>(".pwa-file-image-stage")!;
   await expect.poll(() => stage.querySelector("img")!.getAnimations().length).toBe(0);
@@ -1376,7 +1377,7 @@ test("ready image embeds once, visibility pins inline, zoom/pointer pan/pinch an
   await expect.poll(() => stage.querySelector("img")?.style.transform).toBe("translate(0px, 0px) scale(1)");
   await h.screen.getByRole("button", { name: "Close file reader" }).click();
   await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
-  await expect.poll(() => h.unpin.mock.calls.length).toBe(2);
+  await expect.poll(() => h.unpin.mock.calls.length).toBe(1);
   expect(h.open).not.toHaveBeenCalled();
   await h.screen.unmount();
 });
@@ -1625,7 +1626,7 @@ test("image source handoff owns one geometric layer and keeps pins until Drawer 
   const clone = imageClone()!;
   expect(document.querySelectorAll(".pwa-published-image-transition")).toHaveLength(1);
   expect(getComputedStyle(clone).borderRadius).toBe("12px");
-  expect(getComputedStyle(h.source.querySelector("img")!).borderRadius).toBe("12px");
+  expect(getComputedStyle(h.source.closest(".pwa-media-card")!).borderRadius).toBe("12px");
   expect(getComputedStyle(document.querySelector(".pwa-file-image-stage img")!).borderRadius).toBe("12px");
   const frames = (clone.getAnimations()[0].effect as KeyframeEffect).getKeyframes();
   expect(frames[0].width).not.toBe(frames[1].width);
@@ -1744,7 +1745,7 @@ test.each([1280, 320])("delivery cards cap width, keep the extension and fit bot
   const h = await harness({ items: [event(published(image)), event(published(longName)), event(published({ ...archive, publication_id: "zip" }))] });
   const [imageCard, textCard, downloadCard] = [...document.querySelectorAll<HTMLElement>(".pwa-published-file")];
   const rect = (element: Element) => element.getBoundingClientRect();
-  expect(rect(imageCard).width).toBe(rect(textCard).width);
+  expect(rect(imageCard).width).toBe(Math.min(420, rect(textCard).width));
   expect(rect(textCard).width).toBe(rect(downloadCard).width);
   expect(rect(textCard).width).toBeLessThanOrEqual(560);
   if (width === 1280) expect(rect(textCard).width).toBe(560);

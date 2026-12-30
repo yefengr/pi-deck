@@ -6,6 +6,7 @@ import { doubleTapImage, IMAGE_DOUBLE_TAP_MS, IMAGE_DOUBLE_TAP_RADIUS_PX, IMAGE_
 import { beginSwipe, finishSwipe, IDLE_SWIPE, moveSwipe, projectedStop, trackedDistance, type SwipeState } from "./swipe-gesture";
 import { pwaContentEasing, pwaMotionShiftDisabled, usePwaMotionDuration } from "./use-pwa-motion";
 import { publishedImageBounds, usePublishedImageMotion } from "./published-image-motion";
+import { beginMediaSwipe, finishMediaSwipe, moveMediaSwipe, type MediaStep, type MediaSwipe, useMediaSwipeSurface } from "./media-swipe";
 import "./file-reference-wait.css";
 
 const swipePoint = (event: PointerEvent<HTMLDivElement>) => ({ pointerId: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp });
@@ -13,12 +14,15 @@ const imageTransform = (value: ImageTransform) => `translate(${value.x}px, ${val
 // 手动缩放仍用 transform；反向补偿圆角，避免屏幕半径随图片放大。
 const imageRadiusFor = (scale: number) => `calc(var(--pwa-radius-lg) / ${scale})`;
 
-export function PublishedImage({ url, name, onRetry, canRetry, source, surface = null, opened, instant = false, allowEnter = false, enterDuration = 0, exitDuration, onDismiss, lightbox }: {
+export function PublishedImage({ url, name, onRetry, canRetry, source, surface = null, opened, instant = false, allowEnter = false, enterDuration = 0, exitDuration, onDismiss, lightbox, onStep, onDecoded, retryBusy }: {
   lightbox?: boolean;
   url: string; name: string; onRetry: () => void; canRetry: boolean; source?: HTMLButtonElement;
   surface?: HTMLDivElement | null; opened: boolean; instant?: boolean; allowEnter?: boolean; enterDuration?: number; exitDuration: number;
   /** 下拉关闭：与关闭按钮同一入口，可能被上层门禁拒绝。 */
   onDismiss: () => void;
+  onStep?: (step: MediaStep) => void;
+  onDecoded?: (width: number, height: number) => void;
+  retryBusy?: boolean;
 }) {
   const { t } = useI18n();
   const [transform, setTransform] = useState<ImageTransform>({ ...IMAGE_RESET });
@@ -41,6 +45,9 @@ export function PublishedImage({ url, name, onRetry, canRetry, source, surface =
     return () => { current = false; };
   }, [image, status]);
   const ready = status === "ready";
+  useLayoutEffect(() => {
+    if (ready && image) onDecoded?.(image.naturalWidth, image.naturalHeight);
+  }, [ready, image, onDecoded]);
   usePublishedImageMotion({ image: ready ? image : null, source, root: surface, url, opened, instant, zoomed: transform.scale !== 1 || transform.x !== 0 || transform.y !== 0, allowEnter, enterDuration, exitDuration });
   const transformRef = useRef(transform);
   const updateTransform = (value: ImageTransform) => { transformRef.current = value; setTransform(value); };
@@ -68,6 +75,8 @@ export function PublishedImage({ url, name, onRetry, canRetry, source, surface =
   const gesture = useRef<{ transform: ImageTransform; points: ImagePoint[] }>({ transform, points: [] });
   const rebase = () => { gesture.current = { transform: transformRef.current, points: [...pointers.current.values()] }; };
   const pullRef = useRef<{ state: SwipeState; follow: boolean; distance: number }>({ state: IDLE_SWIPE, follow: false, distance: 0 });
+  const paging = useRef<MediaSwipe | null>(null);
+  const pendingPaging = useMediaSwipeSurface(!ready && opened ? onStep : undefined);
   const tapRef = useRef<{ down: (ImagePoint & { time: number; id: number }) | null; last: (ImagePoint & { time: number }) | null }>({ down: null, last: null });
   const openedRef = useRef(opened);
   useLayoutEffect(() => { openedRef.current = opened; }, [opened]);
@@ -86,17 +95,27 @@ export function PublishedImage({ url, name, onRetry, canRetry, source, surface =
     const single = pointers.current.size === 1;
     tapRef.current.down = single ? { x: event.clientX, y: event.clientY, time: event.timeStamp, id: event.pointerId } : null;
     const current = transformRef.current;
-    if (single && current.scale === 1 && current.x === 0 && current.y === 0) {
+    const fit = single && current.scale === 1 && current.x === 0 && current.y === 0;
+    paging.current = fit && onStep && zoomAnimationRef.current?.playState !== "running"
+      ? beginMediaSwipe(swipePoint(event), event.pointerType, event.isPrimary, window.innerWidth) : null;
+    if (fit) {
       pullRef.current = { state: beginSwipe(IDLE_SWIPE, swipePoint(event), "down", event.pointerType, event.isPrimary), follow: false, distance: 0 };
     } else if (pullRef.current.state.phase !== "idle") settlePull(pullRef.current.distance);
   };
   const move = (event: PointerEvent<HTMLDivElement>) => {
     if (!pointers.current.has(event.pointerId)) return;
     pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    const point = swipePoint(event);
+    if (paging.current) {
+      paging.current = moveMediaSwipe(paging.current, point);
+      if (paging.current.swipe.phase === "tracking") {
+        if (pullRef.current.state.phase !== "idle") settlePull(pullRef.current.distance);
+        return;
+      }
+    }
     const active = pullRef.current;
     if (active.state.phase !== "idle") {
       const before = active.state.phase;
-      const point = swipePoint(event);
       active.state = moveSwipe(active.state, point);
       // 减少动态效果时图片不跟手，只在松手时判定。
       if (before === "pending" && active.state.phase === "tracking") active.follow = !!image && !pwaMotionShiftDisabled(image);
@@ -122,6 +141,17 @@ export function PublishedImage({ url, name, onRetry, canRetry, source, surface =
     else if (tracked && pointers.current.size < 2 && pinched.scale > IMAGE_MAX_ZOOM) glideTo({ ...pinched, scale: IMAGE_MAX_ZOOM }, overscrollDuration);
     rebase();
     const released = tracked && event.type === "pointerup";
+    const page = paging.current;
+    if (page?.start.pointerId === event.pointerId) {
+      paging.current = null;
+      const result = finishMediaSwipe(page, swipePoint(event));
+      if (result.tracked) {
+        tapRef.current = { down: null, last: null };
+        if (pullRef.current.state.phase !== "idle") settlePull(pullRef.current.distance);
+        if (released && result.step) onStep?.(result.step);
+        return;
+      }
+    }
     const active = pullRef.current;
     if (active.state.phase !== "idle" && active.state.pointerId === event.pointerId) {
       const tracking = active.state.phase === "tracking";
@@ -154,11 +184,14 @@ export function PublishedImage({ url, name, onRetry, canRetry, source, surface =
   const imageRadius = imageRadiusFor(transform.scale);
   const pulled = pull > 0 ? { translate: `0 ${pull}px`, scale: pullScale(pull, stageHeight()) } : null;
   return <>
-    <div className="pwa-file-image-stage" data-swipe-ignore data-image-ready={ready || undefined} data-image-pull={pulled ? "" : undefined} onPointerDown={down} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end}>
+    <div className="pwa-file-image-stage" data-swipe-ignore data-image-ready={ready || undefined} data-image-pull={pulled ? "" : undefined}
+      {...(ready ? { onPointerDown: down, onPointerMove: move, onPointerUp: end, onPointerCancel: end, onLostPointerCapture: end } : pendingPaging)}>
       <img ref={attach} src={url} alt={name} draggable={false} onError={() => setStatus("error")}
         onLoad={event => { if (typeof event.currentTarget.decode !== "function") setStatus("ready"); }}
         style={{ borderRadius: imageRadius, transform: imageTransform(transform), ...pulled }} />
-      {status === "error" ? <div className="pwa-file-image-status"><p className="pwa-published-error" role="alert">{t.files.decodeError}</p><Button variant="transparent" disabled={!canRetry} onClick={onRetry}>{t.common.retry}</Button></div>
+      {status === "error" ? <div className="pwa-file-image-status"><p className="pwa-published-error" role="alert">{t.files.decodeError}</p>
+        {retryBusy && <p role="status">{t.files.mediaBusy}</p>}
+        <Button variant="transparent" disabled={!canRetry || retryBusy} onClick={onRetry}>{t.common.retry}</Button></div>
         : !ready ? <div className="pwa-file-feedback pwa-file-image-status" role="status"><span><LoaderCircle className="pwa-spin" size={16} aria-hidden="true" />{t.files.fetching}</span></div> : null}
     </div>
     {status !== "loading" ? <div className="pwa-file-zoom">

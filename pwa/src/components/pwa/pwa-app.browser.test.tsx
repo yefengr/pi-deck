@@ -23,7 +23,7 @@ import { APPEARANCE_STORAGE_KEY } from "@/lib/ui/appearance";
 import { resetTextSizeStateForTest, TEXT_SIZE_STORAGE_KEY } from "@/lib/ui/text-size";
 import { makeTimelineScopeId, mergeTimelineEvents, saveTimelineSessionDetails } from "@/lib/pwa/timeline-store";
 import { NEW_SESSION_DRAFT_KEY } from "@/lib/pwa/new-session-draft";
-import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES, ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, type AttachmentDescriptor } from "@pi-air/protocol/session";
+import { PUBLISHED_FILE_TYPE, ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES, ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, type AttachmentDescriptor } from "@pi-air/protocol/session";
 import { DEFAULT_CONTROL_TIMEOUT_MS, SLOT_LAUNCH_TIMEOUT_MS } from "@/lib/control/control-client";
 import { OPERATION_CONFIRMATION_TIMEOUT_MS } from "@/lib/pwa/operation-feedback";
 import { HistoryReadBudget } from "@/lib/pwa/history-read-budget";
@@ -76,6 +76,15 @@ type TestRelay = {
 type TestChannel = { endpointId: string; channelId: string; frames: ClientFrame[]; closed: boolean; send: (frame: ClientFrame) => boolean; emit: (frame: ServerFrame) => void };
 type LaunchPreview = Extract<ControlResponse, { type: "inspect_project_launch_result"; status: "ok" }>["result"];
 type ModelPage = Extract<ControlResponse, { type: "list_project_models_result"; status: "ok" }>["result"];
+const push = vi.hoisted(() => ({ receive: undefined as ((click: ReturnType<typeof startupNotification>) => void) | undefined }));
+vi.mock("@/lib/pwa/push-click", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/pwa/push-click")>(),
+  listenPushClicks: (receive: typeof push.receive) => {
+    push.receive = receive;
+    return () => { push.receive = undefined; };
+  },
+}));
+
 const harness = vi.hoisted(() => ({
   clickOwner: "", pairedAt: "", notificationFault: false, failedReply: false, readReply: false,
   relays: [] as TestRelay[], channels: [] as TestChannel[], slots: [] as SlotSummary[], paginate: false, deferStart: false, deferSlots: false,
@@ -857,6 +866,38 @@ test.each([
       expect.objectContaining({ session_id: NEW_SESSION, text: secondText }),
     ]);
   } finally { watchWorking.disconnect(); await screen.unmount(); }
+});
+
+test.each(["auto", "download"])("notification clicks cannot take over an active media %s transfer or its list", async intent => {
+  const { screen, channel } = await enterSession(true);
+  try {
+    const base = { leaf_id: null, session_id: SESSION, group_id: "art", timestamp: 1 };
+    const emit = (event: Extract<ServerFrame, { type: "timeline_event" }>["event"]) =>
+      channel.emit({ protocol_version: 2, type: "timeline_event", session_id: SESSION, leaf_id: null, event });
+    for (const seq of [1, 2]) {
+      const image = intent === "auto" && seq === 1;
+      emit({ ...base, event_id: `media-${seq}`, event_seq: seq, kind: "custom", truncated: false, payload: {
+        custom_type: PUBLISHED_FILE_TYPE, data: { byte_length: 200, tool_call_id: `publish-${seq}`,
+          mime_type: image ? "image/png" : "video/mp4", file_name: image ? "scene.png" : `scene-${seq}.mp4` },
+      } });
+    }
+    emit({ ...base, event_id: "ended", event_seq: 3, kind: "run_end", status: "complete" });
+    await screen.getByRole("button", { name: "File list", exact: true }).click();
+    const list = screen.getByRole("dialog", { name: "File list" });
+    await expect.element(list).toBeVisible();
+    if (intent === "download") await list.getByRole("button", { name: "Download scene-1.mp4" }).click();
+    await waitForControl(({ request }) => request.type === "session_resource" && request.frame.type === "file_open" && request.frame.publication_id === "media-1");
+    await expect.poll(() => history.state?.piAirMediaList).toBe(true);
+    push.receive!(startupNotification());
+    await waitForControl(({ request }) => request.type === "list_slots" && request.slot_ids?.[0] === SLOT);
+    await expect.element(screen.getByText("The session linked to this notification is unavailable.", { exact: true })).toBeVisible();
+    await expect.element(list).toBeVisible();
+    expect(history.state?.piAirMediaList).toBe(true);
+    expect(controlTraffic().some(({ request }) => request.type === "session_resource" && request.frame.type === "file_close")).toBe(false);
+    expect(harness.channels).toHaveLength(1);
+    await list.getByRole("button", { name: "Close", exact: true }).click();
+    await expect.element(list).not.toBeInTheDocument();
+  } finally { await screen.unmount(); }
 });
 
 test.each([false, true])("independent reader transfers still require confirmation, bound to the original session (replaced=%s)", async replaced => {

@@ -1,4 +1,4 @@
-import type { AttachmentPreview } from "@pi-air/protocol/session";
+import type { AttachmentPreview, PublishedFileDescriptor } from "@pi-air/protocol/session";
 import { videoHint } from "@/lib/pwa/video-preview";
 import { VideoCover } from "./video-cover";
 import { VideoPlayer } from "./video-player";
@@ -21,6 +21,7 @@ import { usePwaMotionDuration } from "./use-pwa-motion";
 import { publishedImageBounds } from "./published-image-motion";
 import { readerFocusable, readerHasOverlay, useReaderSelection } from "./reader-shared";
 import { ReaderShell } from "./reader-shell";
+import { MediaReader } from "./media-reader";
 import "./published-files.css";
 
 type PublishedFileReaderProps = {
@@ -29,6 +30,8 @@ type PublishedFileReaderProps = {
   onDismissPending?: () => void;
   closing?: boolean;
   poster?: AttachmentPreview;
+  media?: readonly PublishedFileDescriptor[];
+  onMediaChange?: (file: PublishedFileDescriptor) => void;
 };
 
 type Position = { sha256: string; top: number; left: number; source: boolean };
@@ -60,8 +63,15 @@ function useDocumentPosition(sha256: string | undefined) {
   return { attach, scroll, initialSource: saved?.source };
 }
 
-/** pin 由业务选择持有，布局迁移、进入灯箱或退出动画不提前释放。 */
-export function PublishedFileReader({ file, opened, closing = false, poster, onClose, onExitTransitionEnd, source, onLightboxChange, onDismissPending }: PublishedFileReaderProps) {
+export function PublishedFileReader(props: PublishedFileReaderProps) {
+  const { file, media } = props;
+  const [mediaSession] = useState(() => media?.length && "publication_id" in file ? { file, media } : null);
+  if (mediaSession) return <MediaReader {...props} {...mediaSession} />;
+  return <OriginalFileReader {...props} />;
+}
+
+/** 普通文件、附件和正文引用仍由原阅读流程持有。 */
+function OriginalFileReader({ file, opened, closing = false, poster, onClose, onExitTransitionEnd, source, onLightboxChange, onDismissPending }: PublishedFileReaderProps) {
   const { t, locale } = useI18n();
   const files = usePublishedFilesView();
   const key = fileKey(file);

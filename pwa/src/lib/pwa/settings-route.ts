@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { isAppPath } from "@/release/resource-paths";
+import { takeReaderEntries } from "./reader-navigation";
 
 export const APP_PATH = "/app";
 export const SETTINGS_PATH = "/app/settings";
@@ -90,9 +91,11 @@ export function useSettingsRoute() {
   const returningToSession = useRef(false);
   const exitForNotification = useCallback(() => {
     const entry = settingsEntry(window.history.state);
-    if (!entry || returningToSession.current) return;
+    if (returningToSession.current) return;
+    const depth = takeReaderEntries() + (entry?.worktrees ? 2 : entry ? 1 : 0);
+    if (!depth) return;
     returningToSession.current = true;
-    window.history.go(entry.worktrees ? -2 : -1);
+    window.history.go(-depth);
   }, []);
 
   useLayoutEffect(() => {
