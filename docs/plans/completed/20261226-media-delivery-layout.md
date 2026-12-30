@@ -1,6 +1,8 @@
 # W45 · 会话交付的图片、视频与媒体组
 
-2026-12-26 制定，2026-12-30 修订 · 排期与状态见[路线图](../../ROADMAP.md)。本方案将已评审的交互原型收敛为 PWA 实施规则，承接 [W42 文件交付](../completed/20261226-file-delivery.md) 与 [W27 视频播放](../completed/20261226-mp4-playback.md)。
+2026-12-26 制定，2026-12-30 归档 · 排期与状态见[路线图](../../ROADMAP.md)。本方案承接 [W42 文件交付](20261226-file-delivery.md) 与 [W27 视频播放](20261226-mp4-playback.md)。
+
+**交付记录**：[PR #134](https://github.com/yefengr/pi-deck/pull/134)（`f7d946e`）合入图片、视频与媒体组，见[桌面与窄屏截图](../../assets/pwa-scenes/README.md#4-阅读器与文件)和[使用说明](../../../host/docs/files.md#收取回复中的文件)。[PR #135](https://github.com/yefengr/pi-deck/pull/135) 修正草稿恢复测试的等待条件后，从 `8f15f7f` 发布 [Preview RC.8](https://github.com/yefengr/pi-deck/releases/tag/air-v1.0.0-rc.8)。独立回执显示第 6 代激活成功，PWA #4、Relay #1、Host #6。
 
 用户在会话中看清 Agent 的成果、比较几件作品、下载指定原件，然后接着对话。**一件时卡片贴合画面，多件时连续的图片和视频组成媒体组。** 媒体组只是一种展示方式，不是新文件、独立相册或模型输出格式。
 

@@ -1,12 +1,12 @@
 # Pi Air 独立部署
 
-Pi Air 由两张独立镜像和一台用户电脑上的 Host 组成。首次须同时部署 PWA 和 Relay，后续可按配套兼容性分别部署、升级和回滚；Host 与 Pi 原生会话、设备身份及配对始终留在电脑上。本文的域名和镜像引用仅为示例，不代表服务已上线。仓库提供本机 SSH 自托管脚手架，以及不执行真实部署的托管平台审批演练。
+[Pi Air 试用站](https://air.yefengr.cn/app) 自 RC.3 起使用[渠道发布与回执](#渠道发布与回执)。发布人先上线网站，各台 Mac 再由用户择时[安装离线包](../host/README.md#安装)，不必同时停机。产品版本、组件构建号和协议版本分别管理。当前版本查[线上目录](https://air.yefengr.cn/releases/catalog.json)，首次切换和真机升级见 [M7 验收记录](plans/completed/20261228-air-release-channels.md#八生产发布与真机验收)。
 
-常规正式发布从[统一入口](#个人上线的执行边界)开始。默认 Fast 直发，Standard 才需要 staging。下面的常规手工命令用于首次配置、独立排查或分步操作，不是 Fast 的前置步骤；本轮 [RC.1](#内部-rc-试用) 不走正式入口、不设预发。
+Host 与 Pi 原生会话、设备身份及配对始终留在电脑上。下文的[内部 RC 试用](#内部-rc-试用)、[单版本自托管](#本机-ssh-自托管部署)和 [Host npm 发布](#host-npm-发布与-github-release)均不是现有试用站的渠道更新步骤。
 
-## 多版本发布预演（开发中）
+## 多版本发布预演
 
-[M7 方案](plans/active/20261228-air-release-channels.md)的 `pnpm release:plan` 只在本机构建共享解析器、读取本地 `origin/main` 的提交树和给定的 JSON，输出候选，不读取部署凭据、不推送、不分配正式编号。它不使用未提交的代码，也不代替来源、审批或线上产物核验。实际内部 RC 操作仍按下文执行。
+`pnpm release:plan` 只在本机构建共享解析器、读取本地 `origin/main` 的提交树和给定的 JSON，输出候选，不读取部署凭据、不推送、不分配正式编号。它不使用未提交的代码，也不代替来源、审批或线上产物核验。
 
 ```sh
 # 首次从 RC.2 起算的示例；这三个非空标识仅用于本地演示，不能当作发布证明。
@@ -19,7 +19,7 @@ pnpm release:plan --bootstrap-rc2 --parameters .pi/tmp/m7-demo/inputs.json
 
 ### 渠道发布与回执
 
-以下是本分支的**待切换入口**。生产仍是 [RC.2](#更新已有试用站)，不得混用。切换需要单独授权并核实试用站回退条件。合并、发布、打 Tag、公开分发、升级本机 Host 的授权相互独立。本入口不提交、合并、上传 npm 或修改本机 Host。`publish` 会实际在公开源码仓库发布 `air-v<产品版本>` 标签和 Release，并启动站点部署，必须同时具备两项明确授权。
+**现有站点增量发布不传 `--initialize`。** 保留 [RC.2](#更新已有试用站) 的旧 Relay 和迁移资源。先核对当前渠道目录、独立回执、分发水位及未结预约，不能按上次验收记录预填编号。合并、发布、打 Tag、公开分发、升级本机 Host 的授权相互独立。本入口不提交、合并、上传 npm 或修改本机 Host。`publish` 会实际在公开源码仓库发布 `air-v<产品版本>` 标签和 Release，并启动站点部署，必须同时具备两项明确授权。
 
 - `pnpm release:channel verify --sha <提交> --base <该渠道上次已发布的提交>`：在独立检出按累计变化做开发期验证。首次基线为 RC.2 合入 SHA `d81c75a6c8862fe669f1743c696a8cdbc56ac005`。预备锁定的 Node、pnpm、Playwright Chromium 和可用的 OpenSSL 3。私有证明写入 `.pi/tmp/channel-proof/`，绑定源码树、依赖锁、基线、环境、命令、结果与日志摘要。允许同树的 PR head 和实际合入提交复用。失败或改变任一输入须重验。`--stable` 使用完整 `verify:macos`，不能用 Preview 证据替代。
 - 发布操作在独立 Mac 终端的干净、已验证 `main` 检出执行。原仓 `yefengr/pi-deck` 仅可 Preview。每个新产品建一条 Pre-release；后续同仓改名为 `yefengr/pi-air` 后才可显式 `--stable` 创建正式 Release。两者均绑定选定合入 SHA，不抢占仓库 Latest，不启用 `host-v*` 或 npm 自动化。改名时更新 `pwa/src/release/repository.ts`，核实旧名可重定向到同仓实际附件，确认 `PI_AIR_HOST_PUBLISH_ENABLED` 仍关闭；保留历史 Preview 晋升，旧 PWA 和壳可能仍显示原仓名。普通 PR 不转轻量模式；仅同仓维护者的 `release/fast-<head>` 代码 PR 首轮允许轻门禁。完整 Verify 也可作为 Preview 的 CI 证据。
@@ -96,6 +96,8 @@ node pwa/scripts/smoke-containers.mjs pi-air-relay:local pi-air-pwa:local
 切换窗口内先停止新操作，等待在途迁移或清理结算并正常停止受管 Worker，再备份 Host 状态与原生会话。同步切换带内置工作树能力的 Host 和 PWA，刷新所有客户端后再开放使用。Relay 仍透明转发。旧组件不识别新增的严格字段，不能混跑。回退需使用成套组件和匹配的切换前状态；先核对切换后的会话与目录变化，保留全部原生文件，不用删除配对、授权或 `unknown` 登记来恢复服务。
 
 ## 内部 RC 试用
+
+> **历史流程，仅限 RC.1 初装和 RC.2 协调升级。** 以下命令保留供查证和恢复评估，不能用于已接管的[多版本站点](#渠道发布与回执)。
 
 本轮只准备一套独立的 Pi Air 服务及 `deploy.air.production.env`，不申请预发域名、不部署 staging、不执行预发晋升。Pi Deck 服务与数据原样保留，既不充当预发，也不与 Air 共用站点 origin、部署目录、Compose 项目、回环端口、Host 身份或 Pi 用户配置。新服务试用是对外启用入口，须另获授权并实查 DNS、TLS、SSH 目标、路径、端口和资源；冲突即停。
 

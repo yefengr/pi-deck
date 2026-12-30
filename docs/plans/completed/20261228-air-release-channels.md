@@ -1,6 +1,6 @@
 # M7 · 多版本发布与部署机制重构
 
-本方案定义目标行为，进度只看[路线图](../../ROADMAP.md)。基线为 #126，`d81c75a6c8862fe669f1743c696a8cdbc56ac005`，已安装 `1.0.0-rc.2`。在新入口经隔离验收并另获上线授权之前，沿用[现行操作规程](../../DEPLOYMENT.md)，不提前放宽生产门禁。本次只做开发、本地验证；不提交、不发布、不改线上和本机受管 Host。
+2026-12-29 归档。第一至七节保留实施时的设计和验收要求，基线为 #126（`d81c75a6c8862fe669f1743c696a8cdbc56ac005`，RC.2）。开发、合并、公开分发、生产部署和用户安装分阶段授权。实际结果见[生产发布与真机验收](#八生产发布与真机验收)，当前操作见[部署说明](../../DEPLOYMENT.md#渠道发布与回执)，事项状态见[路线图](../../ROADMAP.md)。
 
 ## 一、用户操作与保留边界
 
@@ -74,3 +74,30 @@
 | 发布 | 仅本地假远端、临时库和模拟 CI，验证 Fast/Standard 与拒绝分支；分别给出可运行测试和待授权真实上线项目。最终跑相关包验证、仓库链接、`git diff --check` 与独立代码审查；涉及高风险全链路需干净已提交树完整 `pnpm verify:macos`，另行授权提交前不冒充通过 |
 
 按 P1 契约与规划 → P2 部署/协议/连接 → P3 离线包 → P4 终端 → P5 门禁 → P6 联调分段验收。仅独立、无共享写入的工作并行。开发不改变 RC.2 正在运行的服务；新站首发要另行核对可恢复的旧标签、入口、存量连接、下载来源及实际回执，先上线并验活、后由用户择时在独立 Mac 终端安装，不走旧协调窗口。
+
+## 八、生产发布与真机验收
+
+2026-12-28，[#127](https://github.com/yefengr/pi-deck/pull/127)（`8bd3c19`）合入渠道主体，未单独发版。随后三次 Preview 均从实际合入提交发布，独立回执为 `phase: complete`、`status: success`、`cleanup: complete`，激活代次与目标一致。
+
+| Preview | 合入来源 | 代次 | PWA / Relay / Host 构建号 | 验收结果 |
+| --- | --- | --- | --- | --- |
+| [RC.3](https://github.com/yefengr/pi-deck/releases/tag/air-v1.0.0-rc.3) | [#128](https://github.com/yefengr/pi-deck/pull/128) `984c395` | 1 | 1 / 1 / 1 | GitHub 分发双架构 ZIP；新站接管 13201，保留旧 Relay 和 RC.2 迁移资源。真机安装在停服前被 macOS 拦截可选原生模块 |
+| [RC.4](https://github.com/yefengr/pi-deck/releases/tag/air-v1.0.0-rc.4) | [#129](https://github.com/yefengr/pi-deck/pull/129) `5c50c65` | 2 | 1 / 1 / 2 | 保留 Pi TUI JavaScript，排除可选 `darwin-platform.node`。草稿创建后中断，核对预约和草稿后按原意图续办成功。真机不再出现原生模块拦截，升级仍未完成 |
+| [RC.5](https://github.com/yefengr/pi-deck/releases/tag/air-v1.0.0-rc.5) | [#130](https://github.com/yefengr/pi-deck/pull/130) `c9a31f4` | 3 | 1 / 1 / 3 | 安装器不再因独立 Pi Deck、终端 Pi 的进程名称阻断升级。停服前查外部写入冲突，停服后复核进程、文件、锁、租约与预约。首次发布即成功 |
+
+- **生产**：RC.4、RC.5 只新建 Host，站点和 Relay 均未重建或重启。核对线上目录、三版下载记录、设置页、固定 `/sw.js`、新旧 Relay 健康与 WebSocket 握手，以及 GitHub 双架构匿名下载、大小、SHA-256 和 Range。Stable 尚未生产首发。
+- **安装**：RC.5 的 58 项 Mac 安装测试通过。隔离环境以 arm64 原生和 x64 Rosetta 分别运行离线包、LaunchAgent、Relay 和 SDK Worker；arm64 另验真实浏览器下载后保留隔离属性的解压、复制和预检。未作原生 Intel Mac 验收。
+- **真机**：2026-12-29 用户将 Apple 芯片 Mac 从 RC.2 直接升级至 RC.5。核对 18,269 个索引文件、包内 Node、受管 CLI、Host #3、实际 Worker 和 Relay #1；原身份、2 个配对终端、1 个项目、5 个会话及历史附件保留，无 `unknown` 或安装事务残留。独立 Pi Deck 未中断，两套服务各持自己的数据库锁。
+
+### 发布耗时与重跑
+
+从 PR 最终提交到取得上线成功回执，RC.4 约 58 分钟，RC.5 约 68 分钟，不含用户择时安装。RC.5 控制端记录的发布阶段合计约 232 秒，仅覆盖部分流程，不能据此认定端到端达到了 3–5 分钟目标。
+
+| 版本 | GitHub Verify | 完整 macOS | Preview 本机验证证据 | 发布续办 |
+| --- | --- | --- | --- | --- |
+| RC.4 | [第 1 轮](https://github.com/yefengr/pi-deck/actions/runs/52292975800/attempts/1)通过 | 第 1 轮通过，1,704 秒 | 重跑 1 次 | 1 次 |
+| RC.5 | [第 2 轮](https://github.com/yefengr/pi-deck/actions/runs/52317601574/attempts/2)通过 | 第 3 轮通过，1,486 秒 | 重跑 1 次 | 0 次 |
+
+表中 macOS 秒数仅指通过的那一轮。RC.5 最终同轮八项 CI 全部通过，完整 macOS 验证包含 Host 540 项、脚本 384 项、预览 E2E 78 项和真实 Host E2E 61 项。PR head 与 squash 同树，复用了匹配的渠道验证证据。
+
+失败轮次涉及资源快照、撤回、重载、工作树交接、模型思考级别和会话生命周期。原样复跑通过，尚未确认根因。端到端提速和测试稳定性转入[路线图 M8](../../ROADMAP.md#已确认尚未完成的事项)。

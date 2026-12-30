@@ -3,7 +3,7 @@
 本文是 Pi Air **已确认开发事项的唯一项目级状态来源**。候选事项见 [BACKLOG](BACKLOG.md)，详细实施步骤与验收标准见对应的活跃或归档方案，系统基线见 [ARCHITECTURE](ARCHITECTURE.md)。
 
 > 状态枚举：`待开始` · `进行中` · `阻塞` · `已完成` · `已取消`
-> 更新日期：2026-12-30（RC 试用基线：Host / PWA / Relay / Protocol `1.0.0-rc.2`，Pi SDK `1.10.0`）
+> 更新日期：2026-12-30 · [Preview `1.0.0-rc.8`](https://github.com/yefengr/pi-deck/releases/tag/air-v1.0.0-rc.8)（PWA #4、Relay #1、Host #6，Pi SDK `1.10.0`）
 >
 > **产品定位与收敛阶段**：Pi Air 定位为**基于 Pi 的简洁、可控、跨电脑 Agent 主力图形端**（桌面支持独立应用形态，平等接入本机与远程电脑，兼容手机）。保持克制与专注，只做 Agent 交互本身，**不做** Git 管理、文本编辑、文件树浏览、内置终端或全能 IDE。当前已基本达成替代终端的目标，正式进入**收敛与长期维护期**：完成下表收口项后原则上封板，不再追平 Pi TUI 全功能或对标 Codex 持续扩张。
 >
@@ -11,16 +11,14 @@
 
 ## 已确认、尚未完成的事项
 
-以下为封板收敛期的全部已确认收口项，按表内顺序推进。验收专项与审批演练暂缓，不阻塞当前收口。
-
-本轮会话体验调整 **W35 → W36 → W37 → W38 → W41 → W39 → W43 → W40 → W42** 均已完成本地交付，含 W36 的[新会话预览与首发交接](plans/completed/20261223-session-launch-preview.md)。置顶、状态、恢复与面板交接的实施和验收见[调整方案](plans/completed/20261223-session-interaction-adjustments.md)。其余事项的开工与完成日期待定，保持原有相对顺序。
+W30 日常试用持续进行，其余事项按表内顺序推进，具体开工与完成日期待定。验收专项与审批演练暂缓，不阻塞当前收口。
 
 | 编号 | 事项 | 优先级 | 状态 | 范围与方案 |
 | --- | --- | --- | --- | --- |
-| W30 | Pi Air 品牌重构与独立运行环境 | P1 | 进行中 | [RC.1 已独立上线](DEPLOYMENT.md#首次试用部署记录)，Mac Host 已安装、配对。[#125 仅作为开发基线](DEPLOYMENT.md#rc1-开发基线例外)，继续在 Pi Air 里做[真机与日常试用](plans/active/20261226-pi-air-migration.md#试用交接)，稳定后另行确认正式发布。在 W28、W24 前完成 |
-| W45 | 会话交付的图片、视频与媒体组 | P1 | 进行中 | [方案](plans/active/20261226-media-delivery-layout.md)：PWA 统一单件尺寸，按画幅和聊天栏宽度自动排列同轮连续图片与视频，支持组内切换与清单逐件下载。独立交付，不等音频 |
+| W30 | Pi Air 品牌重构与独立运行环境 | P1 | 进行中 | [Mac 从 RC.2 升级到 RC.5](plans/completed/20261228-air-release-channels.md#八生产发布与真机验收)已验证原配对与会话保留、与 Pi Deck 独立运行。继续[真机与日常试用](plans/active/20261226-pi-air-migration.md#试用交接)，稳定后另行确认正式发布。在 W28、W24 前完成 |
+| W52 | 开发环境管理与运行诊断 | P0 | 待开始 | [排期方案](plans/active/20261230-worker-development-environment.md)：分清 Air 内置运行时与用户项目命令，避免 npm 全局安装默认写入产品目录。支持本机配置路径、按项目诊断真实 Worker、查看生效差异并安全刷新。实施前再确认默认路径、存量配置处理和刷新方式 |
 | W46 | 会话交付的音频基础试听 | P2 | 待开始 | [方案](plans/active/20261226-audio-preview.md)：仅对 Agent 交付的 MP3、WAV（PCM）、M4A（AAC）提供原生控件按需试听，独立成卡并可直接下载。Host、协议和 PWA 配套验证 |
-| W47 | 文件传输二进制化与大文件提速 | P2 | 待开始 | 针对文件分块与 Control 封包的双层 Base64、24 KiB 分块和逐块等待回包的开销，评估在现有 WebSocket 上用二进制帧传输文件数据、调整分块大小与有限并发。保留授权、路由隔离、流量控制和完整性校验；对比大文件传输字节数、端到端耗时与浏览器 CPU 占用。不作为 RC.1 合并或正式发布的前置条件 |
+| W47 | 文件传输二进制化与大文件提速 | P2 | 待开始 | 针对文件分块与 Control 封包的双层 Base64、24 KiB 分块和逐块等待回包的开销，评估在现有 WebSocket 上用二进制帧传输文件数据、调整分块大小与有限并发。保留授权、路由隔离、流量控制和完整性校验；对比大文件传输字节数、端到端耗时与浏览器 CPU 占用。不作为正式发布的前置条件 |
 | W28 | 使用 Stitch 全局优化界面与布局 | P2 | 待开始 | 将桌面端与移动端的脱敏界面截图上传至 Stitch，评审并落实布局比例、视觉层级和控件反馈的改进，保持整体风格轻盈克制 |
 | W44 | 整理并统一 PWA 图标尺寸 | P2 | 待开始 | 按行内图标、独立图标按钮、空状态等用途梳理各页面的图标，统一同类图标的尺寸，保留随文字缩放和触控适配的差异 |
 | W32 | 工具调用视觉层级优化 | P2 | 待开始 | 沿用 W28 的视觉规则，用同一组调用记录对比桌面与窄屏的字体、图标和连接线，让用户容易看清操作对象，区分运行中、已完成和异常状态 |
@@ -28,7 +26,10 @@
 | W24 | macOS 独立桌面应用打包（`.app` / `.dmg`） | P2 | 待开始 | 复用现有 PWA 前端提供独立桌面安装包，配合原生通知与后台常驻体验，不重写 UI；具体技术方案实施前确定 |
 | W9 | PWA 全场景滚动条与界面小样式统一 | P2 | 待开始 | [滚动条统一方案](plans/active/20261211-pwa-scrollbar-unification.md)，并涵括「弱化上下文压缩标识」与「统一空状态垂直对齐」 |
 | W22 | 代码与架构瘦身 | P2 | 待开始 | 梳理重复实现、复杂依赖和不必要的抽象，提升核心模块的可读性与长期可控维护性 |
-| M7 | 多版本发布与部署机制重构 | P2 | 进行中 | [实施方案](plans/active/20261228-air-release-channels.md)：Preview 快速发布、Stable 完整验证，按变更构建与复用组件；单站多版本、兼容 Relay 自动切换、GitHub Releases 分发双架构 Mac 自包含离线包，网站发布不再等待本机升级。保留审批与安全门禁，按端到端耗时和重跑次数验收 |
+| M8 | Preview 发布提速与测试稳定性 | P2 | 待开始 | 承接 [M7 未达标的耗时目标](plans/completed/20261228-air-release-channels.md#发布耗时与重跑)。排查 Host 和真实浏览器 E2E 的间歇性失败，减少重复验证，评估隔离并行。保留必要门禁、审批、备份与回退，按提交到上线回执的总耗时、分段耗时和重跑次数验收 |
+| W48 | Host 复用 Pi SDK 的 `ensureTool` 准备搜索工具 | P2 | 待开始 | Pi Air 的 SDK Worker 不经过 Pi TUI 启动流程，系统未安装 `rg`、`fd` 时，首次使用 Bash 搜索可能提示命令不存在。复用 `ensureTool` 检测已有工具，缺失时按 SDK 规则下载到 Air 独立的 `agent/bin`，不依赖终端 Pi。验证全新安装、已有工具复用及离线或下载失败时的行为 |
+| W49 | 子代理扩展补齐 `max` 思考等级说明 | P2 | 待开始 | `@yefengr/pi-subagents` 0.6.1 已实测可向 `pm/deepseek-flash` 传递 `max`，但 `subagent` 工具的 `thinking` 参数描述和扩展 README 只列到 `xhigh`。在扩展中同步补齐 `max`，注明可用等级取决于模型；保持现有参数传递逻辑和全局协作规范不变 |
+| W50 | macOS Host 双击安装、升级与应用身份 | P2 | 待开始 | [排期方案](plans/active/20261230-mac-host-installation.md)：双击原生安装器即开始，不开终端、不等空闲、不二次确认。确认无写入风险后隔离异常会话并继续升级；失败时在安全前提下恢复原服务。实测系统授权提示、Host 与子进程权限归属，评估签名与公证 |
 
 ### 收口项要点
 
@@ -58,6 +59,7 @@
 | M4 | macOS LaunchAgent、Host 打包、自托管部署与 npm 0.1.0 首发 | 已完成 | 运维与发版见 [DEPLOYMENT](DEPLOYMENT.md) |
 | M5 | CI 并行化与本机 macOS PR 门禁 | 已完成 | `pnpm verify:macos:pr` / `pnpm verify:macos` |
 | M6 | 个人发版提速与合并前门禁 | 已完成 | [方案与验收记录](plans/completed/20261218-release-simplification.md)：E2E 并行、必需汇总检查、最新基线与无绕过门禁、本机按需验证；移除合入后重复 Verify 与 `reuse` |
+| M7 | 多版本发布与部署机制重构 | 已完成 | [实施方案与验收记录](plans/completed/20261228-air-release-channels.md#八生产发布与真机验收)：双渠道、组件按需构建、兼容 Relay 选路和 GitHub 双架构离线包分发。已验证 Preview 首次切站、增量发布及 Mac 独立升级；耗时与稳定性由 M8 跟进 |
 
 ## 已交付的 Pi 能力与宿主接入
 
@@ -98,12 +100,12 @@ B3 提供通用宿主生命周期。Deck 内置工作树工具按 B4 使用独�
 | W19 | Host | Host 重启后的会话恢复 | P0 | 已完成 | [自动恢复与本地验收记录](plans/completed/20261220-host-session-recovery.md#6-本地验收记录)，正常或异常重启后安全重开未主动停止的非空会话，不续跑任务；已通过完整 macOS 验证和本机服务重启实测；[PR #84](https://github.com/yefengr/pi-deck/pull/84) |
 | W20 | PWA / Host / 协议 | 会话文件路径直达预览与默认路径输出 | P1 | 已完成 | [方案与本地验收记录](plans/completed/20261219-session-file-references.md#五本地验收记录)，在线会话按需打开助手正文中的 Markdown 文件链接，重开读取最新内容；[配套切换](DEPLOYMENT.md#会话文件链接) |
 | W21 | PWA | 移除工具最短 300ms 展示期 | P2 | 已完成 | [工具结果原位接管](DESIGN.md#组件规则)，保留 120ms 新行间隔、正文收尾和排队交接；空闲时间计入行间隔，组头文字不叠加显示 |
+| W23 | PWA / Host / 协议 | 消息推送通知（桌面原生 + 手机锁屏） | P1 | 已完成 | RC.6 发布，支持 Host 直推、跨端免打扰与已读，点击通知进入会话最新位置。见[归档方案与验证记录](plans/completed/20261229-session-notifications.md) · [PR #131](https://github.com/yefengr/pi-deck/pull/131) · [使用说明](../host/docs/sessions.md#会话完成通知) |
 | W25 | PWA | 会话侧栏与分屏阅读器 | P1 | 已完成 | [方案与本地验收记录](plans/completed/20261221-pwa-reader-sidebar.md#六本地验收记录)，桌面可边读边聊、独立调宽和滚动，状态卡为阅读器让位；支持常驻目录，手机看图直达灯箱 |
 | W26 | PWA / Host / 协议 | 会话列表与切换稳定性专项 | P1 | 已完成 | [Host 分页](reference/protocol-v3.md#5-控制内层)与列表按 Pi 原始创建时间组内倒序；正常动效下验证双向切换、快速改选、窄屏抽屉和工具摘要，已就绪的缓存正文与标题同步接管，菜单及状态卡稳定。后续[桌面会话状态卡常驻与折叠](plans/completed/20261221-pwa-session-status-card.md)由 [PR #88](https://github.com/yefengr/pi-deck/pull/88) 交付 |
 | W31 | PWA / Host / 协议 | PWA 消息与附件体验专项 | P1 | 已完成 | [消息与附件](plans/completed/20261220-pwa-message-attachments.md)：气泡操作、预览与原件缓存、引用版本核验、逐件上传与下一条草稿；[Host 执行归属与共享队列](plans/completed/20261221-host-execution-ownership.md)：同一会话的授权端可查看、撤回和插队，私有回执仍隔离。见 [PR #89](https://github.com/yefengr/pi-deck/pull/89) · [配套切换](DEPLOYMENT.md#host-执行归属与共享队列) |
 | W34 | PWA / Host / 协议 | 会话切换、实时连接与 Worker 生命周期 | P1 | 已完成 | [方案与本地验收记录](plans/completed/20261221-session-lifecycle.md#六本地验收记录)：切换会话保留同步，读文件和工具详情不启动 Worker；执行时按需恢复，连续安全空闲 30 分钟后回收，同树可提前交接。见[配套切换](DEPLOYMENT.md#会话按需恢复与只读资源) |
 | W35 | PWA | 置顶操作提速与列表过渡 | P1 | 已完成 | 2026-12-23 本地交付；请求与菜单退场并行，临时换位与 Host 确认分离，补齐旧读取保护和分组／会话行过渡。按[实施与验收](plans/completed/20261223-session-interaction-adjustments.md#w35-置顶与列表过渡)通过类型、lint、单测、浏览器回归、构建及独立审查；已核验桌面／窄屏正常动效与[置顶在途截图](assets/pwa-scenes/README.md#2-跨电脑工作区与电脑管理) |
-| W23 | PWA / Host / 协议 | 消息推送通知（桌面原生 + 手机锁屏） | P1 | 已完成 | Host 直推、跨端免打扰与已读，点击通知进入会话最新位置。见[归档方案与验证记录](plans/completed/20261229-session-notifications.md) · [PR #131](https://github.com/yefengr/pi-deck/pull/131) · [使用说明](../host/docs/sessions.md#会话完成通知) |
 | W36 | PWA / Host / 协议 | 最近确认状态、统一状态展示与新会话预览 | P1 | 已完成 | 2026-12-23 本地交付；[最近确认状态](plans/completed/20261223-session-interaction-adjustments.md#w36-最后确认信息)保留会话信息和独立确认时间。[首发交接](plans/completed/20261223-session-launch-preview.md)补齐模型线路、额度和目标工作区 Git 预览，直至正式状态接管；卡片与抽屉共享开合，长名称按需查看全文。通过类型、lint、构建、浏览器与真实 Host 回归及独立复审，已核验正常动效、快速反向、减少动态效果与[桌面／触屏仿真截图](assets/pwa-scenes/README.md) |
 | W37 | PWA | 继续对话时的界面与发送交接 | P1 | 已完成 | 2026-12-24 本地交付；[恢复发送](plans/completed/20261223-session-interaction-adjustments.md#w37-恢复发送交接)立即显示待发气泡，保留阅读位置与下一条输入。切换会话后原目标继续发送，普通在线附件同样适用。已核对失败与查账、分支变更、前后台唯一投递及桌面／窄屏正常动效，见[分段实测](plans/completed/20261223-session-interaction-adjustments.md#5-验收与交付) |
 | W38 | PWA / Host / 协议 | 模型错误提示与蓝点已读修复 | P1 | 已完成 | 2026-12-24 本地交付；安全展示和复制原语言错误详情，清理旧缓存原文。重试期间不提前提醒，按最终结果实际可见确认已读。默认并发工作树测试曾超时，Host 4 并发全量通过，见[方案与验收记录](plans/completed/20261224-model-error-and-read-receipt.md#2026-12-24-本地验收记录) |
@@ -113,7 +115,8 @@ B3 提供通用宿主生命周期。Deck 内置工作树工具按 B4 使用独�
 | W40 | PWA | 全局会话分页与重连稳定性 | P1 | 已完成 | 2026-12-26 本地交付；桌面和手机按全局顺序每批展示 32 条（含置顶），近底续读，失败统一重试。恢复期间保留分组、高亮与阅读位置，整站失联仅主动下翻追加本地尾部。已验证双端浏览器动效与真实 Host 按需翻页；iPhone 真机锁屏待补验。见[架构](ARCHITECTURE.md)、[侧栏规则](DESIGN.md#布局与导航)和[双端截图](assets/pwa-scenes/README.md)。 |
 | W42 | PWA / Host | 每轮交付文件的预览、直接下载与图片展示 | P1 | 已完成 | 2026-12-26 本地交付；成功交付物在轮次结束后归集到回复下方，支持直接下载、按需预览和小图内联。手机正文图片直接进入灯箱。见[方案与验收记录](plans/completed/20261226-file-delivery.md#2026-12-26-本地验收记录)，含基线失败项与真机待验范围。 |
 | W27 | PWA / Host / 协议 | MP4 视频播放 | P1 | 已完成 | 2026-12-26 本地交付；会话静态封面，按需完整加载后播放。桌面支持分栏、抽屉和放大，手机直达灯箱。Host 可选用 FFmpeg 提取交付封面。见[方案与验收记录](plans/completed/20261226-mp4-playback.md)。 |
-| W51 | PWA | Pi Air 标识与 PWA 场景应用 | P2 | 已完成 | 2026-12-29 本地交付；完整标识以 Air 替代 i 的圆点，仅 favicon 使用简化 Pi。导航保留纯文字，新会话与启动页使用单色标识，安装引导展示应用图标，无在线电脑时使用功能图标，设置页不加标识。见[定稿与验收方案](plans/completed/20261229-pwa-brand-mark.md)。 |
+| W45 | PWA | 会话交付的图片、视频与媒体组 | P1 | 已完成 | RC.8 发布，单件等比展示，同轮连续图视频自动成组，支持折叠、组内切换与清单逐件下载。见[归档方案与交付记录](plans/completed/20261226-media-delivery-layout.md) · [PR #134](https://github.com/yefengr/pi-deck/pull/134) |
+| W51 | PWA | Pi Air 标识与 PWA 场景应用 | P2 | 已完成 | [PR #132](https://github.com/yefengr/pi-deck/pull/132) 随 RC.7 发布；完整标识以 Air 替代 i 的圆点，仅 favicon 使用简化 Pi。导航保留纯文字，新会话与启动页使用单色标识，安装引导展示应用图标，无在线电脑时使用功能图标，设置页不加标识。见[定稿与验收方案](plans/completed/20261229-pwa-brand-mark.md)。 |
 
 ## 状态流转约定
 
