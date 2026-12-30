@@ -2,7 +2,7 @@
 
 Pi Air 是基于 Pi 的**简洁、可控、跨电脑 Agent 主力图形端**。桌面支持独立应用方式使用（当前可安装为独立 PWA，后续补齐 macOS `.app` / `.dmg` 打包），平等连接本机与远程电脑上的 Pi 会话，并兼容手机端；会话跨电脑统一排列，手动置顶的会话排在最前（最近置顶优先），其余按原始创建时间倒序。一个本机 Host 以单条认证 WebSocket 连接 Relay，每个受管会话运行在独立的 Pi SDK Worker；设备无需启动 Worker 即可配对。线上字段、版本和预算见 [Outer v4 / Control v2 / Session v2](docs/reference/protocol-v3.md)。
 
-> **试用站仍运行 RC.2。** 多版本机制需独立切换，不能将新版组件直接装入旧站。启用后，从「设置 → 版本与下载」直接获取 GitHub Releases 托管的 Mac 离线包，无需配对或登录 GitHub。参见[渠道发布与验收](docs/DEPLOYMENT.md#渠道发布与回执)和[Mac 安装说明](host/README.md)。
+> **[打开 Pi Air](https://air.yefengr.cn/app)** · 从[设置 → 版本与下载](https://air.yefengr.cn/app/settings)获取 Preview 渠道的 Mac 离线包，无需配对或登录 GitHub。网页和各台电脑可以分别选择更新时间。参见 [Mac 安装说明](host/README.md#安装)。
 
 配套版本支持[会话完成蓝点与可选系统通知](host/docs/sessions.md#会话完成通知)：蓝点跨端同步，多台配对电脑可通过标准 Web Push 各自直发，系统通知默认关闭。
 
@@ -29,7 +29,9 @@ Pi Air 是基于 Pi 的**简洁、可控、跨电脑 Agent 主力图形端**。�
 
 **合并前**在 PR 中记录本机验证对应的提交 SHA、命令、结果和用时；需要本机验证时，确认结果覆盖最新 PR head。普通代码 PR 和常规发布的 [Verify](.github/workflows/verify.yml) 必须实际完成 `Verify plan`、`Core`、`Browser` 的 `e2e-preview`、`e2e-host`、`app`、`layout`、`remaining` 五组及 `Verify required` 汇总检查。两个 E2E 作业各自构建、并行执行，组件、生产模式、容器及仓库外安装冒烟继续保留。必需结果缺失、失败、取消或意外跳过都不能合并。确认分支与当前 `main` 基线一致；更新提交或基线后重新验证，不用旧绿灯放行。GitHub 不自动识别本机结果。
 
-**快速合并与发布**：授权“提交并合并”默认用 `pnpm merge -m '提交标题'`，已有提交则省略 `-m`。明确完整验证用 `pnpm merge:standard`。两者在核对合入代码树后结束，不部署服务。**正式 Host 升版合入 `main` 前仍须确认 npm 公开发布授权**。原仓的 [RC.1 基线](docs/DEPLOYMENT.md#rc1-开发基线例外)与[配套内部 RC 更新](docs/DEPLOYMENT.md#更新已有试用站)单独走普通 PR 完整验证，不公开发包。 当前原仓的[自动发包与补建](docs/DEPLOYMENT.md#host-npm-发布与-github-release)已关闭；未来新仓获准人工首发并开启发布变量后，合入升版才会独立触发 OIDC 发布（工作流不逐版停下来审批）。 仅合并与[发布入口](docs/DEPLOYMENT.md#个人上线的执行边界)共用 Fast 分支约定。仓库所有者本人从同库 `release/fast-<完整 head SHA>` 发起的首次代码 PR，经 `Verify plan` 核对合并预览、差异、包清单和文档链接后，允许 `Core` 和 `Browser` 跳过，仍须 `Verify required` 成功。普通 PR 不因默认发布模式改变；手动运行与重跑仍全量。Fast 不检验业务正确性。
+**合并与发布分开**：当前仓库 `yefengr/pi-deck` 通过同仓 PR 合入 `main`，仅合并不发布。Preview 发布另按[渠道门禁](docs/DEPLOYMENT.md#渠道发布与回执)核对来源和累计变化的本机验证证据。旧的单版本合并和发布脚本（`pnpm merge`、`pnpm release` 及其 Fast、Standard 变体）限定未来仓名，不能用于当前仓库。正式 Host 包升版合入前仍需 npm 发布授权，原仓的[自动发包与补建](docs/DEPLOYMENT.md#host-npm-发布与-github-release)保持关闭。
+
+**Fast PR 例外**：仓库所有者本人从同库 `release/fast-<完整 head SHA>` 发起的首次代码 PR，经 `Verify plan` 核对合并预览、差异、包清单和文档链接后，允许 `Core` 和 `Browser` 跳过，仍须 `Verify required` 成功。普通 PR 不因默认发布模式改变；手动运行与重跑仍全量。Fast 不检验业务正确性。
 
 **纯 Markdown 文档例外**：仅增删改普通、不可执行的 `.md` 文件（不区分大小写，含各包 README、架构、设计和部署说明）时，PR 首次验证只检查变更范围和仓库内链接。合并前核对最新 PR 的 `Verify plan` 成功且摘要为 `docs`、链接检查通过、`Verify required` 成功，此时允许业务作业跳过并免本机业务测试。改名检查新旧路径；`fixture/`、`fixtures/`、`.github/workflows/`、`.github/scripts/` 下的文件不豁免。混入代码、配置、脚本、截图、符号链接，或无法确认范围时走正常验证。不要用 `[skip ci]` 绕过检查。
 
@@ -61,9 +63,11 @@ HOSTNAME=127.0.0.1 PORT=4173 pnpm --filter pwa start
 
 ## 安装 Host
 
-使用 Node.js `>=24.20.0 <25`。Pi Air 正式 npm 包尚未发布。从 RC.2 起，使用[已验收的 Mac ZIP](host/README.md#安装)新装或保留数据升级，无需克隆仓库。分发、更新站点和多台 Mac 的切换顺序见[内部 RC 更新](docs/DEPLOYMENT.md#更新已有试用站)。不走正式升级器，也不覆盖 Pi Deck。
+**Mac 新装或升级（包括从 RC.2 升级）**：在[版本与下载](https://air.yefengr.cn/app/settings)选择 Apple 芯片（arm64）或 Intel（x64），核对 SHA-256，解压到新目录并双击 `install.command`。安装包自带 Node 和运行依赖，无需克隆仓库、安装 npm 或退出使用独立目录的 Pi Deck。升级会重启 Host，请先安排好在途任务。具体步骤和 macOS 授权提示见[安装说明](host/README.md#安装)。
 
-开发时可从已安装构建依赖的仓库生成本地 tarball，不需要先发布到 npm：
+安装后运行 `pi-air status`（快捷命令不可用时用 `~/.pi-air/bin/pi-air status`），核对 `host_running`、`host_build` 和联网后的 `relay_online`。新用户接着[添加项目并配对](host/docs/workspace.md#从配对到第一次回复)；升级保留身份、授权和会话，无需重新配对。
+
+**开发用 tarball**：使用 Node.js `>=24.20.0 <25`，可从已安装构建依赖的仓库生成本地包，不需要先发布到 npm：
 
 ```sh
 mkdir -p .pi/tmp
@@ -76,7 +80,7 @@ pnpm --filter @yefengr/pi-air pack --out "$PWD/.pi/tmp/pi-air-host.tgz"
 
 下文用 `pi-air` 表示已安装的入口；也可在仓库根执行构建后的 `node host/dist/cli/main.js`。默认使用私有产品根 `~/.pi-air/`，下设同级的 `host/`（设备身份、项目、配对与运行登记）、`agent/`（独立 Pi 用户配置、凭据与原生会话）和 `worktrees/`。首次从空配置开始，不读取或迁移终端 Pi、Pi Deck 的用户数据。
 
-前台隔离可单独设 `PI_AIR_HOME` 为产品根的绝对路径，由它派生 `host/`、`agent/`；如需显式覆盖，须成对提供 `--data-dir`（Store 根）与 `--agent-dir`（也可用 `PI_AIR_AGENT_DIR` 提供后者），不能只覆盖一侧。使用规范目录和已存在的合法父目录。Relay 地址由 `run --relay` 或 `PI_AIR_RELAY_URL` 指定，默认 `ws://127.0.0.1:3000`；非本机地址要求 `wss://`。
+**下列 `init` 和 `run` 用于手动配置、前台运行。离线包安装器已初始化并启动常驻服务，不要再启动一份。** 前台隔离可单独设 `PI_AIR_HOME` 为产品根的绝对路径，由它派生 `host/`、`agent/`；如需显式覆盖，须成对提供 `--data-dir`（Store 根）与 `--agent-dir`（也可用 `PI_AIR_AGENT_DIR` 提供后者），不能只覆盖一侧。使用规范目录和已存在的合法父目录。Relay 地址由 `run --relay` 或 `PI_AIR_RELAY_URL` 指定，默认 `ws://127.0.0.1:3000`；非本机地址要求 `wss://`。
 
 ```sh
 pi-air init
@@ -116,7 +120,7 @@ Host 在连续安全空闲 30 分钟后回收 Worker。编辑草稿、选附件�
 
 重启 Host 会[自动重开符合条件的非空会话](host/README.md#host-重启后会恢复什么)，只恢复已保存的上下文，不续跑任务。日常重启用 `pi-air service stop` 再 `pi-air service start`。**不要先执行 `pi-air stop --all`**，那会让实例在重启后保持停止。
 
-当前用户登录 GUI 后可使用 LaunchAgent，无需 root 或 macOS 钥匙串。正式 label 为 `com.pi-air.host`，使用系统账户 HOME 下的默认 Air 目录，不随 shell 中的 HOME 或目录覆盖切换。先 `pi-air init`，按需配置 Air 个人资源，并停止占用同一个 Store 的 Air 前台进程。示例（换成自己的 WSS Relay；本地默认地址可省略 `--relay`）：
+离线包由安装器注册受管 LaunchAgent，自动选择兼容的 Relay。**下列固定地址安装示例只用于手动部署**，不要覆盖受管服务。当前用户登录 GUI 后可使用 LaunchAgent，无需 root 或 macOS 钥匙串。正式 label 为 `com.pi-air.host`，使用系统账户 HOME 下的默认 Air 目录，不随 shell 中的 HOME 或目录覆盖切换。先 `pi-air init`，按需配置 Air 个人资源，并停止占用同一个 Store 的 Air 前台进程。示例（换成自己的 WSS Relay；本地默认地址可省略 `--relay`）：
 
 ```sh
 pi-air service install --relay wss://air-relay.example.com
@@ -133,7 +137,9 @@ pi-air service uninstall
 - 启动 Node 前清空继承环境，不读取 `.zshrc`。Relay 代理与 Pi 模型代理独立读取本机配置，详见 [Host 代理配置](host/README.md#代理配置)。`service install --worker-env` 只用于 Worker 的 `PATH` 和 `NODE_EXTRA_CA_CERTS`。
 - `logs/` 是私有 `0700` 目录，常驻日志为 `0600`，仅记录受控事件。`service status` 看作业状态，`pi-air status` 看 Relay 在线与 Worker 数量。若操作受并发锁保护，等另一条 service 命令完成再重试。只有确认没有运行中的安装／启停命令、且先前命令被强制中断时，才应手动移除 `~/Library/LaunchAgents/.<label>.lock` 这个空目录，不要清理其他 label。
 
-常规正式发布获授权后，`pnpm release` 和 `pnpm release:fast` 默认快速直发，`pnpm release:standard` 保留完整检查、预发和真机验收。两种模式都会推送、创建并合并 PR，再切换所选服务；先读[发布前提及参数](docs/DEPLOYMENT.md#个人上线的执行边界)。当前 RC 不走正式入口，只用原仓同仓普通 PR 的完整 CI，本轮不设预发。Relay／PWA 容器、TLS、审批与回滚见 [独立部署](docs/DEPLOYMENT.md)；维护者发版见 [Host npm 发布与 GitHub Release](docs/DEPLOYMENT.md#host-npm-发布与-github-release)。
+## 发布与部署
+
+维护者先做[版本预演](docs/DEPLOYMENT.md#多版本发布预演)和渠道验证。获准公开分发及生产部署后，在可信 Mac 上按[渠道发布与回执](docs/DEPLOYMENT.md#渠道发布与回执)操作。当前仓库仅发布 Preview，双架构离线包托管在 GitHub Releases，网站提供目录和下载直链。以独立回执和站点验活确认上线，不以 GitHub 已公开代替。
 
 ## 文档导航
 

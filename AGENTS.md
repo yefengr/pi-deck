@@ -23,21 +23,22 @@
 | PWA 生产预览 + 真实 Host E2E | `pnpm --filter pwa test:e2e`（仅真实 Host：`pnpm --filter pwa test:e2e:host`） |
 | 可选的 macOS 定向组合 | `pnpm verify:macos:pr`（需先提交本地改动） |
 | 开发期高风险改动、常规发布 | `pnpm verify:macos`（完整 macOS 套件 + 仓库外 Host 安装冒烟） |
-| 已授权提交并合并，不部署 | 默认 `pnpm merge`；明确完整验证时 `pnpm merge:standard` |
-| 已授权从提交到生产的发布 | 默认 `pnpm release`（Fast），明确常规时 `pnpm release:standard`；组件和前置条件见[部署入口](docs/DEPLOYMENT.md#个人上线的执行边界) |
+| 原仓提交并合并，不部署 | 同仓 PR，核对最新基线、验证结果及 head 后 squash 合并 |
+| 渠道预演与开发期验证 | `pnpm release:plan`、`pnpm release:channel verify`，见[预演说明](docs/DEPLOYMENT.md#多版本发布预演) |
+| 已授权 GitHub 分发及站点上线 | 合入后按[渠道发布与回执](docs/DEPLOYMENT.md#渠道发布与回执)执行 `pnpm release:channel publish`，再独立查询 `receipt` |
 
 - 本机按[改动范围](README.md#本地验证)运行直接相关的验证，普通 PR 不强制 macOS 组合；macOS 专属行为须实测，协议、权限、会话一致性、持久化、关键运行时、依赖等风险在开发阶段验证，不以 Fast 代替。获准推送后可与 GitHub Actions 并行，合并前核对最新 PR head、本机结果、当前基线及 `Verify required` 成功。纯 Markdown 文档须确认 `Verify plan` 成功、摘要为 `docs` 且链接检查通过，才豁免业务作业。`pnpm verify:macos:pr` 从 `origin/main` 的共同祖先检查整个分支，显式全量验证不豁免。
 - 所有自动化测试仅使用 loopback 服务与临时 `HOME` / `agentDir` / 假模型替身，不读取真实 `~/.pi-air`、终端 Pi 或旧 Pi Deck 配置，不连接生产环境。
 - **PWA 截图随改动更新**：每次 PWA 有变更，都用真实界面组件和隔离演示数据重拍并检查受影响的桌面、窄屏场景；新页面或新状态没有截图就补充场景。把实际变化的截图和[索引](docs/assets/pwa-scenes/README.md)随改动放在同一个 PR；如果复拍确认界面没变，在 PR 里注明，不替换无关图片。
-- 提交、push、创建 PR、合并、部署及 npm 上传须明确授权；一次授权包含的环节连续完成，不逐步重复询问。仅授权开发不表示允许发布，仅授权 PWA 不顺带更新 Host／Relay。即使仅合并或仅预发，正式 Host 升版合入 `main` 前也须确认 npm 发布授权。原仓仅 [#125 的 RC.1 开发基线合并](docs/DEPLOYMENT.md#rc1-开发基线例外)及[获准的配套内部 RC 更新](docs/DEPLOYMENT.md#更新已有试用站)可免 npm 授权，不得公开发包。A0（#124，`e66f861`）已关闭当前原仓的自动发包、finalize 和补建；只有未来 `yefengr/pi-air` 的 `main` 且 `vars.PI_AIR_HOST_PUBLISH_ENABLED == 'true'` 才可运行这些流程。开启前须获授权人工首发并核对 Trusted Publishing；其它发布门禁保持不变。合并前绑定已核对的 PR head，构建绑定实际合入 SHA；发布前按 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) 核对配套版本、目标、审批和切换窗口。范围扩大、迁移、任务可能中断或必要验证失败时停下说明，不绕过平台审批。
-- “提交并合并”默认走 Fast 仅合并入口，不部署；“发版”“发布生产”“合并并发布”默认 Fast 直发。明确完整验证、常规发布或先预发才选对应的 Standard 入口。单纯创建普通 PR 不使用自动合并入口。模式不扩大授权；涉及本机 Host 必须另有明确授权，使用 Mac 独立终端。不要用临时维护脚本绕过在途任务保护。内部 RC 不走正式合并发布入口，使用原仓同仓普通 PR 的完整 Verify。内部 RC 无独立预发站。RC.2 起，最新 head 完整 `pnpm verify:macos` 和同轮八项 Verify 通过后绑定 head 合入，以实际合入 SHA 构建配套 ZIP 和镜像；生产试用另需授权。由用户在独立 Mac 终端操作，全部旧 Host 停稳后才可激活已有站点，站点验活后再继续安装。
+- 提交、push、创建 PR、合并、部署及 npm 上传须明确授权；一次授权包含的环节连续完成，不逐步重复询问。仅授权开发不表示允许发布，仅授权 PWA 不顺带更新 Host／Relay。即使仅合并或仅预发，正式 Host 升版合入 `main` 前也须确认 npm 发布授权。渠道产品发版不改四包版本，不需要也不包含 npm 发布授权。A0（#124，`e66f861`）已关闭当前原仓的自动发包、finalize 和补建；只有未来 `yefengr/pi-air` 的 `main` 且 `vars.PI_AIR_HOST_PUBLISH_ENABLED == 'true'` 才可运行这些流程。开启前须获授权人工首发并核对 Trusted Publishing；其它发布门禁保持不变。合并前绑定已核对的 PR head，构建绑定实际合入 SHA；发布前按 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) 核对配套版本、目标、审批和切换窗口。范围扩大、迁移、任务可能中断或必要验证失败时停下说明，不绕过平台审批。
+- “提交并合并”不部署也不公开分发。原仓 `yefengr/pi-deck` 不用限定未来仓名的单版本脚本（`pnpm merge`、`pnpm release` 及其 Fast、Standard 变体），不放宽仓库检查。普通代码 PR 核对同轮八项 Verify 成功；Preview 的 Fast 模式不会把普通 PR 自动改成轻量检查。
 - Verify 只在 PR 和手动操作时运行，合入后不重复跑。`main` 必须通过来自 GitHub Actions 的 `Verify required`，保持最新基线且无绕过身份；[门禁验收与切换记录](docs/plans/completed/20261218-release-simplification.md#四真实门禁验收记录)已归档。修改这些规则时须核对实际生效配置，不以文档约定代替 GitHub 限制；不影响独立的 Host npm 工作流。
 
-### 多版本渠道（待切换）
+### 多版本渠道
 
-- [M7 渠道入口](docs/DEPLOYMENT.md#渠道发布与回执)与现行 RC.2 操作分离。切换前不能将 Outer 4 组件直接替换进 RC.2 站点。首次接管、生产操作、下载包公开发布与 Git Tag 都须单独核对授权。
-- M7 的 GitHub 分发只由已授权的可信 Mac 控制端执行；当前公开源码仓库只允许 Preview 的 `air-v*` Pre-release，不触发旧 `host-v*` 或 npm 自动化。网站只存目录，不传 ZIP。GitHub 已公开不等于站点上线，必须核对独立回执；中断时先对账，不删除历史资产或倒退编号。
-- 渠道启用后，普通发布默认 Preview，明确正式版才用 Stable；仅合并不发布。旧 `pnpm release` 系列不替代渠道命令。产品版本、组件构建号、协议版本独立，兼容性看协议，不按产品号相等判断。新渠道不实现旧帧兼容层。
+- 普通发布默认 Preview（Fast）；明确正式版才用 Stable（Standard）。当前原仓只允许 Preview 的 `air-v*` Pre-release。产品版本、组件构建号、协议版本独立，兼容性看协议，不实现旧帧兼容层。
+- 站点自 RC.3 起已接管，增量发布不传 `--initialize`，保留 RC.2 Relay 和迁移资源。分别核对生产部署和 GitHub Tag、Release、附件公开授权。只由可信 Mac 控制端在独立终端执行，网站不存 ZIP。GitHub 已公开不等于上线，必须核对独立回执；中断时先对账，不删除历史资产或倒退编号。
+- 发布不等待各台 Host 停机。用户自行择时在 Mac 独立终端或双击安装器升级；不要从受管会话中替换自身 Host，也不要用临时脚本绕过在途任务保护。
 
 ## 开发原则
 
