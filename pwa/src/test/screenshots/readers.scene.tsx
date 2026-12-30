@@ -59,8 +59,9 @@ async function openTool(index = 0) {
 async function openFile(id: string, image = false) {
   const selector = `[data-publication-id="${id}"]`;
   if (image) {
-    await expect.poll(() => document.querySelector<HTMLImageElement>(`${selector} .pwa-published-image img`)?.naturalWidth ?? 0).toBeGreaterThan(0);
-    await click(`${selector} .pwa-published-image`);
+    const thumbnail = `${selector} button.pwa-published-image`;
+    await expect.poll(() => document.querySelector<HTMLImageElement>(`${thumbnail} img`)?.naturalWidth ?? 0).toBeGreaterThan(0);
+    await click(thumbnail);
   } else {
     await visible(`${selector} button.pwa-published-row`);
     const action = page.elementLocator(document.querySelector(selector)!).getByRole("button", { name: getMessages().files.view, exact: true });
@@ -344,7 +345,8 @@ async function inspectDelivery() {
   await visible(".pwa-message-list .pwa-file-reference");
   await visible(".pwa-published-file + .pwa-turn-meta");
   expect(document.querySelectorAll(".pwa-published-file")).toHaveLength(4);
-  expect(document.querySelectorAll(".pwa-published-file .lucide-eye")).toHaveLength(2);
+  expect(document.querySelector(`[data-publication-id="${publishedImage.publication_id}"] .lucide-eye`)).toBeNull();
+  expect(document.querySelectorAll(".pwa-published-file .lucide-eye")).toHaveLength(1);
   expect(document.querySelectorAll(".pwa-published-file .lucide-download")).toHaveLength(4);
 }
 scene("desktop", "delivery", delivery, inspectDelivery, () => captureScene("desktop-delivery"));

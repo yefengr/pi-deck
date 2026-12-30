@@ -1,6 +1,8 @@
 import { Fragment, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
-import { publishedFileFromEvent, type AttachmentPreview } from "@pi-air/protocol/session";
+import { publishedFileFromEvent, type AttachmentPreview, type PublishedFileDescriptor } from "@pi-air/protocol/session";
+import { mediaBusy, mediaInfo, useDeliveryScope, useMediaAccess, useMediaNavigation } from "./media-delivery";
+import { MediaFileList, mediaFocusTarget, renderDeliveries, useDeliveryFocus, type Delivery, type FileListSelection } from "./timeline-media";
 import { MarkdownContent } from "./timeline-content";
 import { WorktreeTurnLinks } from "./session-worktree-context";
 import { CopyButton } from "./copy-button";
@@ -35,7 +37,7 @@ import { TIMELINE_GEOMETRY_EVENT } from "@/lib/pwa/use-timeline-viewport";
 
 type TimelineReader = ProcessReaderSelection
   | { kind: "summary"; key: string; sessionId: string; trigger: HTMLButtonElement }
-  | { kind: "file"; file: FileSource; poster?: AttachmentPreview; trigger: HTMLButtonElement; scopeToken: object };
+  | { kind: "file"; file: FileSource; poster?: AttachmentPreview; trigger: HTMLButtonElement; scopeToken: object; media?: readonly PublishedFileDescriptor[] };
 const historyKeys = { tool: "piAirToolReader", thinking: "piAirThinkingReader", summary: "piAirSummaryReader", file: "piAirFileReader" };
 
 type ConversationTimelineProps = {
@@ -136,7 +138,7 @@ export function GapNotice() {
 type CompactReplyEdges = { compactBefore: boolean; compactAfter: boolean };
 const isSameTurnReply = (entry: PresentationEntry | undefined, groupId: string) => entry?.kind === "text" && entry.groupId === groupId;
 
-function conversationRows(entries: readonly PresentationEntry[], completions: ConversationTimelineProps["completions"], groupOf: ReadonlyMap<string, ProcessGroupModel>, gapKeys: ReadonlySet<string>, notices: readonly CompactionNotice[], renderGroup: (group: ProcessGroupModel, edges: CompactReplyEdges) => ReactNode, render: (entry: PresentationEntry) => ReactNode, meta: { entering: (groupId: string) => boolean; afterSettle: (groupId: string) => boolean; worktreeLinks: ReadonlyMap<string, readonly ReactNode[]> }) {
+function conversationRows(entries: readonly PresentationEntry[], completions: ConversationTimelineProps["completions"], groupOf: ReadonlyMap<string, ProcessGroupModel>, gapKeys: ReadonlySet<string>, notices: readonly CompactionNotice[], renderGroup: (group: ProcessGroupModel, edges: CompactReplyEdges) => ReactNode, render: (entry: PresentationEntry) => ReactNode, meta: { deliveries: (files: readonly Delivery[]) => ReactNode[]; entering: (groupId: string) => boolean; afterSettle: (groupId: string) => boolean; worktreeLinks: ReadonlyMap<string, readonly ReactNode[]> }) {
   const rows: ReactNode[] = [];
   // 终态提示是本地行，按发生时的最后一条记录插入；不持久化，也不参与分组与序号。
   const pendingNotices = [...notices].sort((left, right) => left.afterSeq - right.afterSeq);
@@ -148,24 +150,29 @@ function conversationRows(entries: readonly PresentationEntry[], completions: Co
     }
   };
   const turns = turnEnds(entries);
+  let segment = 0;
   entries.forEach((entry, index) => {
     // 上一轮的完成时间已在其最后一条之后输出，再插入发生在两轮之间的本地提示。
     flushNotices(entry.seq ?? Infinity);
-    if (gapKeys.has(entry.key)) rows.push(<GapNotice key={`gap:${entry.key}`} />);
+    if (gapKeys.has(entry.key)) {
+      segment++;
+      rows.push(<GapNotice key={`gap:${entry.key}`} />);
+    }
     const groupId = entryGroupId(entry);
     const turn = groupId === undefined ? undefined : turns.get(groupId);
     const completion = groupId === undefined ? undefined : completions?.get(groupId);
     // 只移动已结束轮次的展示行。保留过程组断点、缺口和原 key；末条是文件也要走组尾逻辑。
     const group = groupOf.get(entry.key);
-    if (turn && completion && entry.kind === "record" && entry.item.kind === "event" && publishedFileFromEvent(entry.item.event)) {
-      (turn.files ??= []).push(entry);
+    const file = completion && entry.kind === "record" && entry.item.kind === "event" && publishedFileFromEvent(entry.item.event);
+    if (turn && file) {
+      (turn.files ??= []).push({ entry, file, segment });
     } else if (group === undefined) rows.push(render(entry));
     else if (group.entries[0]!.key === entry.key) rows.push(renderGroup(group, {
       compactBefore: isSameTurnReply(entries[index - 1], group.groupId),
       compactAfter: isSameTurnReply(entries[index + group.entries.length], group.groupId),
     }));
     if (groupId === undefined || turn?.last !== index || !turn.output) return;
-    for (const file of turn.files ?? []) rows.push(render(file));
+    if (turn.files) rows.push(...meta.deliveries(turn.files));
     const links = meta.worktreeLinks.get(groupId);
     if (links) rows.push(<div key={`worktree:${groupId}`} className="pwa-session-worktree-context pwa-turn-worktree-links" data-viewport-turn={groupId}>{links}</div>);
     if (!completion) return;
@@ -175,7 +182,7 @@ function conversationRows(entries: readonly PresentationEntry[], completions: Co
   return rows;
 }
 
-type TurnEnd = { last: number; output: boolean; interrupted: boolean; replyText?: string; files?: PresentationEntry[] };
+type TurnEnd = { last: number; output: boolean; interrupted: boolean; replyText?: string; files?: Delivery[] };
 
 /**
  * 每轮最后一条的位置、最后一段正文与结束信息。完成时间只在这里输出一次：
@@ -243,12 +250,22 @@ export function ConversationTimeline({ sourceKey, items, live, fileSourceCurrent
   const summary = selected?.kind === "summary" ? selected : null;
   const file = selected?.kind === "file" ? selected : null;
   const files = usePublishedFilesView();
+  const access = useMediaAccess();
+  const mediaScope = useDeliveryScope();
+  const navigation = useMediaNavigation();
+  const seenNavigation = useRef(navigation);
+  const directory = useReaderSelection<FileListSelection>();
+  const { open: showList } = directory;
+  const mediaAllowed = access !== "blocked" && (fileSourceCurrent || access === "retained");
+  const list = mediaAllowed && directory.state?.selection.token === files?.scopeToken ? directory.state : null;
+  const [currentMedia, setCurrentMedia] = useState<string | null>(null);
+  useDeliveryFocus(listRef);
   const worktreeLinks = useContext(WorktreeTurnLinks);
   const fileReadingChange = files?.onReadingChange;
   const { view, observed, gapKeys, projectedGapAtEnd, groups, groupOf } = useProjectedTimeline(items, gapBefore, notices, enterInitialPending);
   const reference = file && "reference" in file.file ? file.file.reference : undefined;
   const referencePresent = !reference || view.entries.some(entry => entry.kind === "text" && entry.fileOrigin?.event_id === reference.event_id && entry.fileOrigin.block_index === reference.block_index);
-  const scopedFile = file && file.scopeToken === files?.scopeToken && referencePresent ? file : null;
+  const scopedFile = file && file.scopeToken === files?.scopeToken && referencePresent && (!file.media || mediaAllowed) ? file : null;
   const readerEntry = process ? view.entries.find((entry): entry is ProcessEntry => entry.kind === process.kind && entry.key === process.entryKey && (entry.kind !== "thinking" || !!entry.text.trim())) ?? null : null;
   const summaryItem = summary ? view.entries.find(entry => entry.kind === "record" && entry.key === summary.key) : null;
   const summaryEvent = summaryItem?.kind === "record" && summaryItem.item.kind === "event" && summaryItem.item.event.session_id === summary?.sessionId && isSummaryEvent(summaryItem.item.event) ? summaryItem.item.event : null;
@@ -329,21 +346,22 @@ export function ConversationTimeline({ sourceKey, items, live, fileSourceCurrent
     list?.dispatchEvent(new CustomEvent(TIMELINE_GEOMETRY_EVENT, { detail: { reason: "activity", added } }));
   }, [slotPresent, listRef]);
   // 手动展开独立于阅读器；只有覆盖式阅读（含灯箱退出中）才暂停聊天跟随。
-  const reading = (!split || lightbox) && present || readingInline;
+  const reading = !!list || (!split || lightbox) && present || readingInline;
   const latest = useRef({ groups, entries: view.entries, onReadingChange, fileReadingChange });
   useLayoutEffect(() => { latest.current = { groups, entries: view.entries, onReadingChange, fileReadingChange }; });
   const { holds } = owner;
+  const { holds: listHolds } = directory;
   const notifyReading = useCallback(() => {
     const current = latest.current;
-    const held = (!split || lightbox) && holds() || manualReading();
+    const held = listHolds() || (!split || lightbox) && holds() || manualReading();
     current.onReadingChange?.(held);
     current.fileReadingChange?.(held);
-  }, [split, lightbox, holds, manualReading]);
+  }, [split, lightbox, holds, manualReading, listHolds]);
   useEffect(() => { notifyReading(); }, [onReadingChange, fileReadingChange, reading, notifyReading]);
   // 回调更换（如文件 provider 移除）时释放旧回调持有的锁，新回调随后由上一 effect 补发当前状态。
   useEffect(() => () => { onReadingChange?.(false); fileReadingChange?.(false); }, [onReadingChange, fileReadingChange]);
 
-  const restoreReadingFocus = (trigger?: HTMLButtonElement | null, selection?: ProcessReaderSelection) => {
+  const restoreReadingFocus = (trigger?: HTMLElement | null, selection?: ProcessReaderSelection) => {
     const active = document.activeElement;
     // 只补救仍留在阅读器内的焦点；上层 Modal 等其他对话框中的有效焦点保持不动。
     if (readerFocusable(active) && !active.closest(".pwa-tool-reader, .pwa-file-reader")) return;
@@ -362,7 +380,7 @@ export function ConversationTimeline({ sourceKey, items, live, fileSourceCurrent
     chooseGroup(groupKey, expanded);
     notifyReading();
   };
-  const canOpen = () => acceptsSelection() && (!holds() || split && !reader?.closing && !lightbox);
+  const canOpen = () => !listHolds() && acceptsSelection() && (!holds() || split && !reader?.closing && !lightbox);
   const captureProcess = (entry: ProcessEntry, trigger: HTMLButtonElement) => {
     if (!canOpen() || process?.entryKey === entry.key) return;
     const current = latest.current.entries.find(candidate => candidate.key === entry.key && candidate.kind === entry.kind);
@@ -379,20 +397,26 @@ export function ConversationTimeline({ sourceKey, items, live, fileSourceCurrent
     changeSelection();
     notifyReading();
   };
-  const openFileReader = (descriptor: FileSource, trigger: HTMLButtonElement, poster?: AttachmentPreview) => {
+  const openFileReader = (descriptor: FileSource, trigger: HTMLButtonElement, poster?: AttachmentPreview, group?: readonly PublishedFileDescriptor[]) => {
     if (!files || !canOpen()) return;
-    // 正文链接在点击处重新核验。同一项保留实例和阅读位置，加载中重复点击不取消当前任务。
-    if (scopedFile && fileKey(scopedFile.file) === fileKey(descriptor)) return;
-    if (!("reference" in descriptor) && files.getState(fileKey(descriptor))?.phase !== "ready") {
-      if (!files.canFetch) return;
-      void files.open(descriptor, "view").catch(() => undefined);
+    const id = fileKey(descriptor);
+    const state = files.getState(id);
+    const media = group ?? ("publication_id" in descriptor && mediaInfo(descriptor, state) ? [descriptor] : undefined);
+    if (media && !mediaAllowed) return;
+    if (scopedFile && (scopedFile.media ? currentMedia : fileKey(scopedFile.file)) === id) return;
+    if (media) mediaScope.markAttempted(id);
+    if (!("reference" in descriptor) && state?.phase !== "ready") {
+      if (!files.canFetch || media && access !== "online") return;
+      if (!media || !mediaBusy(files, id)) void files.open(descriptor, "view").catch(() => undefined);
     } else if (!("reference" in descriptor)) files.touch?.(descriptor);
     changeSelection();
-    // 同步提交选择，是否暂停跟随由当前布局和灯箱状态决定。
-    flushSync(() => owner.open({ kind: "file", file: descriptor, trigger, poster, scopeToken: files.scopeToken }, split));
+    flushSync(() => {
+      setCurrentMedia(media ? id : null);
+      owner.open({ kind: "file", file: descriptor, trigger, poster, scopeToken: files.scopeToken, media }, split);
+    });
   };
   // 关闭、撤回最后一条消息（整条时间线卸载）都释放本次读取。进度更新不更换选择。
-  const activeFile = reader?.closing ? null : scopedFile;
+  const activeFile = reader?.closing || scopedFile?.media ? null : scopedFile;
   const cancelRead = useEffectEvent((key: string, scope: object) => {
     // 只释放当前阅读器的消费意图，同件卡片下载可以继续。
     if (!files || files.scopeToken !== scope) return;
@@ -408,7 +432,9 @@ export function ConversationTimeline({ sourceKey, items, live, fileSourceCurrent
   const finishReader = () => {
     if (!reader || !owner.finish(reader.token)) return;
     changeSelection();
-    restoreReadingFocus(reader.selection.trigger, process ?? undefined);
+    const trigger = reader.selection.trigger;
+    const origin = scopedFile?.media && "publication_id" in scopedFile.file ? scopedFile.file.publication_id : null;
+    restoreReadingFocus(origin && !readerFocusable(trigger) ? mediaFocusTarget(listRef.current, origin) : trigger, process ?? undefined);
     notifyReading();
   };
   // 来源失效或等待元数据时直接卸载；未进入的 Drawer 没有退出回调。
@@ -419,9 +445,31 @@ export function ConversationTimeline({ sourceKey, items, live, fileSourceCurrent
     changeSelection();
     notifyReading();
   };
+  // 同会话通知不会卸载时间线。此次跳转已接管历史记录，禁止常规退出回调再回焦。
   useLayoutEffect(() => {
+    if (seenNavigation.current !== navigation) {
+      seenNavigation.current = navigation;
+      directory.reset();
+      owner.reset();
+      changeSelection();
+      notifyReading();
+      return;
+    }
+    if (!list && directory.holds()) directory.reset();
     if (!present) dismissImmediately(false);
   });
+  const openList = (trigger: HTMLButtonElement, group: readonly PublishedFileDescriptor[]) => {
+    if (!files || !mediaAllowed || !canOpen()) return;
+    showList({ trigger, group, token: files.scopeToken });
+  };
+  const finishList = () => {
+    if (!list || !directory.finish(list.token)) return;
+    const { trigger, group } = list.selection;
+    const fallback = group[0] && mediaFocusTarget(listRef.current, group[0].publication_id, true);
+    const target = readerFocusable(trigger) ? trigger : fallback;
+    (readerFocusable(target) ? target : listRef.current)?.focus({ preventScroll: true });
+    notifyReading();
+  };
   const renderEntry = (entry: PresentationEntry) => {
     if (entry.kind === "record") {
       if (entry.item.kind === "event" && isSummaryEvent(entry.item.event)) {
@@ -448,6 +496,8 @@ export function ConversationTimeline({ sourceKey, items, live, fileSourceCurrent
   // 发布记录保留 group_id，同一轮的完成时间仍只在段末追加一次。
   const rows = conversationRows(view.entries, completions, groupOf, gapKeys, notices, renderGroup, renderEntry, {
     worktreeLinks,
+    deliveries: items => renderDeliveries(items, mediaAllowed && files && (files.canFetch || access === "retained" || items.some(({ file }) => files.getState(file.publication_id)?.phase === "ready")) ? files : null,
+      mediaScope, renderEntry, (file, trigger, group) => openFileReader(file, trigger, file.poster, group), openList),
     entering: (groupId) => live && !mountedCompletions.has(groupId),
     afterSettle: (groupId) => settlingTurns.has(groupId),
   });
@@ -457,13 +507,14 @@ export function ConversationTimeline({ sourceKey, items, live, fileSourceCurrent
     {rows}
     {gapAtEnd || projectedGapAtEnd ? <GapNotice /> : null}
     {compacting ? <CompactionStatus /> : slotPresent ? <TurnActivitySlot working={immediateWorking || workingVisible} /> : null}
+    {list ? <MediaFileList group={list.selection.group} opened={list.opened} onClose={() => directory.close(list.token)} onExit={finishList} /> : null}
     {reader && present ? <ReaderSession opened={reader.opened} historyKey={historyKeys[reader.selection.kind]}>
       {readerEntry?.kind === "tool" ? <ToolReader key={reader.generation} {...controls} sourceKey={sourceKey} value={readerEntry.value}
         status={effectiveProcessStatus(readerEntry, view.entries, activity) as Exclude<ReturnType<typeof effectiveProcessStatus>, "neutral">} /> : null}
       {readerEntry?.kind === "thinking" ? <ThinkingReader key={reader.generation} {...controls} entry={readerEntry}
         status={effectiveProcessStatus(readerEntry, view.entries, activity)} /> : null}
       {summaryEvent ? <SummaryReader key={reader.generation} {...controls} event={summaryEvent} /> : null}
-      {scopedFile ? <PublishedFileReader key={reader.generation} {...controls} closing={reader.closing} poster={scopedFile.poster} file={scopedFile.file} source={scopedFile.trigger} onDismissPending={() => dismissImmediately(true)} onLightboxChange={setLightbox} /> : null}
+      {scopedFile ? <PublishedFileReader key={reader.generation} {...controls} closing={reader.closing} poster={scopedFile.poster} file={scopedFile.file} media={scopedFile.media} onMediaChange={file => setCurrentMedia(file.publication_id)} source={scopedFile.trigger} onDismissPending={() => dismissImmediately(true)} onLightboxChange={setLightbox} /> : null}
     </ReaderSession> : null}
   </FileReferenceActions.Provider>;
 }

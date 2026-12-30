@@ -23,7 +23,7 @@ function stubVisibility() {
     observe(element: HTMLElement) {
       const observer = this as unknown as IntersectionObserver;
       observers.set(observer, () => {
-        const visible = visibleIds.includes(element.dataset.publicationId ?? "");
+        const visible = visibleIds.includes(element.closest<HTMLElement>("[data-publication-id]")?.dataset.publicationId ?? "");
         const bounds = element.getBoundingClientRect();
         this.callback([{ isIntersecting: visible, target: element, boundingClientRect: bounds, intersectionRatio: visible ? 1 : 0,
           intersectionRect: visible ? bounds : new DOMRect(), rootBounds: null, time: performance.now() }], observer);
@@ -82,7 +82,7 @@ async function harness(files: PublishedFileDescriptor[]) {
   return { visible, opens, view, card, pin, unpin, cardState, openFromHost, chunkFromHost, cleanup };
 }
 
-test("visible small images auto-fetch one at a time; known large images stay manual and only visible inline originals pin", async () => {
+test("visible small images auto-fetch one at a time; known large images stay manual and even visible thumbnails are evictable", async () => {
   const first = photo("first");
   const next = photo("next");
   const large = photo("large", FILE_AUTO_IMAGE_BYTES + 1);
@@ -101,10 +101,9 @@ test("visible small images auto-fetch one at a time; known large images stay man
     await expect.element(h.card(large).getByText("Large image — click to fetch")).toBeVisible();
     expect(h.card(large).element().querySelector(".pwa-published-image")).toBeNull();
     expect(h.opens().map(request => request.publication_id)).toEqual(["first", "next"]);
-    expect(new Set(h.pin.mock.calls.map(([id]) => id))).toEqual(new Set(["first", "next"]));
-    h.unpin.mockClear();
+    expect(h.pin).not.toHaveBeenCalled();
     h.visible("next", "large", "doc");
-    await expect.poll(() => h.unpin.mock.calls).toEqual([["first"]]);
+    expect(h.unpin).not.toHaveBeenCalled();
   } finally { await h.cleanup(); }
 });
 

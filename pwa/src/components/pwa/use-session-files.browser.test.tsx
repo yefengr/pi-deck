@@ -6,6 +6,7 @@ import { type ControlClient } from "@/lib/control/control-client";
 import { makePwaDeviceId, openPwaDatabase, removePwaDeviceData } from "@/lib/pwa/db";
 import { attachmentFile, fileKey } from "@/lib/pwa/file-source";
 import { ToolDetailsController } from "@/lib/pwa/tool-details";
+import { resolveMediaAccess, type MediaProof } from "@/lib/pwa/media-access";
 import { useSessionFiles, type SessionResourceTarget } from "./use-session-files";
 
 const deviceId = "w34-hook-dev";
@@ -33,19 +34,20 @@ function fakeControl(channelId: string) {
   return { sent, target, listeners, unsubscribe };
 }
 
-async function harness(target: SessionResourceTarget | null) {
+type MediaOption = Parameters<typeof useSessionFiles>[0]["media"];
+async function harness(target: SessionResourceTarget | null, initialMedia?: MediaOption) {
   let api!: ReturnType<typeof useSessionFiles>;
   const setReading = vi.fn();
   const toolDetailsController = new ToolDetailsController({ get: async () => undefined, put: async () => {} });
-  function Harness({ target, paired }: { target: SessionResourceTarget | null; paired: boolean }) {
-    const current = useSessionFiles({ target, ownerId, devices: paired ? [device] : [], setReading, toolDetailsController });
+  function Harness({ target, paired, media }: { target: SessionResourceTarget | null; paired: boolean; media: MediaOption }) {
+    const current = useSessionFiles({ target, ownerId, devices: paired ? [device] : [], setReading, toolDetailsController, media });
     useLayoutEffect(() => { api = current; });
     return null;
   }
-  const tree = (target: SessionResourceTarget | null, paired: boolean) => <StrictMode><Harness target={target} paired={paired} /></StrictMode>;
-  const screen = await render(tree(target, true));
+  const tree = (target: SessionResourceTarget | null, paired: boolean, media?: MediaOption) => <StrictMode><Harness target={target} paired={paired} media={media} /></StrictMode>;
+  const screen = await render(tree(target, true, initialMedia));
   await vi.waitFor(() => expect(api.readyRef.current).toBe(target !== null));
-  return { get api() { return api; }, update: (target: SessionResourceTarget | null, paired = true) => screen.rerender(tree(target, paired)), toolDetailsController, setReading };
+  return { get api() { return api; }, update: (target: SessionResourceTarget | null, paired = true, media?: MediaOption) => screen.rerender(tree(target, paired, media)), toolDetailsController, setReading };
 }
 
 function opened(exchange: Exchange) {
@@ -132,6 +134,75 @@ test("an already absent target can reverify the same leaf after a branch change"
   const next = h.api.toolConnection();
   expect(next).toMatchObject({ leafId: control.target.leafId, channelId: old?.channelId });
   expect(next?.generation).not.toBe(old?.generation);
+});
+
+test("delivery media uses only a current proof or retained memory, without changing ordinary files or tools", async () => {
+  const a = fakeControl("media-A");
+  const b = fakeControl("media-B");
+  const scope = { deviceId, endpointId, sessionId };
+  const key = JSON.stringify(scope);
+  const image = { ...source, publication_id: crypto.randomUUID(), file_name: "image.png", mime_type: "image/png" };
+  const second = { ...image, publication_id: crypto.randomUUID() };
+  let live = true;
+  const proof: MediaProof = { source: {}, client: a.target.client, leafId: "initial-leaf", placement: "project", current: () => live };
+  const blocked = resolveMediaAccess(null, key, null, false);
+  const verified = resolveMediaAccess(null, key, proof, false);
+  const retained = resolveMediaAccess(verified.grant, key, null, false);
+  const media = ({ access, grant, reset }: ReturnType<typeof resolveMediaAccess>): MediaOption => ({ access, grant, reset: reset ? {} : undefined, scope });
+  const h = await harness(a.target, media(blocked));
+  await h.api.view.open(image, "download");
+  expect(a.sent).toHaveLength(0);
+  // 同一个 Control 门面仍能执行普通文件操作。
+  const ordinary = h.api.view.open(source, "download");
+  await vi.waitFor(() => expect(a.sent[0]?.frame).toMatchObject({ type: "file_open", publication_id: source.publication_id }));
+  h.api.view.cancel();
+  await ordinary;
+  await h.update(a.target, true, media(verified));
+  expect(h.api.mediaAccess).toBe("online");
+  const online = h.api.view;
+  const fetching = online.open(image, "download");
+  await vi.waitFor(() => expect(a.sent[1]?.frame).toMatchObject({ type: "file_open", publication_id: image.publication_id }));
+  a.sent[1].resolve({ ...opened(a.sent[1]), publication_id: image.publication_id, file_name: image.file_name, mime_type: image.mime_type,
+    preview: { kind: "image", width: 1, height: 1 } });
+  await vi.waitFor(() => expect(a.sent[2]?.frame.type).toBe("file_read"));
+  const frame = a.sent[2].frame;
+  const { bytes, sha256 } = await payload("hello");
+  a.sent[2].resolve({ protocol_version: 2, type: "file_chunk", target_channel_id: frame.channel_id, session_id: frame.session_id, in_reply_to: frame.id,
+    transfer_id: "file-transfer", offset: 0, final: true, total_bytes: bytes.byteLength, sha256, data_base64: btoa("hello") });
+  await fetching;
+  const ready = h.api.view.getState(image.publication_id);
+  expect(ready).toMatchObject({ phase: "ready", sha256 });
+  const token = h.api.view.scopeToken;
+  const pending = h.api.view.open(second, "view");
+  await vi.waitFor(() => expect(a.sent.at(-1)?.frame).toMatchObject({ type: "file_open", publication_id: second.publication_id }));
+  const late = a.sent.at(-1)!;
+  live = false;
+  expect(online.getState(image.publication_id)).toBeUndefined();
+  await h.update(null, true, media(retained));
+  late.resolve({ ...opened(late), publication_id: second.publication_id });
+  await pending;
+  expect(h.api.mediaAccess).toBe("retained");
+  expect(h.api.view.scopeToken).toBe(token);
+  expect(h.api.view.getState(image.publication_id)).toEqual(ready);
+  expect(h.api.view.getState(second.publication_id)).toBeUndefined();
+
+  await h.update(b.target, true, media(retained));
+  const beforeReverify = h.api.view;
+  await beforeReverify.open(second, "view");
+  expect(b.sent).toHaveLength(0);
+  const current = resolveMediaAccess(retained.grant, key, { ...proof, source: {}, client: b.target.client, current: () => true, managedContinuity: true }, false);
+  await h.update(b.target, true, media(current));
+  expect(h.api.mediaAccess).toBe("online");
+  expect(h.api.view.getState(image.publication_id)).toEqual(ready);
+  expect(beforeReverify.getState(image.publication_id)).toBeUndefined();
+  const old = h.api.view;
+  const tool = h.api.toolConnection();
+  await h.update(b.target, true, media(resolveMediaAccess(current.grant, key, null, true)));
+  expect(h.api.mediaAccess).toBe("blocked");
+  expect(h.api.view.scopeToken).not.toBe(token);
+  expect(h.api.view.getState(image.publication_id)).toBeUndefined();
+  expect(old.getState(image.publication_id)).toBeUndefined();
+  expect(h.api.toolConnection()).toEqual(tool);
 });
 
 test("uploaded originals from a real Worker scope retain the original owner and pairing address", async () => {

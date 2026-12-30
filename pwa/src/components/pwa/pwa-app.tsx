@@ -45,6 +45,9 @@ import { readTimelinePreview, type TimelinePreview } from "@/lib/pwa/timeline-re
 import { ToolDetailsController } from "@/lib/pwa/tool-details";
 import { PersistentToolDetailsCache } from "@/lib/pwa/tool-details-cache";
 import { useSessionFiles } from "./use-session-files";
+import { MediaContext } from "./media-delivery";
+import { useMediaAccess } from "./use-media-access";
+import { mediaSlotState, type MediaProof } from "@/lib/pwa/media-access";
 import { isQueuedMessage, QueuedMessagesPanel } from "@/components/pwa/queued-messages-panel";
 import { useQueuedRestore } from "@/components/pwa/use-queued-restore";
 import { describeStartupFailure, StartupErrorView, StartupLoading, type StartupError } from "@/components/pwa/pwa-startup";
@@ -489,6 +492,7 @@ function PwaAppContent({ operationNotifications, standalone = false, startupClic
     clearTimeline,
     switchLive: switchLiveTimeline,
     history: timelineHistory,
+    verifiedLiveScope,
     openHistory: openTimelineHistory,
     claimHistoryEntryBudget,
   } = useTimeline({
@@ -956,10 +960,40 @@ function PwaAppContent({ operationNotifications, standalone = false, startupClic
   const resourceClient = resourceSession && getControlClient(resourceSession.deviceId);
   const [invalidBranch, setInvalidBranch] = useState<string | null>(null);
   const resourceKey = resourceSession && workspaceSessionKey(resourceSession.deviceId, resourceSession.endpointId, resourceSession.sessionId);
-  const { controller: fileController, readyRef: filesReadyRef, view: fileView, onToolReading, toolConnection, invalidateResourceBranch } = useSessionFiles({
+  const mediaRead = resourceSession ? deviceReads.get(resourceSession.deviceId) : undefined;
+  const mediaRow = resourceKey ? offlineSessions.find(row => row.key === resourceKey) : undefined;
+  const mediaPair = resourceSession && devices.find(device => device.deviceId === resourceSession.deviceId)?.pairedAt;
+  const mediaKey = resourceKey && wireOwnerId && mediaPair ? JSON.stringify([wireOwnerId, mediaPair, resourceKey]) : null;
+  const mediaLive = liveViewActive && liveSession && activeEndpoint?.online && connection === "online"
+    && liveSession.deviceId === liveTarget.deviceId && liveSession.endpointId === liveTarget.endpointId
+    && liveSession.deviceId === activeEndpoint.deviceId && liveSession.endpointId === activeEndpoint.endpointId
+    && liveSession.runtimeInstanceId === activeEndpoint.runtimeInstanceId && verifiedLiveScope?.channelId === liveSession.channel.channelId
+    && verifiedLiveScope.sessionId === liveSession.sessionId ? liveSession : null;
+  // discovery 先于槽位刷新到达。当前槽位一旦出现运行代，旧停机记录不能再作为取件证明。
+  const mediaRuntime = selectedHistory ? onlineDevices.get(selectedHistory.deviceId)?.endpoints
+    .find(endpoint => endpoint.endpoint_id === selectedHistory.endpointId)?.runtime_instance_id : mediaLive?.runtimeInstanceId;
+  const mediaSlot = resourceSession ? mediaSlotState(resourceSession, mediaRead, mediaRow, !!selectedHistory, mediaRuntime) : "pending";
+  const placement = mediaRead?.slots.find(slot => slot.slot_id === resourceSession?.endpointId);
+  const mediaPlacement = placement && JSON.stringify([placement.project_id, placement.workspace?.worktree_id]);
+  const managedMedia = selectedHistory ? timelineHistory?.managed : undefined;
+  const mediaProof = useMemo((): MediaProof | null => {
+    if (!resourceClient || mediaSlot !== "current" || !resourceKey || !mediaPlacement) return null;
+    if (managedMedia && workspaceSessionKey(managedMedia.record.deviceId, managedMedia.record.endpointId, managedMedia.record.sessionId) === resourceKey) {
+      const { deviceId, leafId } = managedMedia.record;
+      return { source: managedMedia.source, client: resourceClient, leafId, placement: mediaPlacement, managedContinuity: !!managedMedia.verifiedTail,
+        current: () => managedMedia.source.active && getControlClient(deviceId) === resourceClient };
+    }
+    if (!mediaLive || !verifiedLiveScope) return null;
+    return { source: verifiedLiveScope, client: resourceClient, leafId: verifiedLiveScope.leafId, placement: mediaPlacement,
+      current: () => !mediaLive.channel.closed && getCurrentLiveScope(mediaLive.channel)?.sessionId === mediaLive.sessionId
+        && helloRequestRef.current === null && getControlClient(mediaLive.deviceId) === resourceClient };
+  }, [resourceClient, mediaSlot, resourceKey, mediaPlacement, managedMedia, mediaLive, verifiedLiveScope, getControlClient, getCurrentLiveScope]);
+  const media = useMediaAccess(mediaKey, mediaProof, mediaSlot === "invalid" || (!!resourceKey && invalidBranch === resourceKey)
+    || (!!resourceClient && mediaSlot === "current" && !!selectedHistory && !!historyError), mediaPlacement);
+  const { controller: fileController, readyRef: filesReadyRef, view: fileView, mediaAccess, onToolReading, toolConnection, invalidateResourceBranch } = useSessionFiles({
     target: resourceSession && resourceClient && invalidBranch !== resourceKey ? { client: resourceClient, deviceId: resourceSession.deviceId,
       endpointId: resourceSession.endpointId, sessionId: resourceSession.sessionId, leafId: resourceSession.leafId } : null,
-    ownerId: wireOwnerId, devices, setReading: setReadingDetails, toolDetailsController,
+    ownerId: wireOwnerId, devices, setReading: setReadingDetails, toolDetailsController, media: { ...media, scope: resourceSession ?? null },
   });
   const invalidateResources = useCallback((scope: TimelineScope) => {
     // 原件可保留，但换支后不能在新握手上续发已经点击的批次。
@@ -3415,7 +3449,7 @@ function PwaAppContent({ operationNotifications, standalone = false, startupClic
   const managedDeviceId = worktreeDevice && deviceIds.includes(worktreeDevice) ? worktreeDevice
     : targets.find((entry) => entry.online)?.device.deviceId ?? devices[0]?.deviceId ?? "";
   const toolDetailsScope = identity && (selectedHistory ?? liveSession) ? { ownerId: toStoredKey(identity.publicKey), deviceId: (selectedHistory ?? liveSession)!.deviceId, endpointId: (selectedHistory ?? liveSession)!.endpointId, sessionId: (selectedHistory ?? liveSession)!.sessionId } : null;
-  return <ToolDetailsProvider value={{ controller: toolDetailsController, scope: toolDetailsScope, sourceKey: resourceKey ?? undefined, online: !!toolConnection(), connection: toolConnection }}><PublishedFilesProvider value={fileView}><PwaWorkspaceLayout notificationEntry={notificationEntry} sessionStatus={sessionStatus} unpaired={devices.length === 0} statusMotion={{ ref: statusRef, switching, generation: timelineEntryGeneration, offlineKey }} navigation={navigation} titleBar={titleBar} connectionState={displayConnection} toast={<PwaStatusError message={historyError ?? error ?? recoveryError} onDismiss={() => { if (historyError) setHistoryError(null); else if (error !== null) setError(null); else setRecoveryError(null); }} />} operationNotifications={standalone ? <PwaOperationNotifications controller={operationNotifications} /> : null} settingsRoute={settingsRoute} onOpenSettings={openSettings} onSettingsBack={closeSettings} renderSettings={({ backLabel, titleRef, onShowShortcuts }) => <>
+  return <ToolDetailsProvider value={{ controller: toolDetailsController, scope: toolDetailsScope, sourceKey: resourceKey ?? undefined, online: !!toolConnection(), connection: toolConnection }}><PublishedFilesProvider value={fileView}><MediaContext.Provider value={{ access: mediaAccess, navigation: notificationEntry }}><PwaWorkspaceLayout notificationEntry={notificationEntry} sessionStatus={sessionStatus} unpaired={devices.length === 0} statusMotion={{ ref: statusRef, switching, generation: timelineEntryGeneration, offlineKey }} navigation={navigation} titleBar={titleBar} connectionState={displayConnection} toast={<PwaStatusError message={historyError ?? error ?? recoveryError} onDismiss={() => { if (historyError) setHistoryError(null); else if (error !== null) setError(null); else setRecoveryError(null); }} />} operationNotifications={standalone ? <PwaOperationNotifications controller={operationNotifications} /> : null} settingsRoute={settingsRoute} onOpenSettings={openSettings} onSettingsBack={closeSettings} renderSettings={({ backLabel, titleRef, onShowShortcuts }) => <>
     {settingsRoute.worktrees ? <WorktreeManagement devices={devices.map((device) => ({ id: device.deviceId, name: displayDevice(device) }))}
       client={getControlClient(managedDeviceId)} deviceId={managedDeviceId} onDeviceChange={setWorktreeDevice} onBack={closeSettings}
       onRemoved={() => {
@@ -3458,5 +3492,5 @@ function PwaAppContent({ operationNotifications, standalone = false, startupClic
         items={selectedHistory ? timelineItems : liveItems} onSelect={selectRow}>
         {mainContent}
       </SessionWorktreeContext>
-    </PwaWorkspaceLayout></PublishedFilesProvider></ToolDetailsProvider>;
+    </PwaWorkspaceLayout></MediaContext.Provider></PublishedFilesProvider></ToolDetailsProvider>;
 }

@@ -3,7 +3,7 @@
 本文是 Pi Air **已确认开发事项的唯一项目级状态来源**。候选事项见 [BACKLOG](BACKLOG.md)，详细实施步骤与验收标准见对应的活跃或归档方案，系统基线见 [ARCHITECTURE](ARCHITECTURE.md)。
 
 > 状态枚举：`待开始` · `进行中` · `阻塞` · `已完成` · `已取消`
-> 更新日期：2026-12-29（RC 试用基线：Host / PWA / Relay / Protocol `1.0.0-rc.2`，Pi SDK `1.10.0`）
+> 更新日期：2026-12-30（RC 试用基线：Host / PWA / Relay / Protocol `1.0.0-rc.2`，Pi SDK `1.10.0`）
 >
 > **产品定位与收敛阶段**：Pi Air 定位为**基于 Pi 的简洁、可控、跨电脑 Agent 主力图形端**（桌面支持独立应用形态，平等接入本机与远程电脑，兼容手机）。保持克制与专注，只做 Agent 交互本身，**不做** Git 管理、文本编辑、文件树浏览、内置终端或全能 IDE。当前已基本达成替代终端的目标，正式进入**收敛与长期维护期**：完成下表收口项后原则上封板，不再追平 Pi TUI 全功能或对标 Codex 持续扩张。
 >
@@ -17,9 +17,8 @@
 
 | 编号 | 事项 | 优先级 | 状态 | 范围与方案 |
 | --- | --- | --- | --- | --- |
-| W30 | Pi Air 品牌重构与独立运行环境 | P1 | 进行中 | [RC.1 已独立上线](DEPLOYMENT.md#首次试用部署记录)，Mac Host 已安装、配对。[#125 仅作为开发基线](DEPLOYMENT.md#rc1-开发基线例外)，继续在 Pi Air 里做[真机与日常试用](plans/active/20261226-pi-air-migration.md#试用交接)，稳定后另行确认正式发布。在 W23、W28、W24 前完成 |
-| W23 | 消息推送通知（桌面原生 + 手机锁屏） | P1 | 进行中 | [实施方案](plans/active/20261229-session-notifications.md)：Host 直推、跨端免打扰与已读。与 W30 并行；本地实现和独立代码审查完成。[隔离联调](../pwa/e2e/host/session-notifications.spec.ts)覆盖双终端已读、重连免打扰与登记退订（推送服务替身）；双架构离线包验证通过。双 Host 真机预检已过，待配套版本真机验收 |
-| W45 | 会话交付的图片、视频与媒体组 | P1 | 待开始 | [方案](plans/active/20261226-media-delivery-layout.md)：PWA 统一单件尺寸，按画幅和聊天栏宽度自动排列同轮连续图片与视频，支持组内切换与清单逐件下载。独立交付，不等音频 |
+| W30 | Pi Air 品牌重构与独立运行环境 | P1 | 进行中 | [RC.1 已独立上线](DEPLOYMENT.md#首次试用部署记录)，Mac Host 已安装、配对。[#125 仅作为开发基线](DEPLOYMENT.md#rc1-开发基线例外)，继续在 Pi Air 里做[真机与日常试用](plans/active/20261226-pi-air-migration.md#试用交接)，稳定后另行确认正式发布。在 W28、W24 前完成 |
+| W45 | 会话交付的图片、视频与媒体组 | P1 | 进行中 | [方案](plans/active/20261226-media-delivery-layout.md)：PWA 统一单件尺寸，按画幅和聊天栏宽度自动排列同轮连续图片与视频，支持组内切换与清单逐件下载。独立交付，不等音频 |
 | W46 | 会话交付的音频基础试听 | P2 | 待开始 | [方案](plans/active/20261226-audio-preview.md)：仅对 Agent 交付的 MP3、WAV（PCM）、M4A（AAC）提供原生控件按需试听，独立成卡并可直接下载。Host、协议和 PWA 配套验证 |
 | W47 | 文件传输二进制化与大文件提速 | P2 | 待开始 | 针对文件分块与 Control 封包的双层 Base64、24 KiB 分块和逐块等待回包的开销，评估在现有 WebSocket 上用二进制帧传输文件数据、调整分块大小与有限并发。保留授权、路由隔离、流量控制和完整性校验；对比大文件传输字节数、端到端耗时与浏览器 CPU 占用。不作为 RC.1 合并或正式发布的前置条件 |
 | W28 | 使用 Stitch 全局优化界面与布局 | P2 | 待开始 | 将桌面端与移动端的脱敏界面截图上传至 Stitch，评审并落实布局比例、视觉层级和控件反馈的改进，保持整体风格轻盈克制 |
@@ -104,6 +103,7 @@ B3 提供通用宿主生命周期。Deck 内置工作树工具按 B4 使用独�
 | W31 | PWA / Host / 协议 | PWA 消息与附件体验专项 | P1 | 已完成 | [消息与附件](plans/completed/20261220-pwa-message-attachments.md)：气泡操作、预览与原件缓存、引用版本核验、逐件上传与下一条草稿；[Host 执行归属与共享队列](plans/completed/20261221-host-execution-ownership.md)：同一会话的授权端可查看、撤回和插队，私有回执仍隔离。见 [PR #89](https://github.com/yefengr/pi-deck/pull/89) · [配套切换](DEPLOYMENT.md#host-执行归属与共享队列) |
 | W34 | PWA / Host / 协议 | 会话切换、实时连接与 Worker 生命周期 | P1 | 已完成 | [方案与本地验收记录](plans/completed/20261221-session-lifecycle.md#六本地验收记录)：切换会话保留同步，读文件和工具详情不启动 Worker；执行时按需恢复，连续安全空闲 30 分钟后回收，同树可提前交接。见[配套切换](DEPLOYMENT.md#会话按需恢复与只读资源) |
 | W35 | PWA | 置顶操作提速与列表过渡 | P1 | 已完成 | 2026-12-23 本地交付；请求与菜单退场并行，临时换位与 Host 确认分离，补齐旧读取保护和分组／会话行过渡。按[实施与验收](plans/completed/20261223-session-interaction-adjustments.md#w35-置顶与列表过渡)通过类型、lint、单测、浏览器回归、构建及独立审查；已核验桌面／窄屏正常动效与[置顶在途截图](assets/pwa-scenes/README.md#2-跨电脑工作区与电脑管理) |
+| W23 | PWA / Host / 协议 | 消息推送通知（桌面原生 + 手机锁屏） | P1 | 已完成 | Host 直推、跨端免打扰与已读，点击通知进入会话最新位置。见[归档方案与验证记录](plans/completed/20261229-session-notifications.md) · [PR #131](https://github.com/yefengr/pi-deck/pull/131) · [使用说明](../host/docs/sessions.md#会话完成通知) |
 | W36 | PWA / Host / 协议 | 最近确认状态、统一状态展示与新会话预览 | P1 | 已完成 | 2026-12-23 本地交付；[最近确认状态](plans/completed/20261223-session-interaction-adjustments.md#w36-最后确认信息)保留会话信息和独立确认时间。[首发交接](plans/completed/20261223-session-launch-preview.md)补齐模型线路、额度和目标工作区 Git 预览，直至正式状态接管；卡片与抽屉共享开合，长名称按需查看全文。通过类型、lint、构建、浏览器与真实 Host 回归及独立复审，已核验正常动效、快速反向、减少动态效果与[桌面／触屏仿真截图](assets/pwa-scenes/README.md) |
 | W37 | PWA | 继续对话时的界面与发送交接 | P1 | 已完成 | 2026-12-24 本地交付；[恢复发送](plans/completed/20261223-session-interaction-adjustments.md#w37-恢复发送交接)立即显示待发气泡，保留阅读位置与下一条输入。切换会话后原目标继续发送，普通在线附件同样适用。已核对失败与查账、分支变更、前后台唯一投递及桌面／窄屏正常动效，见[分段实测](plans/completed/20261223-session-interaction-adjustments.md#5-验收与交付) |
 | W38 | PWA / Host / 协议 | 模型错误提示与蓝点已读修复 | P1 | 已完成 | 2026-12-24 本地交付；安全展示和复制原语言错误详情，清理旧缓存原文。重试期间不提前提醒，按最终结果实际可见确认已读。默认并发工作树测试曾超时，Host 4 并发全量通过，见[方案与验收记录](plans/completed/20261224-model-error-and-read-receipt.md#2026-12-24-本地验收记录) |

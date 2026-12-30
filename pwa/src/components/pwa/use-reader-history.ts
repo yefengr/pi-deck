@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { holdReaderEntry } from "@/lib/pwa/reader-navigation";
 
 type ReaderHistoryOptions = {
   opened: boolean;
@@ -45,10 +46,12 @@ export function useReaderHistory({ opened, stateKey, marker, onClose, ignorePop,
     if (!opened) return;
     let pushed = false;
     let closedByHistory = false;
+    let release: (() => void) | undefined;
     // 推迟到下一轮任务再写历史，避免开发模式的重复挂载写入两条记录。
     const timer = window.setTimeout(() => {
       window.history.pushState({ ...(window.history.state ?? {}), [stateKey]: marker }, "");
       pushed = true;
+      release = holdReaderEntry(() => { pushed = false; });
     }, 0);
     const onPopState = (event: PopStateEvent) => {
       // 返回到自己的记录，说明被弹出的是上层（灯箱、状态抽屉或设置页）。
@@ -60,6 +63,7 @@ export function useReaderHistory({ opened, stateKey, marker, onClose, ignorePop,
         return;
       }
       closedByHistory = true;
+      release?.();
       const close = () => {
         if (event.hasUAVisualTransition === true) setInstant(true);
         onCloseRef.current();
@@ -70,6 +74,7 @@ export function useReaderHistory({ opened, stateKey, marker, onClose, ignorePop,
     };
     window.addEventListener("popstate", onPopState);
     return () => {
+      release?.();
       window.clearTimeout(timer);
       window.removeEventListener("popstate", onPopState);
       // 通过按钮、Escape 或遮罩关闭时撤回压入的记录，保持后退行为一致。

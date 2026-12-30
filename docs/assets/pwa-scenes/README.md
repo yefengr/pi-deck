@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **338 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **350 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -115,6 +115,10 @@
 | 视频阅读器 | [右侧分屏播放](readers/desktop-video-reader.png) | [直接进入视频灯箱](readers/mobile-video-reader.png) |
 | 视频加载 | [完整读取前保留封面和进度](readers/desktop-video-loading.png) | [窄屏加载与关闭入口](readers/mobile-video-loading.png) |
 | 同轮文件交付 | [正文引用与交付物](readers/desktop-delivery.png) | [正文引用与交付物](readers/mobile-delivery.png) |
+| 同一画面的单件交付 | [竖屏静帧](readers/desktop-media-single-image.png) · [同尺寸的视频封面](readers/desktop-media-single-video.png) | [竖屏静帧](readers/mobile-media-single-image.png) · [同尺寸的视频封面](readers/mobile-media-single-video.png) |
+| 媒体组 | [三件图视频混排](readers/desktop-media-mixed.png) · [12 件默认折叠](readers/desktop-media-folded.png) | [三件图视频混排（深色）](readers/mobile-media-mixed.png) · [12 件默认折叠（深色）](readers/mobile-media-folded.png) |
+| 媒体组文件清单 | [折叠时按序查找、下载单件](readers/desktop-media-list.png) | [包含折叠的成员（深色）](readers/mobile-media-list.png) |
+| 组内阅读 | [分屏翻到视频封面，未自动播放](readers/desktop-media-group-reader.png) | [灯箱翻到视频封面（深色）](readers/mobile-media-group-reader.png) |
 | 交付物下载 | [取消、重试与大图](readers/desktop-delivery-downloads.png) | [取消、重试与大图](readers/mobile-delivery-downloads.png) |
 | 手机正文引用等待 | — | [等待文件类型](readers/mobile-reference-wait.png) · [灯箱内等待图片](readers/mobile-reference-image.png) |
 | 会话文件链接 | [正文中的文件链接](readers/desktop-file-links.png) | [正文中的文件链接](readers/mobile-file-links.png) |

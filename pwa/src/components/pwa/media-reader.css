@@ -1,0 +1,30 @@
+.pwa-root .pwa-media-reader-navigation {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+.pwa-root .pwa-media-reader-navigation .pwa-icon-button[aria-disabled="true"] {
+  opacity: var(--pwa-opacity-disabled);
+  cursor: default;
+}
+.pwa-root .pwa-media-reader-position {
+  color: var(--pwa-secondary);
+  font-size: var(--pwa-text-meta);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pwa-root .pwa-media-reader-stage {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  justify-content: safe center;
+  align-items: center;
+  gap: var(--pwa-space-xs);
+  padding: var(--pwa-gutter) calc(var(--pwa-gutter) + var(--pwa-safe-right)) max(var(--pwa-gutter), var(--pwa-safe-bottom)) calc(var(--pwa-gutter) + var(--pwa-safe-left));
+  overflow: auto;
+  touch-action: pan-y;
+}
+.pwa-root .pwa-media-reader-stage .pwa-video-cover { flex: 0 1 auto; }
+.pwa-root .pwa-media-reader-stage .pwa-file-feedback { flex: 0 0 auto; }
+.pwa-root .pwa-media-reader-stage .mantine-Button-root { min-height: var(--pwa-hit-target); }

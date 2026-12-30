@@ -41,7 +41,7 @@ type UseTimelineOptions = {
 };
 
 /** 只读历史中已读的本地页，供附件推算与缺口标记。 */
-export type TimelineHistoryState = { status: "loading" | "ready" | "error"; events: readonly TimelineEvent[]; related?: readonly TimelineEvent[]; awaitingHead?: boolean };
+export type TimelineHistoryState = { status: "loading" | "ready" | "error"; events: readonly TimelineEvent[]; related?: readonly TimelineEvent[]; awaitingHead?: boolean; managed?: ManagedHistoryView };
 
 function sameFormalEvents(left: readonly TimelineEvent[], right: readonly TimelineEvent[]): boolean {
   if (left.length !== right.length) return false;
@@ -181,6 +181,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
   const [items, setItems] = useState<TimelineViewItem[]>([]);
   const [lastSyncedAt, setLastSyncedAt] = useState<number>();
   const [history, setHistory] = useState<TimelineHistoryState | null>(null);
+  const [verifiedLiveScope, setVerifiedLiveScope] = useState<TimelineScope | null>(null);
   const [catchupFailed, setCatchupFailed] = useState(false);
   const [catchingUp, setCatchingUp] = useState(false);
   const [initialBudget, setInitialBudget] = useState<HistoryReadBudget>();
@@ -290,6 +291,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
   const disposeLoader = useCallback(() => {
     queueSubscription.current?.dispose();
     queueSubscription.current = null;
+    setVerifiedLiveScope(null);
     releaseEarlier();
     reading.disconnect();
     historyLoaderRef.current = null;
@@ -423,6 +425,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
       pendingEarlier.current = null;
       setQueuedEarlier(false);
       if (succeeded) {
+        setVerifiedLiveScope(scope);
         branchGate.current = "ready";
         clearRecoveryFailure?.();
         queued?.();
@@ -546,6 +549,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     attachEarlier(loader);
     // 切回按两屏距离判定；同一页从停机历史接回实时通道，保留更远的阅读位置。
     reading.history(scope, !!options.preserveReading, headSeq);
+    setVerifiedLiveScope(scope);
     applyTimelineChange(runtime.snapshot(), true);
   }, [applyTimelineChange, attachEarlier, earlierHandlers, leaveTarget, reading, selectRuntime]);
 
@@ -607,7 +611,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     setInitialBudget(budget);
     setQuietCatchup(preserve);
     const related = managed?.related ?? preview?.related ?? new Map<string, TimelineEvent>();
-    const historyView = (rows: TimelineEvent[]): TimelineHistoryState => ({ status: "ready", events: rows, related: [...related.values()] });
+    const historyView = (rows: TimelineEvent[]): TimelineHistoryState => ({ status: "ready", events: rows, related: [...related.values()], managed });
     try {
       // 已就绪时不能 await，否则标题会先于正文提交。仍在读取时接续同一次查询。
       if (events instanceof Promise) events = await events;
@@ -686,7 +690,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     catchupLoading: catchingUp && !quietCatchup,
     loadingEarlier: queuedEarlier || earlier.busy || (catchingUp && !quietCatchup),
     loadEarlierFailed: earlier.failed,
-    history, openHistory, claimHistoryEntryBudget, historyShownCount, catchupFailed, catchingUp, runtimeRef, historyLoaderRef,
+    history, verifiedLiveScope, openHistory, claimHistoryEntryBudget, historyShownCount, catchupFailed, catchingUp, runtimeRef, historyLoaderRef,
     fragmentAssemblerRef, applyTimelineChange, startLive, retryCatchup, loadEarlier, disconnect, invalidateScope, clearTimeline, switchLive,
     ...viewport,
     receiveRealtimeOutput: noteOutput,

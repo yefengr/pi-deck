@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "playwright/test";
 import type { CompletionPage, CompletionRecord, SlotSummary } from "@pi-air/protocol/control";
@@ -150,6 +150,66 @@ test("真实 Host：系统通知默认关闭仍上报活跃，后台完成可由
       expect(calls).toEqual([]);
       expect(frames(wire.sent, "notification_binding").filter(frame => (frame?.operation as { kind?: string })?.kind === "put")).toEqual([]);
     }
+  } finally {
+    await Promise.all(contexts.map(context => context.close()));
+    await world.cleanup();
+  }
+});
+
+test("真实 Host：大媒体组和文件清单不代替最终正文，清单退出后两端同步已读", async ({ browser }) => {
+  const paths = [...Array.from({ length: 8 }, (_, i) => `图-${i}.png`), "fixture-hold.png"];
+  const response = "请核对这批交付图片。";
+  const world = await startWorld({
+    modelToolCall: (_, count) => count <= paths.length ? { name: "publish_file", args: { path: paths[count - 1] } } : undefined,
+    modelReply: () => response,
+  });
+  const contexts = await Promise.all([browser.newContext(DESKTOP), browser.newContext({ ...DESKTOP, viewport: { width: 1280, height: 520 } })]);
+  try {
+    const png = readFileSync("public/app-icon-192.png");
+    for (const path of paths) writeFileSync(join(world.project, path), png);
+    await world.cli("project", "add", world.project);
+    await world.host(); await world.online();
+    const tabs = [];
+    for (const context of contexts) {
+      await prepareContext(context, world);
+      const page = await context.newPage();
+      const wire = await observeWire(page, world);
+      await pairPage(page, world, wire);
+      const row = sessionRows(desktopNavigation(page), "online");
+      tabs.push({ page, row, wire, dot: row.getByRole("img", { name: "运行已结束，尚未查看", exact: true }) });
+    }
+    const [writer, reader] = tabs;
+    await setPageHidden(reader.page, true);
+    await expect.poll(() => acknowledged(reader.wire, "page_activity", { active: false })?.status).toBe("ok");
+    await writer.page.bringToFront();
+    await submitFirstMessage(writer.page, "分开交付九张图片");
+    await expect.poll(() => typeof world.inputs[paths.length]?.release).toBe("function");
+    await setPageHidden(writer.page, true);
+    await expect.poll(() => acknowledged(writer.wire, "page_activity", { active: false })?.status).toBe("ok");
+    world.inputs[paths.length].release();
+    for (const tab of tabs) await expect(tab.dot).toBeVisible();
+    await reader.page.bringToFront();
+    await selectSession(reader.row);
+    const group = reader.page.locator(".pwa-message-list > [data-media-members]");
+    const answer = reader.page.locator(".pwa-message.assistant").filter({ hasText: response });
+    await setPageHidden(reader.page, false);
+    await expect(group.locator("[data-media-key]")).toHaveCount(paths.length);
+    await expect(group).toBeInViewport();
+    await expect(answer).toBeAttached();
+    await expect(answer).not.toBeInViewport();
+    await expect(reader.dot).toBeVisible();
+    await group.getByRole("button", { name: "文件清单" }).click();
+    const list = reader.page.getByRole("dialog", { name: "文件清单" });
+    await expect(list).toBeVisible();
+    await answer.evaluate(node => node.scrollIntoView({ block: "center" }));
+    await expect(answer).toBeInViewport();
+    await expect(reader.dot).toBeVisible();
+    expect(frames(reader.wire.sent, "completion_read")).toHaveLength(0);
+    await list.getByRole("button", { name: "关闭", exact: true }).click();
+    await expect(list).toHaveCount(0);
+    await expect.poll(() => frames(reader.wire.sent, "completion_read").length).toBe(1);
+    for (const tab of tabs) await expect(tab.dot).toHaveCount(0);
+    expect(frames(writer.wire.sent, "completion_read")).toHaveLength(0);
   } finally {
     await Promise.all(contexts.map(context => context.close()));
     await world.cleanup();
