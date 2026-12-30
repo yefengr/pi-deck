@@ -7,7 +7,10 @@
 ## 已确认排期的事项（入口）
 
 - **W30：[Pi Air 品牌重构与独立运行环境](plans/active/20261226-pi-air-migration.md)**。排期与状态见[路线图](ROADMAP.md#已确认尚未完成的事项)。
+- **[W52：开发环境管理与运行诊断](plans/active/20261230-worker-development-environment.md)**。区分产品运行时和用户开发工具，按项目诊断实际命令来源。
 - **[W47：文件传输二进制化与大文件提速](ROADMAP.md#已确认尚未完成的事项)**。减少双层 Base64 和逐块等待回包的开销。
+- **[M8：Preview 发布提速与测试稳定性](ROADMAP.md#已确认尚未完成的事项)**。对照 [M7 发布实测](plans/completed/20261228-air-release-channels.md#发布耗时与重跑)，减少重复验证和间歇性失败造成的重跑。
+- **[W50：macOS Host 双击安装、升级与应用身份](plans/active/20261230-mac-host-installation.md)**。简化本机安装与升级，让用户能辨认哪个程序正在请求权限，区别于 W24 的桌面客户端打包。
 
 ## 可选低频候选（暂不排期）
 
@@ -17,7 +20,7 @@
 
 ## 暂缓事项（非当前 Pi Air 收口范围）
 
-- **GitHub Actions 托管审批演练启用**：在确认托管平台与审批策略后，按 [DEPLOYMENT](DEPLOYMENT.md#github-actions-审批演练) 配置 `pi-air-staging` / `pi-air-production` Environments。发布与部署提速另见[路线图 M7](ROADMAP.md#已确认尚未完成的事项)。
+- **GitHub Actions 托管审批演练启用**：在确认托管平台与审批策略后，按 [DEPLOYMENT](DEPLOYMENT.md#github-actions-审批演练) 配置 `pi-air-staging` / `pi-air-production` Environments。
 - **Pi Reach 跨项目备忘**：
   - 精简 Pi Reach 的产品定位，明确核心使用场景，梳理需要保留和精简的功能。
   - 优化 Pi Reach 前端并修复缺陷，复用 Pi Air 现有的界面样式，排查并修复影响核心流程的问题。
