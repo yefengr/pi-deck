@@ -16,7 +16,7 @@ import { previewKey, storePreview } from '@/lib/pwa/use-project-launch-catalog';
 import { projectQuotaPrefix } from '@/lib/pwa/project-quota-key';
 import { getPwaDatabase, makePwaDeviceId, openPwaDatabase, RELAY_SETTING } from "@/lib/pwa/db";
 import { activeEndpointSettingKey } from "@/lib/pwa/active-selection-keys";
-import { DRAFT_STORAGE_KEY, draftEditTime, readStoredDrafts, readStoredDraftMetadata, writeDraftChanges } from "@/lib/pwa/draft-storage";
+import { DRAFT_STORAGE_KEY, draftEditTime, readStoredDrafts, readStoredDraftSnapshot, writeDraftChanges } from "@/lib/pwa/draft-storage";
 import { ENTER_SENDS_STORAGE_KEY } from "@/lib/pwa/keyboard-shortcuts";
 import { SESSION_STATUS_CARD_STORAGE_KEY } from "@/lib/pwa/session-status-card-preference";
 import { APPEARANCE_STORAGE_KEY } from "@/lib/ui/appearance";
@@ -5849,7 +5849,11 @@ test("shared legacy-source metadata survives reload and is deleted together only
   try {
     await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("legacy original");
     await screen.getByTestId("chat-first-input").fill("edited shared");
-    await vi.waitFor(() => expect(readStoredDraftMetadata()[NEW_SESSION_DRAFT_KEY]?.sourceLegacyKey).toBe(source));
+    // 迁移旧稿时已有来源标记；重挂载前还须确认本次编辑已写入同一份快照。
+    await expect.poll(readStoredDraftSnapshot).toMatchObject({
+      drafts: { [NEW_SESSION_DRAFT_KEY]: "edited shared", [source]: "legacy original", [other]: "other" },
+      metadata: { [NEW_SESSION_DRAFT_KEY]: { sourceLegacyKey: source } },
+    });
     await screen.unmount();
     harness.channels.length = 0; harness.relays.length = 0;
     screen = await mountNewWorkspace();
