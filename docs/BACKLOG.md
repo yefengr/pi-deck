@@ -7,7 +7,6 @@
 ## 已确认排期的事项（入口）
 
 - **W30：[Pi Air 品牌重构与独立运行环境](plans/active/20261226-pi-air-migration.md)**。排期与状态见[路线图](ROADMAP.md#已确认尚未完成的事项)。
-- **[W52：Agent 运行环境管理与诊断](plans/active/20261230-worker-development-environment.md)**。让 Agent 自动使用用户的终端环境，在本机诊断命令来源与差异。
 - **[W47：文件传输二进制化与大文件提速](ROADMAP.md#已确认尚未完成的事项)**。减少双层 Base64 和逐块等待回包的开销。
 - **[M8：Preview 发布提速与测试稳定性](ROADMAP.md#已确认尚未完成的事项)**。对照 [M7 发布实测](plans/completed/20261228-air-release-channels.md#发布耗时与重跑)，减少重复验证和间歇性失败造成的重跑。
 - **[W50：macOS Host 双击安装、升级与应用身份](plans/active/20261230-mac-host-installation.md)**。简化本机安装与升级，让用户能辨认哪个程序正在请求权限，区别于 W24 的桌面客户端打包。

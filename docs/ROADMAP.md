@@ -16,7 +16,6 @@ W30 日常试用持续进行，其余事项按表内顺序推进，具体开工�
 | 编号 | 事项 | 优先级 | 状态 | 范围与方案 |
 | --- | --- | --- | --- | --- |
 | W30 | Pi Air 品牌重构与独立运行环境 | P1 | 进行中 | [Mac 从 RC.2 升级到 RC.5](plans/completed/20261228-air-release-channels.md#八生产发布与真机验收)已验证原配对与会话保留、与 Pi Deck 独立运行。继续[真机与日常试用](plans/active/20261226-pi-air-migration.md#试用交接)，稳定后另行确认正式发布。在 W28、W24 前完成 |
-| W52 | Agent 运行环境管理与诊断 | P0 | 进行中 | [方案](plans/active/20261230-worker-development-environment.md)已在独立工作树实现：Worker 启动时获取登录环境，支持[本机诊断与旧配置迁移](../host/README.md#agent-运行环境与本机诊断)。`pnpm verify`、真实 Host E2E（65 项）和双架构离线包隔离验证通过，完整 macOS 门禁待本地提交后执行 |
 | W46 | 会话交付的音频基础试听 | P2 | 待开始 | [方案](plans/active/20261226-audio-preview.md)：仅对 Agent 交付的 MP3、WAV（PCM）、M4A（AAC）提供原生控件按需试听，独立成卡并可直接下载。Host、协议和 PWA 配套验证 |
 | W47 | 文件传输二进制化与大文件提速 | P2 | 待开始 | 针对文件分块与 Control 封包的双层 Base64、24 KiB 分块和逐块等待回包的开销，评估在现有 WebSocket 上用二进制帧传输文件数据、调整分块大小与有限并发。保留授权、路由隔离、流量控制和完整性校验；对比大文件传输字节数、端到端耗时与浏览器 CPU 占用。不作为正式发布的前置条件 |
 | W28 | 使用 Stitch 全局优化界面与布局 | P2 | 待开始 | 将桌面端与移动端的脱敏界面截图上传至 Stitch，评审并落实布局比例、视觉层级和控件反馈的改进，保持整体风格轻盈克制 |
@@ -72,6 +71,7 @@ B3 提供通用宿主生命周期。Deck 内置工作树工具按 B4 使用独�
 | A3 | 阶段 A | 会话命名（`/name`）与热重载（`/reload`） | P0 | 已完成 | [对齐指南（A3）](plans/completed/20261203-pi-parity-guide.md#a3-会话命名name与热重载reload) · [首条正文或委派标题自动命名](../host/README.md#会话名称) |
 | B3 | 阶段 B | 通用宿主生命周期接入与工作树闭环 | P1 | 已完成 | [归档方案](plans/completed/20261211-host-lifecycle-workspaces.md) |
 | B4 | 阶段 B | 工作树与独立会话：统一创建、受管独占、安全清理及移除后只读回查 | P1 | 已完成 | [归档方案](plans/completed/20261213-worktree-independent-sessions.md) · [配套切换](DEPLOYMENT.md#工作区生命周期配套切换) |
+| W52 | Host / PWA / 协议 | Agent 运行环境管理与诊断 | P0 | 已完成 | 每次启动 Worker 时按目标目录获取登录环境，提供[本机诊断与旧配置迁移说明](../host/README.md#agent-运行环境与本机诊断)。见[方案与本地验收记录](plans/completed/20261230-worker-development-environment.md#四2026-12-31-本地验收)。 |
 
 ## 已交付的 PWA 工作区功能
 
