@@ -11,6 +11,7 @@ const MAX_REPLY_BYTES = 4 * 1024 * 1024;
 const IO_TIMEOUT_MS = 15_000;
 const MAX_PEERS = 32;
 function commandTimeout(command: LocalCommand): number {
+  if (command.command === 'env') return 30_000;
   return command.command === 'stop' || (command.command === 'project-remove' && command.force)
     ? HOST_EXIT_TIMEOUT_MS : IO_TIMEOUT_MS;
 }

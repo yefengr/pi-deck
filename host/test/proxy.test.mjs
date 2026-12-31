@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { chmodSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { connect, createServer as createTcpServer } from 'node:net';
 import { join } from 'node:path';
@@ -11,7 +11,7 @@ import { Client, control, eventually, fixture, pair } from './fixture.mjs';
 import { pairAndTalk, talkOnSlot } from './manual/air-smoke.mjs';
 
 const LOOPBACK = '127.0.0.1';
-const BAD_PROXY = 'http://fixture-proxy.invalid:9';
+const BAD_PROXY = 'http://127.0.0.1:1';
 
 async function listen(t, server) {
   const sockets = new Set();
@@ -78,21 +78,15 @@ async function tlsRelay(t, f) {
 
 test('Pi 全局 httpProxy 用于独立新建与恢复的 Worker，Relay 保持直连', { timeout: 25_000 }, async (t) => {
   const f = await fixture(t);
-  const models = join(f.agentDir, 'models.json');
-  const config = readJson(models);
-  const base = new URL(config.providers.fixture.baseUrl);
-  const modelDestination = `air-model.invalid:${base.port}`;
-  const proxy = await connectProxy(t, modelDestination, Number(base.port));
-  base.hostname = 'air-model.invalid';
-  config.providers.fixture.baseUrl = base.href;
-  writeJson(models, config);
+  const base = new URL(readJson(join(f.agentDir, 'models.json')).providers.fixture.baseUrl);
+  const proxy = await connectProxy(t, base.host, Number(base.port));
   const settings = join(f.agentDir, 'settings.json');
   writeJson(settings, { ...readJson(settings), httpProxy: proxy.url });
   const projectSettings = join(f.project, '.pi');
   mkdirSync(projectSettings);
   writeJson(join(projectSettings, 'settings.json'), { httpProxy: BAD_PROXY });
   setTerminalProxy(f);
-  f.world.NO_PROXY = 'air-model.invalid';
+  f.world.NO_PROXY = LOOPBACK;
   await f.host();
   const { who, generation, slot } = await pairAndTalk(f, f.server.port);
   const owner = await Client.connect(f.server.port, 'owner', who);
@@ -110,7 +104,51 @@ test('Pi 全局 httpProxy 用于独立新建与恢复的 Worker，Relay 保持�
   } finally { await owner.close(); }
   assert.equal(f.inputs.length, 3);
   assert.ok(proxy.seen.length > 0);
-  assert.ok(proxy.seen.every(({ target }) => target === modelDestination));
+  assert.ok(proxy.seen.every(({ target }) => target === base.host));
+});
+
+test('登录 Shell 提供模型 Key 和认证代理，冷预览不会采集', { timeout: 25_000 }, async (t) => {
+  const f = await fixture(t);
+  const models = join(f.agentDir, 'models.json');
+  const config = readJson(models);
+  const base = new URL(config.providers.fixture.baseUrl);
+  config.providers.fixture.apiKey = '$AIR_PROXY_FIXTURE_KEY';
+  writeJson(models, config);
+  const authFile = join(f.agentDir, 'auth.json');
+  writeJson(authFile, {});
+  const user = 'air-fixture';
+  const password = 'dummy@only';
+  const auth = `Basic ${Buffer.from(`${user}:${password}`).toString('base64')}`;
+  const proxy = await connectProxy(t, base.host, Number(base.port), { auth });
+  const url = new URL(proxy.url);
+  url.username = user;
+  url.password = password;
+  const marker = join(f.world.HOME, 'shell-init.log');
+  appendFileSync(join(f.world.HOME, process.platform === 'darwin' ? '.zshrc' : '.bash_profile'), `\necho loaded >> "$HOME/shell-init.log"\n` +
+    `export HTTP_PROXY='${url.href}' AIR_PROXY_FIXTURE_KEY='isolated-proxy-model-key'\n`);
+  await f.host();
+  await pairAndTalk(f, f.server.port, { beforeStart: async (request) => {
+    const models = await request('list_project_models');
+    assert.ok(Array.isArray(models.items));
+    assert.ok(!models.items.some(({ provider }) => provider === 'fixture'));
+    assert.equal(existsSync(marker), false);
+    assert.deepEqual(proxy.seen, []);
+  } });
+  assert.equal(readFileSync(marker, 'utf8'), 'loaded\n');
+  assert.deepEqual(proxy.seen, [{ target: base.host, authorization: auth }]);
+  assert.deepEqual(readJson(authFile), {});
+});
+
+test('登录 Shell 的 no_proxy 可绕开 Pi 全局补缺的代理', { timeout: 25_000 }, async (t) => {
+  const f = await fixture(t);
+  const base = new URL(readJson(join(f.agentDir, 'models.json')).providers.fixture.baseUrl);
+  const proxy = await connectProxy(t, base.host, Number(base.port), { accept: false });
+  const settings = join(f.agentDir, 'settings.json');
+  writeJson(settings, { ...readJson(settings), httpProxy: proxy.url });
+  appendFileSync(join(f.world.HOME, process.platform === 'darwin' ? '.zshrc' : '.bash_profile'), `\nexport no_proxy='${base.host}'\n`);
+  await f.host();
+  await pairAndTalk(f, f.server.port);
+  assert.deepEqual(proxy.seen, []);
 });
 
 test('非法的 Pi 全局代理使 Worker 启动失败，不静默切到直连', { timeout: 25_000 }, async (t) => {

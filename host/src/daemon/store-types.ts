@@ -14,7 +14,7 @@ export type SlotState =
 
 export type OperationKind = "start_slot" | "resume_slot";
 export type OperationStatus = "intent" | "started" | "failed";
-export type OperationError = "missing_credentials" | "runtime_error" | "slot_unknown";
+export type OperationError = "shell_init_failed" | "shell_init_timeout" | "missing_credentials" | "runtime_error" | "slot_unknown";
 
 export type Owner = {
   publicKey: string;

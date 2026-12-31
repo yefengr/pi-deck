@@ -53,6 +53,12 @@ pnpm release:channel receipt --generation "$GENERATION"
 
 开发期可在临时库和假远端运行 `node --test scripts/test/channel-*.test.mjs`；`node scripts/test/channel-nginx-smoke.mjs` 使用本地 Docker 缓存镜像和隔离网络。生产构建的 SW 与无 SW 场景见 [PWA 验收](../pwa/README.md#多版本模式)。本地成功不等同于真实 GitHub 门禁、生产回执或系统授权。
 
+### Agent 运行环境切换
+
+配套切换 Host 和 PWA，Relay 透明转发不变。切换前在停机窗口备份身份、Store 与 Air 个人资源，旧 `worker-env.json` 存在则一并保留。新安装不生成该文件。旧 Host 不能读取含 `shell_init_failed`、`shell_init_timeout` 的操作记录；有新写入后不要直接降级或用旧备份覆盖当前数据。
+
+升级前核对自定义 PATH、Shell 导出的代理和凭据、私有 CA。`NODE_EXTRA_CA_CERTS` 在登录脚本里设置不会改变已启动 Worker 的信任，不能以关闭证书校验替代验证。升级后分别检查 `doctor`、Relay、真实模型连接和[本机命令来源](../host/README.md#agent-运行环境与本机诊断)。核对原有配对和会话，确认产品 Node 未进入用户命令路径。只有成功且可见的安装或启动入口提示自定义旧配置，服务后台启动不会代为确认。
+
 ### 完成通知的配套切换与验活
 
 [完成通知](reference/protocol-v3.md#通知绑定页面活跃与完成记录)要求两端都使用 Control 2，Outer 4 和 Session 2 不变，Relay 仍透明转发。不匹配的 Host 与 PWA 不进行在线业务；各台 Mac 可择时更新，无需重配或清除浏览器数据。受管 Host 从安装清单的 HTTPS `site` 取得 Web Push 联系地址；使用固定 Relay 的自托管 Host 按[通知配置](../host/README.md#自托管通知配置)设置。推送由每台 Host 直连浏览器服务，不经 Relay 或模型代理。出站被挡时先核对发送端网络；服务受理也不代表锁屏已展示。

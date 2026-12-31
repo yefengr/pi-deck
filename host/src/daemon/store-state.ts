@@ -125,7 +125,7 @@ const operationSchema = strictObject({
   params: z.string().max(STATE_MAX_BYTES),
   slotId: identifierSchema,
   status: z.enum(["intent", "started", "failed"]),
-  error: z.enum(["missing_credentials", "runtime_error", "slot_unknown"]).optional(),
+  error: z.enum(["shell_init_failed", "shell_init_timeout", "missing_credentials", "runtime_error", "slot_unknown"]).optional(),
 });
 
 const stateSchema = strictObject({

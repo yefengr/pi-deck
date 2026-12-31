@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, readFileSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from "playwright/test";
 import {
@@ -270,10 +270,9 @@ test("真实 Host：横屏 MP4 随首发、竖屏 MP4 随对端续发，各端�
   }
 });
 
-/** 只看 fixture 的服务 PATH 和 macOS 补查目录；旧版无 fd: 支持时视为工具不可用。 */
+/** 只看产品工具目录；旧版无 fd: 支持时视为工具不可用。 */
 function supportsFdTool(world: World, name: "ffmpeg" | "ffprobe") {
-  const extra = process.platform === "darwin" ? ["/opt/homebrew/bin", "/usr/local/bin"] : [];
-  for (const dir of [...world.world.PATH.split(delimiter), ...extra]) {
+  for (const dir of [...world.world.PATH.split(delimiter), "/opt/homebrew/bin", "/usr/local/bin"]) {
     if (!isAbsolute(dir)) continue;
     const path = join(dir, name);
     try {
@@ -367,6 +366,7 @@ for (const unavailable of [false, true]) test(`真实 Host：${unavailable ? "�
   const clips = [name, image, document];
   const linked = "参考.mp4";
   const world = await startWorld({
+    stubWorkerTools: unavailable,
     modelToolCall: (_, count) => count <= clips.length ? { name: "publish_file", args: { path: clips[count - 1] } } : undefined,
     modelReply: () => `交付完成，另外可看[参考录像](${linked})。`,
   });
@@ -377,13 +377,11 @@ for (const unavailable of [false, true]) test(`真实 Host：${unavailable ? "�
     writeFileSync(join(world.project, document), "# 同轮交付说明\n\n无需预读此文档。\n");
     writeFileSync(join(world.project, linked), videoBytes(HORIZONTAL));
     const marker = join(world.scratch, "extractions");
-    if (unavailable) {
-      // 仅覆盖临时 Host 的工具目录，即使本机有 Homebrew 也能稳定验收降级。
-      writeFileSync(join(world.scratch, "ffmpeg"), `#!${process.execPath}\nrequire('node:fs').appendFileSync(${JSON.stringify(marker)}, 'x'); process.exitCode = 1;`, { mode: 0o700 });
-      world.world.PATH = `${world.scratch}${delimiter}${world.world.PATH}`;
-    }
     const hasPoster = !unavailable && supportsFdTool(world, "ffmpeg");
     const hasDuration = hasPoster && supportsFdTool(world, "ffprobe");
+    // 两组的前台 PATH 都有故障程序；只有显式注入受管工具目录的那组才应调用它。
+    writeFileSync(join(world.scratch, "ffmpeg"), `#!${process.execPath}\nrequire('node:fs').appendFileSync(${JSON.stringify(marker)}, 'x'); process.exitCode = 1;`, { mode: 0o700 });
+    world.world.PATH = `${world.scratch}${delimiter}${world.world.PATH}`;
     test.info().annotations.push({ type: "Host media tools", description: `JPEG=${hasPoster}, duration=${hasDuration}` });
     setup = await devices(browser, world);
     const [a, b] = setup.tabs;
@@ -461,6 +459,7 @@ for (const unavailable of [false, true]) test(`真实 Host：${unavailable ? "�
     await selectSession(sessionRows(desktopNavigation(b.page), "online").first());
     await expect(cover(b.page)).toBeVisible();
     await expect(cover(b.page).locator("img")).toHaveCount(hasPoster ? 1 : 0);
+    if (!unavailable) expect(existsSync(marker)).toBe(false);
     if (unavailable) {
       expect(readFileSync(marker, "utf8")).toBe("x");
       await test.step("新的已配对浏览器核验停机历史并下载原件，不启动 Worker", () => verifyStoppedDelivery(browser, world, originals, ids));

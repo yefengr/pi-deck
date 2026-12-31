@@ -21,11 +21,14 @@ test('自定义目录也必须保护新旧默认目录和备份，不误拒项�
     }
   }
   for (const dir of ['.pi-deck', '.pi-air/host', 'custom-data']) {
-    for (const file of ['identity.json', 'state.json', 'settings.json', 'worker-env.json', 'state.before-apfs-42.json', 'state.rebind-uuid.json']) {
+    for (const file of ['identity.json', 'state.json', 'settings.json', 'worker-env.json', '.WORKER-ENV-NOTIFIED',
+      'state.before-apfs-42.json', 'state.rebind-uuid.json']) {
       assert.throws(() => assertPublicSource(join(home, dir, file), roots), { code: 'permission_denied' });
     }
   }
-  assert.doesNotThrow(() => assertPublicSource(join(home, 'project', 'settings.json'), roots));
+  for (const file of ['settings.json', 'worker-env.json', '.worker-env-notified']) {
+    assert.doesNotThrow(() => assertPublicSource(join(home, 'project', file), roots));
+  }
 });
 
 function resolver(cwd, text) {
@@ -57,8 +60,14 @@ test('核对原始路径及规范路径的凭据位置；符号链接不改变�
   symlinkSync('synthetic-keys', join(root, '.ssh'));
   writeFileSync(join(root, 'synthetic-keys', 'id_ed25519'), 'fixture');
   writeFileSync(join(root, 'synthetic-keys', 'id_ed25519.pub'), 'public fixture');
-  const locate = resolver(root, '[配置](alias) [私钥](.ssh/id_ed25519) [公钥](.ssh/id_ed25519.pub) [失效](missing)');
-  for (const label of ['[配置]', '[私钥]']) await assert.rejects(locate(label), { code: 'permission_denied', message: 'permission_denied' });
+  writeFileSync(join(root, 'worker-env.json'), '{}');
+  writeFileSync(join(root, '.worker-env-notified'), '');
+  symlinkSync('worker-env.json', join(root, 'env-alias'));
+  symlinkSync('.worker-env-notified', join(root, 'notice-alias'));
+  const locate = resolver(root, '[配置](alias) [私钥](.ssh/id_ed25519) [公钥](.ssh/id_ed25519.pub) [失效](missing) [旧环境](env-alias) [标记](notice-alias)');
+  for (const label of ['[配置]', '[私钥]', '[旧环境]', '[标记]']) {
+    await assert.rejects(locate(label), { code: 'permission_denied', message: 'permission_denied' });
+  }
   const key = await locate('[公钥]');
   assert.equal(key.sourcePath, join(root, 'synthetic-keys', 'id_ed25519.pub'));
   await key.recheck();

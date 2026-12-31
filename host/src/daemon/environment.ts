@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
-import { userInfo } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
@@ -14,18 +14,14 @@ const SDK_PACKAGE = '@earendil-works/pi-coding-agent';
 export const SDK_VERSION = '1.10.0';
 /** launchd 服务不继承终端环境，PATH 只包含系统标准目录。 */
 export const SERVICE_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
-const FALLBACK_PATH = SERVICE_PATH;
+export const PRODUCT_PATH = `${SERVICE_PATH}:/opt/homebrew/bin:/usr/local/bin`;
 const CONFIG_LIMIT = 16 * 1024;
 const AUTH_LIMIT = 2 * 1024 * 1024;
 // macOS 的系统 Git 可能经 Xcode 命令行工具分发，冷启动比直接执行 shell 慢。
 const GIT_PROBE_TIMEOUT_MS = 5_000;
-const MANUAL_ENV = new Set(['PATH', 'NODE_EXTRA_CA_CERTS']);
-const INHERITED_PROXY_ENV = /^(?:https?_proxy|all_proxy|no_proxy|node_use_env_proxy)$/i;
 const hostSettings = z.strictObject({
   relay: z.strictObject({ httpProxy: z.string().optional() }).optional(),
 });
-
-export type WorkerEnvironmentConfig = Record<string, string>;
 
 const SDK_ENV_OVERRIDES = [
   'PI_CODING_AGENT_SESSION_DIR', 'PI_PACKAGE_DIR', 'PI_MANAGED_INSTALL_ROOT', 'PI_SELF_UPDATE_COMMAND',
@@ -71,53 +67,25 @@ export function readRelayProxy(root: string): URL | undefined {
   return proxy;
 }
 
-function parseWorkerEnvironment(value: unknown): WorkerEnvironmentConfig {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new AirError('invalid_worker_env');
-  const config: WorkerEnvironmentConfig = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (!MANUAL_ENV.has(key) || typeof entry !== 'string' || entry.length === 0 || entry.includes('\0')) throw new AirError('invalid_worker_env');
-    config[key] = entry;
+/** 正式启动和冷预览共用基础环境。前台自选 Store 不改变 HOME；隔离服务由 launchd 绑定 HOME。 */
+export function workerEnvironment(root: string, agentDir: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { HOME: homedir(), PATH: PRODUCT_PATH, PI_CODING_AGENT_DIR: agentDir,
+    PI_AIR_DATA_ROOT: root, PI_AIR_ATTACHMENT_ROOT: join(root, 'attachments') };
+  for (const key of ['TMPDIR', 'LANG', 'LC_ALL', 'LC_CTYPE']) {
+    if (process.env[key]) env[key] = process.env[key];
   }
-  return config;
-}
-
-/** 显式 worker-env 文件与 root/worker-env.json 使用同一白名单和私有文件约束。 */
-export function readWorkerEnvironmentFile(path: string): WorkerEnvironmentConfig {
-  return parseWorkerEnvironment(readJson(path, CONFIG_LIMIT, true, 'invalid_worker_env'));
-}
-
-export function readInstalledWorkerEnvironment(root: string): WorkerEnvironmentConfig | undefined {
-  const value = readJson(join(root, 'worker-env.json'), CONFIG_LIMIT, true, 'invalid_worker_env', true);
-  return value === undefined ? undefined : parseWorkerEnvironment(value);
-}
-
-function applyWorkerEnvironment(env: NodeJS.ProcessEnv, config: WorkerEnvironmentConfig | undefined): NodeJS.ProcessEnv {
-  if (!config) return env;
-  for (const [key, value] of Object.entries(config)) env[key] = value;
+  if (process.env.PI_OFFLINE === '1') env.PI_OFFLINE = '1';
   return env;
 }
 
-export function workerEnvironment(root: string, agentDir: string): NodeJS.ProcessEnv {
-  const env = sdkEnvironment({ ...process.env, PATH: process.env.PATH || FALLBACK_PATH,
-    PI_AIR_DATA_ROOT: root, PI_AIR_ATTACHMENT_ROOT: join(root, 'attachments') }, agentDir);
-  // 模型代理只从当前 Pi profile 读取，不继承前台终端的代理或绕行规则。
-  for (const key of Object.keys(env)) {
-    if (INHERITED_PROXY_ENV.test(key)) delete env[key];
-  }
-  return applyWorkerEnvironment(env, readInstalledWorkerEnvironment(root));
-}
-
-/**
- * launchd 等价环境：不读取终端环境，只使用账户 HOME、标准 PATH 和已校验的 worker-env。
- * 隔离 root 的 HOME 指向数据根，避免把真实账户主目录当成运行时 HOME。
- */
+/** doctor 使用产品工具路径；隔离服务的 HOME 指向数据根。 */
 export function launchEnvironmentFor(accountHome: string, root: string): NodeJS.ProcessEnv {
   const home = realpathSync.native(accountHome);
   const env: NodeJS.ProcessEnv = {
     HOME: resolve(root) === defaultAirPaths(home).root ? home : resolve(root),
-    PATH: SERVICE_PATH,
+    PATH: PRODUCT_PATH,
   };
-  return applyWorkerEnvironment(env, readInstalledWorkerEnvironment(root));
+  return env;
 }
 
 export function launchEnvironment(root: string): NodeJS.ProcessEnv {

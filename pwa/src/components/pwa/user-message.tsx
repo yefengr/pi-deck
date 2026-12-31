@@ -26,7 +26,7 @@ export type UploadPresentation = {
 };
 export type ColdMessagePresentation = { clientRequestId: string; tiles: readonly ComposerAttachmentItem[]; unconfirmed: boolean }
   & Partial<Pick<UploadPresentation, "onRemove" | "onRetry" | "disabled">>
-  & { recovery?: { retry?: () => void; check?: () => void; restore: () => void; reason?: string } };
+  & { failureReason?: string; recovery?: { retry?: () => void; check?: () => void; restore?: () => void; reason?: string } };
 
 type Props = {
   cold?: ColdMessagePresentation;
@@ -70,8 +70,8 @@ export function UserMessage({ value, metadata, entering, timelineKey, onRetryFai
     : recovery && failure ? recovery.reason ?? t.timeline.deliveryFailed.unavailable
     : scopeInvalid ? t.timeline.deliveryTargetUnavailable
     : cancelled ? t.timeline.cancelledKept
-      : failure ? failure.code === "invalid_target" && pending?.attachments?.length
-        ? t.timeline.deliveryAttachmentUnavailable : failureReason(t.timeline.deliveryFailed, failure.code)
+      : failure ? cold?.failureReason ?? (failure.code === "invalid_target" && pending?.attachments?.length
+        ? t.timeline.deliveryAttachmentUnavailable : failureReason(t.timeline.deliveryFailed, failure.code))
         : unknown ? cold?.unconfirmed ? t.timeline.launchUnconfirmed : t.timeline.deliveryUnknown : queued ? t.timeline.queued : null;
   const querying = pending?.statusQuery !== undefined;
   // 旧扩展无法回答查询，核对说明取代无效点击；离线时说明恢复连接后可核对。
@@ -124,7 +124,7 @@ export function UserMessage({ value, metadata, entering, timelineKey, onRetryFai
       {checkable ? <ActionIcon className="pwa-delivery-action" type="button" onClick={() => check(pending.clientRequestId)} aria-label={t.timeline.deliveryCheck} title={t.timeline.deliveryCheck}><RefreshCw size={16} aria-hidden="true" /></ActionIcon> : null}
       {unknown && querying && !unsupported && canCheckStatus ? <ActionIcon className="pwa-delivery-action" type="button" disabled aria-label={t.timeline.deliveryCheck} title={t.timeline.deliveryCheck}><RefreshCw size={16} aria-hidden="true" /></ActionIcon> : null}
       {retryable ? <ActionIcon className="pwa-delivery-action" type="button" onClick={() => retry(pending.clientRequestId)} aria-label={t.timeline.deliveryRetry} title={t.timeline.deliveryRetry}><RefreshCw size={16} aria-hidden="true" /></ActionIcon> : null}
-      {recovery && failure ? <ActionIcon className="pwa-delivery-action" type="button" onClick={recovery.restore} aria-label={t.queued.restore} title={t.queued.restore}><Pencil size={16} aria-hidden="true" /></ActionIcon> : null}
+      {recovery?.restore && failure ? <ActionIcon className="pwa-delivery-action" type="button" onClick={recovery.restore} aria-label={t.queued.restore} title={t.queued.restore}><Pencil size={16} aria-hidden="true" /></ActionIcon> : null}
       {queued && onCancelQueued ? <Button className="pwa-delivery-action" variant="transparent" size="compact-sm" type="button" onClick={() => onCancelQueued(pending.clientRequestId)} aria-label={t.timeline.cancelQueued}>{t.common.cancel}</Button> : null}
     </p> : null}
   </div>;

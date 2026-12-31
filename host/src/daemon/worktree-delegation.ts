@@ -21,6 +21,8 @@ function describe(error: unknown) {
     slot_unknown: '无法确认原实例已退出，请先在宿主机核对占用状态',
     worktree_setup_required: '请读取并审查 .pi/worktree/setup.sh，明确批准后使用工作树列表中的 setup_hook_blob_id',
     worktree_setup_failed: '初始化未完成，请在工作树列表核对已创建的资源',
+    shell_init_failed: '登录 Shell 初始化失败，请在宿主机检查启动脚本',
+    shell_init_timeout: '登录 Shell 初始化超过 10 秒，请在宿主机检查启动脚本',
     missing_credentials: '所选模型的凭据不可用', unauthorized: '请求未经授权', stale: '授权已失效或请求已取消',
     request_conflict: '已有操作或预留，请先核对原操作结果',
   };

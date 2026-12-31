@@ -6,7 +6,7 @@ import type { OwnerRoute, RouteToOwner } from "@pi-air/protocol/outer";
 import type { DiscoveredDevice } from "../pi-air/device-discovery";
 import { DEFAULT_CONTROL_TIMEOUT_MS, SLOT_LAUNCH_TIMEOUT_MS } from "../control/control-client";
 import type { PendingOperation } from "../control/operation-ledger";
-import { useSessionLauncher, type SessionLauncher } from "./use-session-launcher";
+import { useSessionLauncher, type SessionControlErrorCode, type SessionLauncher } from "./use-session-launcher";
 import { useUnifiedSessions, type UnifiedSessions } from "./use-unified-sessions";
 
 const identity = (n: number) => btoa(String.fromCharCode(...new Uint8Array(32).fill(n)));
@@ -81,7 +81,7 @@ type HarnessResult = { launcher: SessionLauncher; reader: UnifiedSessions };
 
 async function mount(options: Partial<HarnessOptions> = {}, refresh?: (deviceId: string) => Promise<void>) {
   const onError = vi.fn();
-  const onSettledFailure = vi.fn<(deviceId: string, requestId: string) => PendingOperation[]>(pending);
+  const onSettledFailure = vi.fn<(deviceId: string, requestId: string, error: SessionControlErrorCode) => PendingOperation[]>(pending);
   const relay = new ProbeRelay();
   let props: HarnessOptions = { relay, ownerId: OWNER, devices: DEVICES, discovered: [discovery()], ...options };
   let latest!: HarnessResult;
@@ -288,10 +288,50 @@ test.each(["automatic", "manual"] as const)("reports a settled start failure aft
     expect(relay.requests("get_operation_result")).toHaveLength(mode === "manual" ? 2 : 1);
     expect(pending()).toEqual([]);
     expect(relay.requests("list_slots")).toHaveLength(2);
-    expect(app.onSettledFailure.mock.calls).toEqual([[DEVICE, originalId]]);
+    expect(app.onSettledFailure.mock.calls).toEqual([[DEVICE, originalId, mode === "manual" ? "missing_credentials" : "runtime_error"]]);
     expect(app.onSettledFailure).toHaveReturnedWith([]);
     expect(app.onError).not.toHaveBeenCalled();
   } finally { vi.useRealTimers(); }
+});
+
+test.each(["start_slot", "resume_slot"] as const)("%s only queries its original request while starting or stopping", async (operation) => {
+  const app = await mount();
+  const { relay } = app;
+  const launcher = app.get().launcher;
+  const progress = vi.fn();
+  const submit = () => operation === "start_slot" ? launcher.start(DEVICE, PROJECT, progress) : launcher.resume(DEVICE, STOPPED, progress);
+  const original = submit();
+  const [direct] = relay.requests(operation);
+  const id = direct.request.request_id;
+  const starting = { ...READY, state: "starting" } as const;
+  relay.reply(direct, operation === "start_slot"
+    ? { type: "start_slot_result", status: "ok", result: { operation, slot: starting } }
+    : { type: "resume_slot_result", status: "ok", result: { operation, slot: starting } });
+  await expect(original).resolves.toBeNull();
+  const [automatic] = relay.requests("get_operation_result");
+  expect(automatic.request).toMatchObject({ target_request_id: id });
+  relay.reply(automatic, { type: "get_operation_result_result", status: "ok", result: { operation, slot: { ...READY, state: "stopping" } } });
+  // 显式重复发起仍只查账，不创建新请求。旧槽位 unknown 后才释放启动键。
+  await new Promise(resolve => setTimeout(resolve, 0)); // 等一次异步回包处理完成，后台查账不占 busy。
+  expect(pending()).toEqual([expect.objectContaining({ requestId: id })]);
+  const repeated = submit();
+  const queries = relay.requests("get_operation_result");
+  expect(queries).toHaveLength(2);
+  expect(queries[1].request).toMatchObject({ target_request_id: id });
+  relay.reply(queries[1], { type: "get_operation_result_result", status: "ok", result: { operation, slot: { ...STOPPED, state: "unknown" } } });
+  await expect(repeated).resolves.toBeNull();
+  if (operation === "start_slot") expect(app.onSettledFailure).toHaveBeenCalledExactlyOnceWith(DEVICE, id, "slot_unknown");
+  else expect(progress).toHaveBeenLastCalledWith(id, "settled", "slot_unknown");
+  expect(relay.requests(operation)).toHaveLength(1);
+  expect(pending()).toEqual([]);
+  const next = submit();
+  const [, second] = relay.requests(operation);
+  expect(second.request.request_id).not.toBe(id);
+  relay.reply(second, { type: `${operation}_result`, status: "error", error: { code: "shell_init_failed" } });
+  await expect(next).resolves.toBeNull();
+  if (operation === "start_slot") expect(progress).toHaveBeenLastCalledWith(null, "shell_init_failed");
+  else expect(progress).toHaveBeenLastCalledWith(second.request.request_id, "settled", "shell_init_failed");
+  expect(pending()).toEqual([]);
 });
 
 test("drops late direct results across discovery and Relay changes without clearing the ledger", async () => {
@@ -352,7 +392,7 @@ test("checks resume identity, gates unsafe state, and settles a known journal fa
   relay.reply(query, { type: "get_operation_result_result", status: "error", error: { code: "slot_unknown" } });
   await expect(querying).resolves.toBeNull();
   expect(app.onError).toHaveBeenLastCalledWith("slot_unknown");
-  expect(app.onSettledFailure.mock.calls).toEqual([[DEVICE, first.request.request_id]]);
+  expect(app.onSettledFailure.mock.calls).toEqual([[DEVICE, first.request.request_id, "slot_unknown"]]);
   expect(app.onSettledFailure).toHaveReturnedWith([]);
   expect(pending()).toHaveLength(0);
 

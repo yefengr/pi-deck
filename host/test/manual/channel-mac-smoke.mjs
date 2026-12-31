@@ -116,6 +116,7 @@ test('离线 ZIP → 独立 Node → 隔离 LaunchAgent → 同源目录 → 真
   // 单独跑生产预检，覆盖程序换路径后的首次启动（Rosetta 会重新翻译）。
   await probeMac(app, manifest.arch, dir);
   f.world.PATH = env.PATH;
+  writeFileSync(join(f.root, '.zshrc'), 'export PATH=/usr/bin:/bin:/usr/sbin:/sbin PI_OFFLINE=1\necho init >> "$HOME/samples"\n');
   // 只改隔离副本的站点，禁止真实外连。测试标签和显式路径成对使用。
   const path = join(app, 'manifest.json');
   writeFileSync(path, JSON.stringify({ ...manifest, site: await siteFor(t, f.server.port, manifest) }));
@@ -135,7 +136,12 @@ test('离线 ZIP → 独立 Node → 隔离 LaunchAgent → 同源目录 → 真
     assert.equal(status.relay_supported, true);
     assert.equal((await f.cli('doctor')).sdk_ok, true);
     try {
-      await pairAndTalk(f, f.server.port, { expectedRequests: 2, beforeStart: () => t.diagnostic('pairing & discovery OK') });
+      const { slot } = await pairAndTalk(f, f.server.port, { expectedRequests: 2, beforeStart: () => t.diagnostic('pairing & discovery OK') });
+      const { worker } = await f.cli('env', '--slot', slot.slot_id, 'node');
+      assert.deepEqual(worker.extension_path, []);
+      assert.deepEqual(worker.bash_path, []);
+      assert.equal(readFileSync(join(f.root, 'samples'), 'utf8'), 'init\n');
+      assert.ok(!existsSync(join(f.root, 'worker-env.json')));
       assert.match(f.inputs[1].text, /air-offline-tool-result/u);
     } catch (error) {
       t.diagnostic(`model requests: ${f.inputs.length}; slot states: ${f.state().slots.map(slot => slot.state).join(',')}`);

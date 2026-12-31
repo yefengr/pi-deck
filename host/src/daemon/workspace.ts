@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { uuidSchema } from '@pi-air/protocol/outer';
+import { PRODUCT_PATH } from './environment.js';
 import { sanitizeDisplayName } from './display-name.js';
 import { type PersistentIdentities, samePersistentIdentity } from './filesystem-identity.js';
 import { AirError, type Project, type State, type Workspace } from './store-types.js';
@@ -23,7 +24,7 @@ export function contains(root: string, path: string): boolean {
 function git(cwd: string, ...args: string[]): string {
   // 不继承启动 Host 的 GIT_DIR / GIT_WORK_TREE；Git 仅用于只读归属核验。
   return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL',
-    maxBuffer: MAX_GIT_BYTES, stdio: ['ignore', 'pipe', 'ignore'], env: { PATH: process.env.PATH, GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' } });
+    maxBuffer: MAX_GIT_BYTES, stdio: ['ignore', 'pipe', 'ignore'], env: { PATH: PRODUCT_PATH, GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' } });
 }
 
 function repository(cwd: string) {

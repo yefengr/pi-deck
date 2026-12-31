@@ -113,8 +113,7 @@ async function fixture(t, currentVersion) {
       if (command === 'init') { await f.onInit(); return '{"initialized":true}'; }
       if (command === 'doctor') return JSON.stringify(f.doctor);
       if (command === 'service install') {
-        assert.deepEqual(args.slice(4, 7), ['--relay', RELAY, '--worker-env']);
-        assert.deepEqual(JSON.parse(await readFile(args[7], 'utf8')), { PATH: `${dirname(node)}:${PATH}:/opt/homebrew/bin:/usr/local/bin` });
+        assert.deepEqual(args.slice(4), ['--relay', RELAY]);
         return '{"installed":true}';
       }
       if (command === 'service start') return '{"loaded":true}';
@@ -178,6 +177,7 @@ test('初装在确认新版站点后，创建缺失 scope、移动预检包、�
   assert.deepEqual(f.calls, ['prepare', 'init', 'doctor', 'service install', 'service start', 'service status', 'status']);
   assert.equal(await realpath(f.command), f.cli);
   assert.match(f.messages.at(-1), /project add.*pair/);
+  await missing(join(f.root, 'worker-env.json'));
   await missing(f.lock);
   assert.ok((await readdir(f.home)).every(name => !name.startsWith('.pi-air-install-')));
 });

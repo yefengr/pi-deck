@@ -12,7 +12,7 @@ export type UseSessionLauncherOptions = {
   getControlClient: (deviceId: string) => ControlClient | null;
   refresh: (deviceId: string) => Promise<void>;
   onError: (code: SessionControlErrorCode) => void;
-  onSettledFailure?: (deviceId: string, requestId: string) => void;
+  onSettledFailure?: (deviceId: string, requestId: string, error: SessionControlErrorCode) => void;
 };
 
 type StartProgress = (requestId: string | null, rejection?: SessionControlErrorCode) => void;
@@ -43,8 +43,10 @@ type OwnerScope = {
 type ActiveScope = { scope: OwnerScope; options: UseSessionLauncherOptions; access: ReadonlyMap<string, symbol> };
 type Binding = { scope: OwnerScope; deviceId: string; access: symbol; client: ControlClient };
 
-/** Control 查账先查 Owner 和槽位（对应 unauthorized/not_found）；这三种失败由 Host 的操作记录返回。 */
-const SETTLED_RESPONSE_ERRORS: ReadonlySet<string> = new Set(["runtime_error", "missing_credentials", "slot_unknown"]);
+/** 查账的 unauthorized/not_found 不能结算；以下错误由 Host 确认本次操作已结束。 */
+const SETTLED_RESPONSE_ERRORS: ReadonlySet<string> = new Set([
+  "runtime_error", "missing_credentials", "slot_unknown", "shell_init_failed", "shell_init_timeout",
+]);
 /** Host 在准入、租约预检或启动复核明确拒绝；这些码只用于结算直接恢复回包。 */
 const RESUME_REJECTIONS: ReadonlySet<string> = new Set([
   "slot_active", "stale", "not_found", "project_unavailable", "request_conflict", "unauthorized", "shutting_down", "capacity",
@@ -97,6 +99,10 @@ function matchesResult(entry: PendingOperation, result: OperationResult, query =
     ? slot.project_id === entry.projectId
     // Control 查询返回该槽位当前会话；不交接消息，只核对原操作关联的槽位。
     : slot.slot_id === entry.slotId && (query || slot.session_id === entry.sessionId);
+}
+
+function isTransitioning({ state }: SlotSummary): boolean {
+  return state === "starting" || state === "stopping";
 }
 
 function isSendable(slot: SlotSummary): boolean {
@@ -200,6 +206,10 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
     refresh(binding, silent);
     return notified;
   }, [notifyResume, refresh]);
+  const settleQueriedFailure = useCallback((binding: Binding, entry: PendingOperation, silent: boolean, error: SessionControlErrorCode) => {
+    if (!settle(binding, entry, silent, error)) currentOptions(binding)?.onSettledFailure?.(binding.deviceId, entry.requestId, error);
+    if (!silent) currentOptions(binding)?.onError(error);
+  }, [currentOptions, settle]);
   const handleDirectFailure = useCallback((binding: Binding, reason: unknown, entry: PendingOperation, message = false) => {
     const active = currentOptions(binding);
     if (!active) return;
@@ -226,16 +236,17 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
       const result = await binding.client.getOperationResult(entry.requestId);
       const active = currentOptions(binding);
       if (!active) return;
-      if (matchesResult(entry, result, true)) settle(binding, entry, silent);
-      else if (!silent) active.onError("unknown");
+      if (!matchesResult(entry, result, true)) { if (!silent) active.onError("unknown"); return; }
+      if (isTransitioning(result.slot)) return;
+      if (result.slot.state === "unknown") settleQueriedFailure(binding, entry, silent, "slot_unknown");
+      else settle(binding, entry, silent);
     } catch (reason) {
       const active = currentOptions(binding);
       if (!active) return;
       try {
         if (reason instanceof ControlResponseError && SETTLED_RESPONSE_ERRORS.has(reason.code)) {
-          if (!settle(binding, entry, silent, errorCode(reason))) active.onSettledFailure?.(binding.deviceId, entry.requestId);
-        }
-        if (!silent) active.onError(errorCode(reason));
+          settleQueriedFailure(binding, entry, silent, errorCode(reason));
+        } else if (!silent) active.onError(errorCode(reason));
       } catch (localReason) {
         if (!silent) active.onError(errorCode(localReason));
       }
@@ -243,7 +254,7 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
       finish();
       notifyResume(binding, entry, "unknown");
     }
-  }, [currentOptions, notifyResume, settle, track]);
+  }, [currentOptions, notifyResume, settle, settleQueriedFailure, track]);
 
   const checkChannel = useCallback(async (binding: Binding) => {
     const { scope, deviceId } = binding;
@@ -289,7 +300,7 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
       }
       const finish = track(binding, entry.requestId, !resumeProgress);
       if (!finish) return null;
-      let timedOut = false;
+      let needsQuery = false;
       try {
         if (resumeProgress) watchResume(binding, entry.requestId, resumeProgress);
         if (resumeProgress && !currentOptions(binding)) return null;
@@ -302,12 +313,19 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
           if (!silent) active.onError("unknown");
           return null;
         }
+        if (isTransitioning(result.slot)) { needsQuery = true; return null; }
+        if (result.slot.state === "unknown") {
+          settle(binding, entry, silent, "slot_unknown");
+          onUnsettled?.(null, "slot_unknown");
+          if (!silent) active.onError("slot_unknown");
+          return null;
+        }
         settle(binding, entry, silent);
         onUnsettled?.(null);
         if (resumeProgress && !currentOptions(binding)) return null;
         return isSendable(result.slot) && !workspaceReadOnly(result.slot.workspace) ? result.slot : null;
       } catch (reason) {
-        timedOut = reason instanceof ControlClientError && reason.code === "timeout";
+        needsQuery = reason instanceof ControlClientError && reason.code === "timeout";
         if (!onUnsettled) handleDirectFailure(binding, reason, entry, Boolean(resumeProgress));
         else if (currentOptions(binding) && reason instanceof ControlResponseError) {
           if (entry.operation === 'start_slot' && (reason.code === 'stale' || reason.code === 'missing_credentials')) {
@@ -318,14 +336,14 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
             onUnsettled(null, errorCode(reason));
           } else if (SETTLED_RESPONSE_ERRORS.has(reason.code)) {
             settle(binding, entry, true);
-            onUnsettled(null);
+            onUnsettled(null, errorCode(reason));
           } else refresh(binding, true);
         }
       } finally {
         finish();
         notifyResume(binding, entry, "unknown");
-        // 丢回包但通道仍在：直接等待结束后也只补查一次原请求。
-        if (timedOut) void queryBound(binding, entry, true);
+        // 过渡态或丢回包均不能交接消息；直接等待结束后只补查一次原请求。
+        if (needsQuery) void queryBound(binding, entry, true);
       }
     } catch (reason) { if (!silent) currentOptions(binding)?.onError(errorCode(reason)); }
     return null;

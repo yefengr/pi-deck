@@ -67,7 +67,8 @@ async function fixture(t, { loaded = true, rc = false } = {}) {
     slots: [{ slot_id: 'a', session_id: 'b', state: 'stopped', stopRequested: true }],
   };
   await mkdir(productRoot, { mode: 0o700 });
-  for (const dir of [dirname(node), dirname(npmScript), dirname(plist), root, sessions, worktrees, oldRoot, terminalAgent]) {
+  await mkdir(root, { mode: 0o700 });
+  for (const dir of [dirname(node), dirname(npmScript), dirname(plist), sessions, worktrees, oldRoot, terminalAgent]) {
     await mkdir(dir, { recursive: true });
   }
   await writeFile(join(agent, 'auth.json'), 'fake Air credentials', { mode: 0o600 });
@@ -83,7 +84,7 @@ async function fixture(t, { loaded = true, rc = false } = {}) {
   await writeFile(archive, 'fake archive');
   await writeFile(plist, OLD_PLIST);
   await writeFile(join(root, 'identity.json'), 'fixture identity, never print');
-  await writeFile(join(root, 'worker-env.json'), '{}');
+  await writeFile(join(root, 'worker-env.json'), '{}', { mode: 0o600 });
   await writeFile(join(root, 'lock.db'), '');
   await writeFile(path, JSON.stringify(state));
   await writeFile(original, 'original session content');
@@ -404,6 +405,58 @@ for (const file of ['identity.json', 'worker-env.json', 'settings.json', 'plist'
     assert.ok(!f.calls.some(call => call === 'activate' || call.startsWith('start:')));
   });
 }
+
+test('离线备份允许旧环境缺失，但拒绝身份缺失和链接形式的旧环境', async t => {
+  const fresh = await fixture(t);
+  const legacy = 'worker-env.json';
+  await rm(join(fresh.root, legacy));
+  await fresh.switch();
+  await assert.rejects(lstat(join(await fresh.backup(), 'host', legacy)), { code: 'ENOENT' });
+  await assert.rejects(lstat(join(fresh.root, legacy)), { code: 'ENOENT' });
+
+  const bad = await fixture(t);
+  await rm(join(bad.root, legacy));
+  await symlink('identity.json', join(bad.root, legacy));
+  await assert.rejects(bad.switch(), /配置缺失.*未停机/u);
+  await rm(join(bad.root, legacy));
+  await rm(join(bad.root, 'identity.json'));
+  await assert.rejects(bad.switch(), /身份.*未停机/u);
+  assert.deepEqual(bad.calls, []);
+});
+
+test('原 Mac 升级在成功启动后才提示；备份原件，取消、失败和捕获输出时不写标记', async t => {
+  const legacy = 'worker-env.json';
+  const marker = '.worker-env-notified';
+  const config = JSON.stringify({ NODE_EXTRA_CA_CERTS: '/private/fixture-secret.pem' });
+  const setup = async noticeTTY => {
+    const f = await fixture(t, { rc: true });
+    await writeFile(join(f.root, legacy), config);
+    f.notices = [];
+    Object.assign(f.runtime, { noticeTTY, writeNotice: text => f.notices.push(text) });
+    f.onStart = () => assert.rejects(lstat(join(f.root, marker)), { code: 'ENOENT' });
+    return f;
+  };
+  const success = await setup(true);
+  await success.switchRc();
+  assert.equal(success.notices.length, 1);
+  assert.match(success.notices[0], /私有 CA.*TLS 信任/u);
+  assert.doesNotMatch(success.notices[0], /fixture-secret/u);
+  assert.equal(await readFile(join(await success.backup(), 'host', legacy), 'utf8'), config);
+  assert.equal(await readFile(join(success.root, legacy), 'utf8'), config);
+  assert.equal(await readFile(join(success.root, marker), 'utf8'), '');
+
+  const cancelled = await setup(true);
+  await assert.rejects(cancelled.switchRc(() => false), /升级已取消/u);
+  const broken = await setup(true);
+  broken.relayOnline = false;
+  await assert.rejects(broken.switchRc(), /未确认 Host 服务及生产 Relay 恢复/u);
+  const captured = await setup(false);
+  await captured.switchRc();
+  for (const f of [cancelled, broken, captured]) {
+    assert.deepEqual(f.notices, []);
+    await assert.rejects(lstat(join(f.root, marker)), { code: 'ENOENT' });
+  }
+});
 
 test('新版启动后，原授权不符或 Relay 离线都不能报告切换成功', async (t) => {
   const f = await fixture(t);

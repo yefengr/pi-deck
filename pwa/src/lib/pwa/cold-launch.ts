@@ -35,6 +35,7 @@ export type ColdLaunch = {
   configuration: LaunchConfiguration;
   thinking: ThinkingLevel | null;
   phase: "launching" | "failed" | "unconfirmed";
+  failure?: "shell_init_failed" | "shell_init_timeout" | "slot_unknown";
   /** 查账确认失败可解除未决标记，但只有匹配的直接成功才允许交接消息。 */
   unsettledRequest?: { id: string | null };
 };
@@ -56,7 +57,7 @@ export function coldLaunchMessage(cold: ColdLaunch, text: string): TimelinePendi
     kind: "pending", id: `pending:${cold.key}`, clientRequestId: cold.key, requestId: cold.key,
     text: text.trim(), localCommand: cold.localCommand, createdAt: cold.createdAt,
     delivery: cold.phase === "launching" ? "pending" : cold.phase === "failed" ? "failed" : "unknown_delivery",
-    ...(cold.phase === "failed" ? { deliveryFailure: { code: "unavailable", retryable: true } } : {}),
+    ...(cold.phase === "failed" ? { deliveryFailure: { code: "unavailable", retryable: cold.failure !== "slot_unknown" } } : {}),
   };
 }
 

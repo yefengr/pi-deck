@@ -1,7 +1,7 @@
 import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { must, SYSTEM_PATH } from './air-mac.mjs';
+import { must } from './air-mac.mjs';
 import { CLI, cliScript, fileSummary, NODE, verifyApp } from './channel-mac-format.mjs';
 import { probeMac } from './channel-mac-probe.mjs';
 import { assertRecoveryIdle, assertStopped, inspectTarget } from './channel-mac-target.mjs';
@@ -161,14 +161,8 @@ async function restore(ctx, record) {
 async function setup(ctx, record) {
   owned(ctx, record);
   const cli = cliAt(ctx, appAt(ctx));
-  const args = ['service', 'install', '--managed-manifest', join(appAt(ctx), 'manifest.json')];
-  if (record.kind === 'new') {
-    const worker = join(transaction(ctx), 'worker-env.json');
-    if (!stat(worker)) writeFileSync(worker, JSON.stringify({ PATH: `${join(appAt(ctx), 'runtime/bin')}:${SYSTEM_PATH}:/opt/homebrew/bin:/usr/local/bin` }),
-      { flag: 'wx', mode: 0o600 });
-    args.push('--worker-env', worker);
-  }
-  must((await cli(...args)).installed === true, '未确认注册常驻服务');
+  must((await cli('service', 'install', '--managed-manifest', join(appAt(ctx), 'manifest.json'))).installed === true,
+    '未确认注册常驻服务');
   save(ctx, record, 'starting');
   must((await cli('service', 'start')).loaded === true, PENDING);
 }

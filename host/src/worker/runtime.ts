@@ -1,11 +1,10 @@
 import { realpathSync } from 'node:fs';
-import { setGlobalProxyFromEnv } from 'node:http';
 import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, EventBus, ExtensionError, ExtensionUIContext, InputSource, SessionManager } from '@earendil-works/pi-coding-agent';
 import { thinkingLevelSchema } from '@pi-air/protocol/session';
 import type { createManagedProvider } from '@yefengr/pi-provider-manager/managed';
 import { registerAirWorktree } from './managed-worktree.js';
 import type { Delegation, ParentMessage } from '../daemon/supervisor-ipc.js';
-import { parseHttpProxyUrl } from '../proxy-url.js';
+import { configureSdkHttp } from './sdk-http.js';
 import { worktreeLoader } from './managed-worktree-loader.js';
 import { AIR_DELIVERY, airEnvironmentPrompt } from './system-prompt.js';
 import { mcpCommandFactory } from './commands.js';
@@ -39,16 +38,6 @@ export async function planSession(init: WorkerInit): Promise<{ sdk: Sdk; fresh?:
 type RuntimeHooks = { input?(source: InputSource): void; status?(payload: unknown): void; publication?: PublishFileToolOptions;
   workspace: WorkspaceLifecycle; };
 
-function configureModelProxy(value: string | undefined): void {
-  if (!value?.trim()) return;
-  const proxy = parseHttpProxyUrl(value);
-  if (!proxy) throw new Error('invalid Pi httpProxy');
-  // SDK 不走 Pi CLI 的代理初始化。此设置只影响当前 Worker 进程。
-  const proxyEnv = { HTTP_PROXY: proxy.href, HTTPS_PROXY: proxy.href };
-  setGlobalProxyFromEnv(proxyEnv);
-  Object.assign(process.env, proxyEnv);
-}
-
 export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: string, fresh: SessionManager | undefined, hooks: RuntimeHooks): Promise<AgentSessionRuntime> {
   if (init.delegation && (!fresh || init.sessionPath)) throw new Error('delegation requires a new session');
   const sessionManager = fresh ?? sdk.SessionManager.open(nativePath);
@@ -78,7 +67,7 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
     if (directory !== leasedCwd || realpathSync.native(process.cwd()) !== leasedCwd) throw new Error('unleased native directory');
     const settingsManager = sdk.SettingsManager.create(cwd, agentDir, { projectTrusted: true });
     if (!proxyInitialized) {
-      configureModelProxy(settingsManager.getGlobalSettings().httpProxy);
+      await configureSdkHttp(settingsManager.getGlobalSettings().httpProxy, settingsManager.getHttpIdleTimeoutMs());
       proxyInitialized = true;
     }
     const { createManagedProvider } = await import('@yefengr/pi-provider-manager/managed');

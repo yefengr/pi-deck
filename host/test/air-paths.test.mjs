@@ -176,7 +176,7 @@ test('service 固定账户默认；正式和测试 plist 的显式 run 参数均
   assert.throws(() => resolveAirPaths({ dataDir, agentDir }), PATH_ERROR);
 });
 
-test('SDK 净化不修改调用方；Worker 复用净化并保留 PATH/证书白名单和代理隔离', (t) => {
+test('SDK 净化不修改调用方；Worker 基础环境忽略旧 PATH、证书和前台代理', (t) => {
   const { scratch, home } = world(t);
   const root = parentDir(join(scratch, 'host'));
   const agentDir = join(scratch, 'agent');
@@ -200,5 +200,6 @@ test('SDK 净化不修改调用方；Worker 复用净化并保留 PATH/证书白
   assert.equal(worker.PI_CODING_AGENT_DIR, agentDir);
   assert.equal(worker.PI_AIR_DATA_ROOT, root);
   assert.equal(worker.PI_AIR_ATTACHMENT_ROOT, join(root, 'attachments'));
-  for (const [key, value] of Object.entries(allowed)) assert.equal(worker[key], value, key);
+  assert.equal(worker.PATH, '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin');
+  assert.equal(worker.NODE_EXTRA_CA_CERTS, undefined);
 });

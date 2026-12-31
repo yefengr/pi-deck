@@ -97,7 +97,7 @@ const harness = vi.hoisted(() => ({
   worktree: undefined as SessionWorkspaceOptions["worktree"],
   providers: undefined as SessionWorkspaceOptions['providers'],
   context: undefined as SessionWorkspaceOptions["context"],
-  resumeResult: undefined as "hold" | "rejected" | "unconfirmed" | undefined,
+  resumeResult: undefined as "hold" | "rejected" | "unconfirmed" | "shell_init_failed" | "shell_init_timeout" | "slot_unknown" | undefined,
   shopRuntimeId: undefined as string | undefined,
   failHistoryOnce: false,
   readingHistory: undefined as SequencedTimelineEvent[] | undefined,
@@ -194,6 +194,9 @@ vi.mock("@/lib/pi-air/relay-client", () => ({
         }
         providerResult = { quotaSubscriptionId: subscriptionId };
       }
+      const resumeError = harness.resumeResult === "rejected" ? "capacity"
+        : harness.resumeResult === "shell_init_failed" || harness.resumeResult === "shell_init_timeout" || harness.resumeResult === "slot_unknown"
+          ? harness.resumeResult : undefined;
       const response: ControlResponse | null = request.type === "page_activity"
         ? { ...header, type: "page_activity_result", result: { pairing_id: CONTROL, revision } }
         : request.type === "completion_list" ? { ...header, type: "completion_list_result", result: { revision,
@@ -201,8 +204,8 @@ vi.mock("@/lib/pi-air/relay-client", () => ({
             slot_id: API.endpoint_id, project_id: PROJECTS[1].project_id, session_id: API_SESSION, completed_at: DEMO_BASE_MS,
             revision, unread: true, kind: "run", result_id: "api-done", group_id: "export", status: "complete", empty: false,
           }] : [] } }
-        : request.type === "resume_slot" && harness.resumeResult === "rejected"
-        ? { ...header, type: "resume_slot_result", status: "error", error: { code: "capacity" } } : failHistory
+        : request.type === "resume_slot" && resumeError
+        ? { ...header, type: "resume_slot_result", status: "error", error: { code: resumeError } } : failHistory
         ? { ...header, type: "read_session_history_result", status: "error", error: { code: "stale" } }
         : providerResult ? { ...header, type: "provider_manage_result", result: providerResult } : request.type === "list_projects"
         ? { ...header, type: "list_projects_result", result: { items: PROJECTS } }

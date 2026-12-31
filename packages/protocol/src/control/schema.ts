@@ -227,6 +227,8 @@ export const controlErrorCodeSchema = z.enum([
   "capacity",
   "runtime_error",
   "missing_credentials",
+  "shell_init_failed",
+  "shell_init_timeout",
   "notification_storage",
   "notification_unconfigured",
   "shutting_down",

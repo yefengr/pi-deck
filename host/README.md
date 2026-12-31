@@ -153,17 +153,39 @@ Worker 从受管 `PATH` 中的可信绝对目录查找工具，排除项目目�
 
 每台 Host 都要能直连浏览器使用的推送服务：Chrome 使用 `fcm.googleapis.com`，Apple 使用 `web.push.apple.com`。这条 HTTPS 连接不使用 Relay 或模型代理；Relay 在线不代表推送服务可达。系统推送是尽力送达，不能用来确认任务是否完成。
 
+## Agent 运行环境与本机诊断
+
+每次新建或恢复会话实例时，Worker 先以该账户的登录 Shell 进行一次交互式登录初始化，再进入项目或工作树目录，取得导出的变量。请只使用可信的启动脚本、项目和扩展：脚本会实际执行，模型、扩展和工具共享导出的代理、凭据等变量。Air 固定自身目录、会话和通信设置，不继承 `NODE_OPTIONS`、`NODE_PATH`。不会把环境清单传给浏览器，但命令和扩展自己打印的内容可能进入会话。
+
+- 这不是已有终端窗口。没有真实终端、提示符、函数或别名快照。Pi 仍按自己的 `shellPath` 和 `shellCommandPrefix` 执行命令。浏览项目和模型预览不运行登录脚本，因此只靠这些变量启用的模型或命令可能在预览中缺席。
+- 同一实例中的 `/reload`、目录迁移和回切不重新采集。更改 Shell 配置后，等任务完成，停止并恢复实例。初始化失败或超过 10 秒会明确提示；请检查脚本是否等待输入、需要终端或提前退出。确认已清理才手动重试。结果待核对时只查原请求，`unknown` 时请先到电脑端检查，勿重发原消息。
+- 离线包自带的 Node 只运行产品，不会加入工具的 PATH。没有另装 Node 也能使用 Air；需要 `node` 或 `npm` 的命令仍要求自己的运行环境。请勿把产品运行时目录加入 PATH 或设为 npm 的安装前缀。
+
+在运行 Host 的电脑上，先用 `pi-air ps` 或 `pi-air project list` 找到 ID。以下用 `agy` 举例：
+
+```sh
+pi-air env --slot <槽位ID> agy
+pi-air env --slot <槽位ID> agy --compare
+pi-air env --project <项目ID> agy
+```
+
+第一条只查运行中实例。后两条会另跑一次登录脚本，分别对照该实例当前目录、检查项目主目录；不唤醒实例、不更新其环境，也不执行被查程序。Host 离线时无法查询。
+
+`worker` 是当前实例，`fresh` 是新采集结果。`cwd` 和候选来源以 `~`、工作目录 `.` 或系统位置标签表示。`bash_path` 和 `extension_path` 是 Pi Shell 和普通扩展按 PATH 查找的候选顺序，`executable` 表示可执行，`product` 为真时请核对是否误指向产品目录。命令前缀、扩展自行指定环境或版本管理器的转发程序都可能改变最终结果。只有新采集才显示 `login_category`：例如 `function` 表示登录 Shell 使用函数，直接调用同名文件不会经过该函数，不能据此判断登录状态。
+
+**旧配置迁移**：不再支持 `service install --worker-env`，不会创建或加载旧 `worker-env.json`，已有文件原样保留。看到迁移提示时请将自定义工具路径改由登录 Shell 导出。依赖私有 CA 的模型连接可能失效：Shell 中的 `NODE_EXTRA_CA_CERTS` 可用于之后启动的 Node 子进程，但此时 Worker 已启动，它的 TLS 信任不会随之改变。请在升级前核验证书信任与模型连接，不要关闭证书校验。
+
 ## 代理配置
 
-前台和 macOS 常驻各自只读取本机配置，不继承终端代理环境变量。两条连接默认直连，配置互不影响：
+Host 与 Worker 的代理来源相互独立：
 
 - **Host → Relay**：只在需要代理时，在 Host Store 根（默认 `~/.pi-air/host/`）创建当前用户所有、权限为 `0600` 的 `settings.json`。配置后重启 Host 生效。
   ```json
   { "relay": { "httpProxy": "http://127.0.0.1:7890" } }
   ```
-- **Worker → 模型**：读取 Air 用户配置（默认 `~/.pi-air/agent/`）的 `settings.json` 中的 `httpProxy`，不读终端 Pi 或项目的代理设置。更改后停止并恢复 Worker 即可。
+- **Worker → 模型**：保留登录 Shell 导出的代理，Air 用户配置（默认 `~/.pi-air/agent/settings.json`）的 `httpProxy` 仅补齐缺少的 `HTTP_PROXY`、`HTTPS_PROXY`。小写变量和 `NO_PROXY` 由 Pi 原生网络层处理。项目的 `httpProxy` 不配置模型代理。更改后停止并恢复 Worker。
 
-两处 `httpProxy` 都接受 `http://` 或 `https://` 代理地址。代理设定不会写入 LaunchAgent plist。常驻 Host 不读取 Worker 的 `NODE_EXTRA_CA_CERTS`；通过私有 CA 签发证书的 Relay 或 HTTPS 代理，不能靠 `--worker-env` 为 Host 增加信任。旧测试安装若曾用 `--worker-env` 传代理，请从 `worker-env.json` 移除代理变量。
+两处 `httpProxy` 都接受 `http://` 或 `https://` 代理地址。代理设定不会写入 LaunchAgent plist。Worker 的变量不影响 Host 到 Relay 的连接、推送或额度查询。
 
 ## macOS 常驻
 
@@ -180,7 +202,7 @@ pi-air service uninstall    # 停止并注销常驻服务，保留命令、身�
 ```
 
 - `install` 只写 plist，不立即启动；常驻进程固定当前 Node 与 CLI 的绝对路径，移动或重装后用新入口重新 `stop → install → start`。正常清理窗口调整后也须重新安装 plist，应用配套的服务退出期限；仅换包不会更新已安装的 LaunchAgent。
-- 启动 Node 前会清空继承环境，不读取 shell 启动文件。`service install --worker-env /absolute/path/to/file.json` 仅从自有 `0600` 文件导入 `PATH` 和 `NODE_EXTRA_CA_CERTS`，写入数据目录下 `0600` 的 `worker-env.json` 供 Worker 使用，不复制进 plist。
+- LaunchAgent 启动 Host 前会清空继承环境，不读取 Shell 启动文件。手动前台 `run` 则从当前终端启动；两者均在真正启动 Worker 时单独获取[会话环境](#agent-运行环境与本机诊断)。
 - 隔离服务须同时传 `--label com.pi-air.host.test-<name>`、`--data-dir`、`--agent-dir`；两个目录以及派生工作树不得与正式 Air、旧 Pi Deck 或终端 Pi 目录重叠。
 - 日志目录为 `0700`、常驻日志为 `0600`，只记录受控事件。
 

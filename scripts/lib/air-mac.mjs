@@ -69,6 +69,7 @@ export function macRuntime() {
   return {
     platform: process.platform, uid: process.getuid?.(), env: process.env, pid: process.pid,
     node: process.execPath, version: process.version, tty: process.stdin.isTTY && process.stdout.isTTY,
+    noticeTTY: process.stdout.isTTY && process.stderr.isTTY,
     home: () => userInfo().homedir, sleep,
     async run(file, args, options) {
       return (await exec(file, args, { ...options, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 })).stdout;
@@ -274,13 +275,10 @@ export async function prepareMac({ folder, archive, version, node }, runtime = m
   }
 }
 
-export async function installFirst(ctx, folder, prepared) {
+export async function installFirst(ctx, _folder, prepared) {
   let changing = false;
   try {
     const { stage, candidate } = prepared;
-    const workerEnv = join(folder, 'worker-env.json');
-    await writeFile(workerEnv, JSON.stringify({ PATH: `${ctx.bin}:${SYSTEM_PATH}:/opt/homebrew/bin:/usr/local/bin` }),
-      { flag: 'wx', mode: 0o600 });
     must((await detectInstall(ctx)).mode === 'new', '准备期间出现现有 Air 安装，未改动目标');
     const { uid, dev, scope, pkg, command, runtime, cli } = ctx;
     if (!stat(scope)) await mkdir(scope, { mode: 0o755 });
@@ -296,7 +294,7 @@ export async function installFirst(ctx, folder, prepared) {
     must((await cli('init')).initialized === true, '未确认完成身份初始化');
     const doctor = await cli('doctor');
     must(DOCTOR.every(key => doctor[key] === true), 'Host doctor 未通过');
-    must((await cli('service', 'install', '--relay', AIR_RELAY, '--worker-env', workerEnv)).installed === true, '未确认安装常驻服务');
+    must((await cli('service', 'install', '--relay', AIR_RELAY)).installed === true, '未确认安装常驻服务');
     must((await cli('service', 'start')).loaded === true, '未确认启动常驻服务');
     for (let poll = 0; poll < 30; poll++) {
       const job = await cli('service', 'status');

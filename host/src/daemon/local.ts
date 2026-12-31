@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { basename, resolve } from 'node:path';
 import { z } from 'zod';
+import { commandName } from '../environment-ipc.js';
 import { sanitizeDisplayName } from './display-name.js';
 import { doctor } from './environment.js';
 import { PersistentIdentities, samePersistentIdentity } from './filesystem-identity.js';
@@ -17,6 +18,8 @@ const id = z.string().uuid().refine((value) => value === value.toLowerCase());
 export const localCommand = z.discriminatedUnion('command', [
   z.strictObject({ command: z.literal('status') }),
   z.strictObject({ command: z.literal('doctor') }),
+  z.strictObject({ command: z.literal('env'), slot: id.optional(), project: id.optional(), name: commandName, compare: z.boolean() })
+    .refine(value => value.slot ? !value.project : !!value.project && !value.compare),
   z.strictObject({ command: z.literal('ps') }),
   z.strictObject({ command: z.literal('owners') }),
   z.strictObject({ command: z.literal('pair'), ttlMs: z.number().int().optional() }),
@@ -34,7 +37,7 @@ function ownerShortId(key: string): string {
 
 type LocalContext = {
   store: Store;
-  supervisor?: Pick<Supervisor, 'active' | 'revoke' | 'stop'>;
+  supervisor?: Pick<Supervisor, 'active' | 'revoke' | 'stop' | 'inspectEnvironment'>;
   unavailableProjects: Set<string>;
   agentDir: string;
   accepting: () => boolean;
@@ -56,6 +59,9 @@ export async function executeLocal(ctx: LocalContext, cmd: LocalCommand, link?: 
   const { store, supervisor } = ctx;
   if (!ctx.accepting() && cmd.command !== 'status' && cmd.command !== 'ps' && cmd.command !== 'stop') throw new AirError('shutting_down');
   switch (cmd.command) {
+    case 'env':
+      if (!supervisor) throw new AirError('host_offline');
+      return supervisor.inspectEnvironment(cmd, ctx.unavailableProjects);
     case 'doctor': return doctor(store.root, ctx.agentDir);
     case 'status': return {
       relay_online: link?.ready ?? false, host_running: link !== undefined, acl_revision: store.state.aclRevision,

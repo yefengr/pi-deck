@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **350 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **358 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -34,6 +34,7 @@
 | 首发附件 | [启动中可逐件移除附件](devices/desktop-first-message-attachments.png) | [窄屏首发附件](devices/mobile-first-message-attachments.png) |
 | 首发状态预览 | [模型、额度与工作区分支](devices/desktop-launch-status.png) · [查看被截断的模型名](devices/desktop-launch-full-name.png) · [发送时保留状态卡](devices/desktop-launch-sending.png) | [发送前的配置与额度](devices/mobile-launch-status.png) · [点按查看完整模型名](devices/mobile-launch-full-name.png) · [首发中重新打开抽屉](devices/mobile-launch-sending.png) |
 | 首条消息 | [首条气泡与临时在线行](devices/desktop-first-message-launching.png) | [明确失败，原地重试](devices/mobile-first-message-failed.png) · [启动结果未知，仅核对](devices/mobile-first-message-unconfirmed.png) |
+| 首发环境失败 | [初始化失败，保留附件可重试](devices/desktop-first-message-shell-failed.png) · [槽位未知，提示电脑端核对](devices/desktop-first-message-slot-unknown.png) | [窄屏初始化超时，保留附件可重试](devices/mobile-first-message-shell-timeout.png) · [窄屏槽位未知，禁重试](devices/mobile-first-message-slot-unknown.png) |
 | 跨电脑会话导航 | [侧栏收起](devices/desktop-sidebar-collapsed.png) · [会话菜单重命名与置顶](devices/desktop-session-actions-menu.png) | [统一会话列表](devices/mobile-cross-device-navigation.png) |
 | 会话置顶 | [跨电脑置顶与普通会话](devices/desktop-pinned-sessions.png) | [取消置顶菜单](devices/mobile-pinned-sessions.png) |
 | 会话续页加载 | [侧栏保留已读列表](devices/desktop-session-page-loading.png) | [抽屉保留已读列表](devices/mobile-session-page-loading.png) |
@@ -81,6 +82,7 @@
 | 已停止的受管会话 | [阅读本地历史并可直接输入](session/desktop-stopped-resumable.png) · [读取失败时可重试](session/desktop-history-retry.png) | [回读电脑历史并可直接输入（深色）](session/mobile-stopped-resumable.png) · [读取失败时可重试（深色）](session/mobile-history-retry.png) |
 | 已停止会话的待发附件 | [选本地附件与编辑草稿，不唤醒实例](session/desktop-stopped-session-attachments.png) | [窄屏预览待发附件，不上传（深色）](session/mobile-stopped-session-attachments.png) |
 | 发送时按需恢复 | [历史、待发消息与下一条草稿](session/desktop-resuming-session.png) · [恢复失败，重试或恢复编辑](session/desktop-resume-rejected.png) · [恢复结果未知，核对状态](session/desktop-resume-unconfirmed.png) | [窄屏等待发送（深色）](session/mobile-resuming-session.png) · [窄屏恢复失败](session/mobile-resume-rejected.png) · [窄屏核对恢复结果](session/mobile-resume-unconfirmed.png) |
+| 恢复环境失败 | [初始化超时，重试或恢复编辑](session/desktop-resume-shell-timeout.png) · [槽位未知，原气泡禁重试](session/desktop-resume-slot-unknown.png) | [窄屏初始化失败（深色）](session/mobile-resume-shell-failed.png) · [窄屏槽位未知（深色）](session/mobile-resume-slot-unknown.png) |
 | 运行实例换代 | [同一会话保留正文和未发草稿](session/desktop-runtime-replaced-draft.png) | [窄屏保留未发草稿及本地附件（深色）](session/mobile-runtime-replaced-draft.png) |
 | 预计排队的附件 | [本窗口上传与下一条草稿](session/desktop-queue-upload.png) | [窄屏排队区上传](session/mobile-queue-upload.png) |
 | 图片上传 | [图片缩略图与上传进度（深色、大字号）](session/desktop-image-upload.png) | [窄屏图片上传进度](session/mobile-image-upload.png) |

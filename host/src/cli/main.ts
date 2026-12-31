@@ -16,6 +16,7 @@ import { ProjectLaunchBindings } from '../daemon/project-launch-bindings.js';
 import { RelayLink, relayUrl } from '../daemon/relay.js';
 import { AirError, Store } from '../daemon/store.js';
 import { Supervisor } from '../daemon/supervisor.js';
+import { warnLegacyWorkerEnvironment } from '../daemon/worker-env-notice.js';
 
 const HELP = `pi-air [--data-dir PATH] [--agent-dir PATH] <命令>
   init | doctor | run [--relay URL | --managed-manifest PATH] | status | ps | owners
@@ -24,8 +25,10 @@ const HELP = `pi-air [--data-dir PATH] [--agent-dir PATH] <命令>
   project rebind <id> [--apply]
   stop <slot-id|--all>
   service install|start|stop|status|uninstall [--label LABEL]
-    install 可另外指定 [--relay URL | --managed-manifest PATH] [--worker-env FILE]
+    install 可另外指定 [--relay URL | --managed-manifest PATH]
     uninstall 停止并注销常驻服务，保留程序、命令入口和数据
+  env --slot <id> <命令名> [--compare] | env --project <id> <命令名>
+    --compare 和 --project 会运行一次登录 Shell 初始化脚本；不执行被查命令
   install <source> | list | remove <source>
   update --extensions | update <source> | config
 
@@ -54,7 +57,7 @@ function extensionArgs(args: readonly string[]): string[] {
 const SERVICE_ACTIONS = new Set(['install', 'start', 'stop', 'status', 'uninstall']);
 const projectIdSchema = z.string().uuid().refine((id) => id === id.toLowerCase());
 
-type Flags = { ttl?: string; force?: boolean; all?: boolean };
+type Flags = { ttl?: string; force?: boolean; all?: boolean; slot?: string; project?: string; compare?: boolean };
 function toLocal(args: readonly string[], options: Flags): LocalCommand {
   const [cmd, sub, third] = args;
   if (args.length === 1) {
@@ -66,6 +69,9 @@ function toLocal(args: readonly string[], options: Flags): LocalCommand {
     if (cmd === 'status' || cmd === 'ps' || cmd === 'owners' || cmd === 'doctor') return parseLocal({ command: cmd });
   }
   if (args.length === 2) {
+    if (cmd === 'env' && (options.slot === undefined) !== (options.project === undefined)) {
+      return parseLocal({ command: 'env', name: sub, slot: options.slot, project: options.project, compare: !!options.compare });
+    }
     if (cmd === 'revoke') return parseLocal({ command: cmd, shortId: sub });
     if (cmd === 'stop' && !options.all) return parseLocal({ command: cmd, id: sub });
     if (cmd === 'project' && sub === 'list') return parseLocal({ command: 'project-list' });
@@ -131,6 +137,7 @@ async function foreground(store: Store, agentDir: string, source: string | Manag
     link.start();
     providers.start();
     process.stderr.write('{"event":"host_listening"}\n');
+    if (typeof source === 'string' && process.stdout.isTTY && process.stderr.isTTY) warnLegacyWorkerEnvironment(store.root);
     const restarting = supervisor.restart(unavailableProjects);
     void restarting.catch(fail);
   });
@@ -144,7 +151,8 @@ async function main() {
       'managed-manifest': { type: 'string' },
       ttl: { type: 'string' }, force: { type: 'boolean' }, all: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
       extensions: { type: 'boolean' },
-      label: { type: 'string' }, 'worker-env': { type: 'string' }, apply: { type: 'boolean' },
+      label: { type: 'string' }, apply: { type: 'boolean' },
+      slot: { type: 'string' }, project: { type: 'string' }, compare: { type: 'boolean' },
     } });
   } catch { throw new AirError('invalid_command'); }
   const { values, positionals, tokens } = parsed;
@@ -169,7 +177,10 @@ async function main() {
   }
   if (manifest !== undefined && process.argv[1] !== defaultServiceDependencies().cliPath) throw new AirError('invalid_managed_manifest');
   if (values.label !== undefined && cmd !== 'service') throw new AirError('invalid_command');
-  if (values['worker-env'] !== undefined && !installingService) throw new AirError('invalid_command');
+  for (const name of ['slot', 'project', 'compare']) {
+    const count = tokens.filter(token => token.kind === 'option' && token.name === name).length;
+    if (count > 1 || (count && cmd !== 'env')) throw new AirError('invalid_command');
+  }
   if (values.extensions && cmd !== 'update') throw new AirError('invalid_command');
   const commandIndex = tokens.find(token => token.kind === 'positional')!.index;
   const extension = EXTENSION_COMMANDS.has(cmd!) ? extensionArgs(process.argv.slice(2 + commandIndex)) : undefined;
@@ -197,8 +208,10 @@ async function main() {
       root, agentDir, label: values.label,
       dataDirExplicit: values['data-dir'] !== undefined, agentDirExplicit: values['agent-dir'] !== undefined,
     };
-    if (sub === 'install') result = installService({ ...target, ...route, workerEnvPath: values['worker-env'] });
-    else if (sub === 'start') result = startService(target);
+    if (sub === 'install') {
+      result = installService({ ...target, ...route });
+      if (!manifest && process.stdout.isTTY && process.stderr.isTTY) warnLegacyWorkerEnvironment(root);
+    } else if (sub === 'start') result = startService(target);
     else if (sub === 'stop') result = stopService(target);
     else if (sub === 'status') result = serviceStatus(target);
     else result = uninstallService(target);
@@ -220,8 +233,10 @@ async function main() {
     try { result = rebindProject(store, agentDir, projectId.data, values.apply ?? false); } finally { store.close(); }
   } else {
     const local = toLocal(positionals, values);
+    if (local.command === 'env' && (local.compare || local.project)) process.stderr.write('正在请求独立诊断，将运行登录 Shell 初始化脚本。\n');
     const online = await tryLocal(root, local);
     if (online) result = online.result;
+    else if (local.command === 'env') throw new AirError('host_offline');
     else {
       const store = Store.open(root);
       try {

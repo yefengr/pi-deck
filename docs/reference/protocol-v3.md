@@ -167,7 +167,7 @@ Session v2 的 `provider_select` 同时绑定 channel、session 和 leaf。`acti
 - Session v2 的 `representation:summary` 工具终态事件仅在 `tool:worktree_create` 且 `status:complete` 时可附 `worktree_session_id`（不同于来源的原生会话 UUID）。从工具结构化回执取得；客户端用同设备同项目的 `source_session_id` 反向核对后才展示消息链接。该字段不授予执行权限。
 - `worktree_id` 是 Host 核验的工作树身份（64 位小写十六进制），不是路径。`WorktreeSummary {worktree_id,name,branch?,head,status,session_count,locked}` 中，`name` 为 1–40 个小写 ASCII 字母或数字，可用单个连字符分段；`branch` 为安全的相对 Git 分支名，最多 240 个 UTF-16 码元，分离 HEAD 时省略。`head` 与 `setup_hook_blob_id` 是 40 或 64 位十六进制 Git 对象 ID。`status` 为 `busy`、`dirty`、`idle` 或 `unavailable`；`session_count` 是关联会话数（非负安全整数），`locked` 为 Git 锁定标记。列表每页最多 32 项。
 - `WorktreeCreate` 共用 `{name,mode,setup_hook_blob_id?}`。`new-branch` 必传 `branch` 和 `base_ref`（起始分支或 `HEAD`）；`existing-branch` 只加 `branch`；`detached` 只加 `base_ref`（7–64 位十六进制提交 ID）。列表返回 `setup_hook_blob_id` 时，须审查 `.pi/worktree/setup.sh` 并明确批准对应内容，创建时原样提交 ID，Host 再核实，不能用布尔值代替。创建工作树不启动 Worker。
-- `start_slot` 省略目标时在主工作区启动；指定时只启动该项目下核验过的工作树，不能回退到主工作区。`workspace.busy:true` 只反映当前占用。新建、恢复和已确认且通过预检的移除由 Host 裁决：安全空闲时先交接并复核，不安全或并发争用返回 `slot_active`，占用未知返回 `slot_unknown`。同一目标已启动也可能返回 `slot_active`，客户端可精查但不能据此补发。启动和恢复的 Control 等待预算为 115 秒，覆盖工作树准备、启动和交接。`source_session_id` 仅在目标有可信来源时提供，指向同一设备、同一项目下另一原生会话的 UUID，不授予操作权限。
+- `start_slot` 省略目标时在主工作区启动；指定时只启动该项目下核验过的工作树，不能回退到主工作区。`workspace.busy:true` 只反映当前占用。新建、恢复和已确认且通过预检的移除由 Host 裁决：安全空闲时先交接并复核，不安全或并发争用返回 `slot_active`，占用未知返回 `slot_unknown`。同一目标已启动也可能返回 `slot_active`，客户端可精查但不能据此补发。启动和恢复的 Control 等待预算为 230 秒，含一次环境初始化及清理余量。`source_session_id` 仅在目标有可信来源时提供，指向同一设备、同一项目下另一原生会话的 UUID，不授予操作权限。
 - `remove_worktree` 必须回传用户确认时的身份、HEAD 和关联分支；Host 复检后安全移除。只有 `delete_branch:true` 才另行授权安全删除本地分支。`WorktreeRemoval {worktree_id,branch_status}` 中，`preserved`、`deleted`、`not-applicable`、`failed` 分别表示保留、已删除、无关联分支、已移除工作树但删除分支失败。确认移除后，关联槽位的 `workspace.removed:true` 必须伴随 `available:false`，可带 `branch_status`；仅不可用不代表已移除。`cleanup_error:true` 表示自身实例停止后清理失败。
 - `read_session_history` 和 `verify_session_history` 只读已停止的受管会话，不启动 Worker。每次核实 Owner、控制连接和页面通道、授权代次、项目、`slot_id + session_id`、停机事实、租约及原件身份。主工作区核对授权项目与原生头，工作树按登记信息核对，目录已移除也可读。拒绝活跃、未知或证据不足的槽位。`failed`、`crashed` 和旧记录不得降低身份要求。未曾落盘的可信空会话与原件丢失不同。
 - `read_session_history` 默认取最新一段；`anchor_seq` 是正整数，取以 `min(anchor_seq, head_seq)` 结尾的一段，与 `cursor` 互斥。`head_seq` 是当前分支末序号，`leaf_id` 为原生叶节点 ID 或 `null`。页内按闭区间 `[start_seq,end_seq]` 连续正序，最多 32 条，事件身份和叶节点须与页一致。仅空历史三序号均为 0。`earlier_cursor` 当且仅当 `start_seq > 1` 返回，指向前段末条；`later_cursor` 当且仅当 `end_seq < head_seq` 返回，指向后段首条。续页与本页相邻，不重叠。
@@ -176,6 +176,7 @@ Session v2 的 `provider_select` 同时绑定 channel、session 和 leaf。`acti
 - `snapshot_id` 为短时不透明标识。快照、游标及核验结果只在原授权、控制连接与通道、项目、槽位、会话和原件版本下有效。运行、租约变化、撤权、断线、过期或回收后丢弃；旧游标报 `invalid_cursor`，按最新段或锚点重新定位。核验剩余有效期 `valid_for_ms` 最多 60 秒，客户端从发出请求起保守计时。核验不是未来读取或恢复的授权。
 - 工作树和历史页的游标沿用 `[A-Za-z0-9_:-]{1,96}` 不透明 token。每页均须用 `controlResponseFitsRelayFrame` 核对完整 Control 下行帧；历史片段还要计入片内 Base64 和外层 `ct` 的两次膨胀，不能直接照搬 Session 分页大小。
 
+- 启动、恢复、重复请求及查账以同一操作记录和槽位为准。`starting` / `stopping` 不结算，丢失回包只查询原请求。`unknown` 结束客户端跟踪，原消息不得重试，Host 保留未知槽位。已确认清理后才结算启动失败：登录 Shell 超过 10 秒为 `shell_init_timeout`，其他采集失败为 `shell_init_failed`，不传启动脚本输出。查账不自动投递或导航。
 - `get_operation_result` 只查询启动和恢复。工作树创建、移除按同一 Owner、原 `request_id` 与操作参数核对，换通道不影响去重。已有记录时返回原结果或错误；操作尚未结算或参数不同则拒绝冲突请求。客户端丢失回执后只刷新列表核实，不自动重发写请求，也不根据目录是否存在推断分支处理结果。
 
 ### 启动查询
@@ -194,7 +195,7 @@ Session v2 的 `provider_select` 同时绑定 channel、session 和 leaf。`acti
 
 ### 控制错误与操作结果
 
-错误码：`not_found`、`request_conflict`、`unauthorized`、`invalid_cursor`、`stale`、`slot_unknown`、`slot_active`、`project_unavailable`、`worktree_dirty`、`worktree_locked`、`worktree_unsafe`、`worktree_setup_required`、`worktree_setup_failed`、`worktree_unavailable`、`worktree_conflict`、`capacity`、`runtime_error`、`missing_credentials`、`notification_storage`、`notification_unconfigured`、`shutting_down`。未知方向、版本、内层域或无法关联到请求的畸形帧直接拒绝，不合成业务响应。
+错误码：`not_found`、`request_conflict`、`unauthorized`、`invalid_cursor`、`stale`、`slot_unknown`、`slot_active`、`project_unavailable`、`worktree_dirty`、`worktree_locked`、`worktree_unsafe`、`worktree_setup_required`、`worktree_setup_failed`、`worktree_unavailable`、`worktree_conflict`、`capacity`、`runtime_error`、`missing_credentials`、`shell_init_timeout`、`shell_init_failed`、`notification_storage`、`notification_unconfigured`、`shutting_down`。未知方向、版本、内层域或无法关联到请求的畸形帧直接拒绝，不合成业务响应。
 
 启动与恢复均先 fsync 持久意图再 spawn。以认证 Owner + `request_id` 去重，比对操作类型和规范化参数；不比较临时 `channel_id`。查结果只读且按同一认证 Owner 隔离。`not_found` 或 `unknown` 都不是未执行的证明；不自动重发启动、恢复或消息。停止要求所见 Worker 代；无法确认旧写入者退出的 `unknown` 槽位禁止恢复。Owner 撤销为本机操作，在线或离线先持久化授权变更；在线时同步 Relay，阻止该端新准入和旧通道输出。未交接的直接远程启动或工作树操作按原操作者收口；Host 重启恢复和当前轮的受管派生走内部入口，不使用来源 Owner 作为恢复或执行凭据。设备码、额度订阅、历史快照和文件传输仍按各自协议绑定发起方。
 
