@@ -11,6 +11,8 @@ import { deferred, type Deferred } from './supervisor-process.js';
 import { authorizeWorkspace, contains, workspaceSummary } from './workspace.js';
 import { WorktreeGit, worktreeGone, type GitTree } from './worktree-git.js';
 import { WorktreeHandoff, type Occupant } from './worktree-handoff.js';
+import { WorktreeTransfer } from './worktree-transfer.js';
+import { pendingTransfers } from './worktree-transfer-journal.js';
 
 export type WorktreeWrite = Extract<ControlRequest, { type: 'create_worktree' | 'remove_worktree' }>;
 /** 受管入口只由 Supervisor 用当前轮上下文构造；Control 仅能提供认证后的公钥。 */
@@ -25,7 +27,7 @@ export class WorktreeService {
 
   constructor(
     private readonly store: Store, private readonly journal: SlotJournal, private readonly sessionsRoot: string,
-    agentDir: string, env: NodeJS.ProcessEnv, private readonly identities = new PersistentIdentities(),
+    agentDir: string, private readonly env: NodeJS.ProcessEnv, private readonly identities = new PersistentIdentities(),
     readonly handoff = new WorktreeHandoff(store, journal, () => undefined),
   ) { this.git = new WorktreeGit(agentDir, env); }
 
@@ -90,7 +92,15 @@ export class WorktreeService {
       const { trees, hook } = await this.git.list(project);
       this.guard(projectId, actor, controller.signal);
       this.refresh(this.store.state.slots.filter((slot) => slot.project_id === projectId));
-      return { items: trees.map((tree) => this.summary(tree)), ...(hook ? { setup_hook_blob_id: hook } : {}) };
+      const transfers = typeof actor === 'string' ? [] : pendingTransfers(this.store, project, trees);
+      return { items: trees.map((tree) => this.summary(tree)), ...(hook ? { setup_hook_blob_id: hook } : {}),
+        ...(transfers.length ? { pending_transfers: transfers } : {}) };
+    } catch (error) {
+      if (typeof actor === 'string') throw error;
+      this.guard(projectId, actor, controller.signal);
+      const transfers = pendingTransfers(this.store, project, []);
+      if (!transfers.length) throw error;
+      return { items: [], listing_error: '工作树列表不可用，仅展示待核对的移交批次', pending_transfers: transfers };
     } finally { this.pending.delete(controller); }
   }
 
@@ -125,19 +135,46 @@ export class WorktreeService {
   // 自清理时端点会在停止之初撤下；由端点变化触发的槽位查询应看到 Host 结算后的状态。
   pendingCleanup(root: string) { return this.journal.removing.get(root); }
 
+  transfer(actor: ManagedWorktreeActor, slot: Slot, request: string, paths: string[]) {
+    const { project_id, workspace } = slot;
+    if (workspace && workspace.kind !== 'main') throw new AirError('worktree_unsafe');
+    return new WorktreeTransfer(paths, this.store.root, request, this.env, actor.signal, target => {
+      const batch = this.journal.createIdentityBatch(this.identities) ?? this.identities;
+      const project = this.guard(project_id, actor, actor.signal, batch);
+      const main = authorizeWorkspace(project, project.cwd, this.sessionsRoot, batch, workspace);
+      if (target) authorizeWorkspace(project, target.cwd, this.sessionsRoot, batch, target, true);
+      return { main, project };
+    });
+  }
+
+  async install(actor: ManagedWorktreeActor, projectId: string, summary: WorktreeSummary, transfer: WorktreeTransfer) {
+    // handoff 保护启动和删除；removing 同时阻止原生会话切换。释放后才走正常的派生启动锁。
+    await this.handoff.run(summary.worktree_id, async occupant => {
+      if (occupant) throw new AirError('slot_active');
+      const { tree, workspace } = await this.target(actor, projectId, summary.worktree_id, actor.signal);
+      if (tree.branch !== summary.branch || tree.head !== summary.head || tree.locked) throw new AirError('worktree_conflict');
+      if (this.journal.removing.has(tree.root) || this.journal.occupancy(tree.root)) throw new AirError('slot_active');
+      this.journal.removing.set(tree.root, null);
+      try { await transfer.install(tree, workspace); }
+      finally { this.journal.removing.delete(tree.root); }
+    });
+  }
+
   // 同一 Owner 的原请求只能观察第一次执行的结果。若中途掉电留下意图，则只允许刷新核对。
-  async write(actor: Actor, request: WorktreeWrite, abort?: AbortSignal, self?: Cleanup): Promise<WorktreeRemoval | WorktreeSummary> {
+  async write(actor: Actor, request: WorktreeWrite, abort?: AbortSignal, self?: Cleanup,
+    transfer?: WorktreeTransfer): Promise<WorktreeRemoval | WorktreeSummary> {
     const owner = typeof actor === 'string' ? actor : actor.ownerId;
     const { type, request_id: requestId, project_id: projectId, channel_id: _channel, ...body } = request;
     const controller = new AbortController();
     const timeout = type === 'remove_worktree' ? WORKTREE_REMOVE_TIMEOUT_MS : WORKTREE_OPERATION_TIMEOUT_MS;
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeout), ...(abort ? [abort] : [])]);
     const project = this.guard(projectId, actor, signal);
-    const params = createHash('sha256').update(JSON.stringify([projectId, body])).digest('hex');
+    const params = createHash('sha256').update(JSON.stringify([projectId, body, ...(transfer ? [transfer.paths] : [])])).digest('hex');
     const matches = (item: { ownerId: string; requestId: string }) => item.ownerId === owner && item.requestId === requestId;
     const previous = this.store.state.operations.find(matches);
     if (previous) {
       if (previous.operation !== type || previous.params !== params || 'slotId' in previous) throw new AirError('request_conflict');
+      if (transfer) throw new AirError('request_conflict');
       if (!previous.result) throw new AirError(previous.error ?? 'request_conflict');
       return previous.result;
     }
@@ -146,6 +183,13 @@ export class WorktreeService {
     this.pending.set(controller, actor);
     try {
       if (request.type === 'create_worktree') {
+        if (transfer) {
+          if (typeof actor === 'string' || request.worktree.mode !== 'new-branch' || request.worktree.base_ref !== 'HEAD') {
+            throw new AirError('worktree_unsafe');
+          }
+          await transfer.prepare();
+          this.guard(projectId, actor, signal);
+        }
         const tree = await this.git.create(project, request.worktree, signal);
         this.authorizeTarget(actor, projectId, tree, signal);
         operation.result = this.summary(tree);

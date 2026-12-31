@@ -7,7 +7,7 @@ import type { ServerFrame, WorkspaceSwitchFrame } from '@pi-air/protocol/session
 import { WORKTREE_CREATE_REPLY_TIMEOUT_MS, WORKTREE_REMOVE_REPLY_TIMEOUT_MS } from '../lifecycle-timeouts.js';
 import { delegationSchema, managedWorktreeRequestSchema, type ParentMessage, type WorkerMessage, type WorkspaceRequest } from '../daemon/supervisor-ipc.js';
 import type { WorkerConversation } from './conversation.js';
-import { worktreeTitle } from './managed-worktree.js';
+import { worktreeOptions } from './managed-worktree.js';
 import type { Sdk } from './runtime.js';
 
 const GRANT_TIMEOUT_MS = 5_000;
@@ -117,11 +117,13 @@ export class WorkspaceLifecycle {
         !current.conversation.ownsExecution(turn.owner) || signal?.aborted) throw new Error('工作树请求未获当前任务授权');
     const session = current.runtime.session;
     const model = delegationSchema.safeParse({ provider: session.model?.provider, model: session.model?.id, thinking: session.thinkingLevel });
-    const parsed = managedWorktreeRequestSchema.safeParse(request);
+    const options = worktreeOptions.getStore();
+    if (request && typeof request === 'object' && 'moveFiles' in request) throw new Error('移交选项必须来自受管创建工具');
+    const parsed = managedWorktreeRequestSchema.safeParse(options && request && typeof request === 'object' ? {
+      ...request, ...(options.moveFiles !== undefined ? { moveFiles: options.moveFiles } : {}),
+      ...('task' in request && request.task && options.sessionName ? { sessionName: options.sessionName } : {}),
+    } : request);
     if (!model.success || !parsed.success || (signal !== undefined && !(signal instanceof AbortSignal))) throw new Error('工作树请求参数无效');
-    if (parsed.data.action === 'create' && parsed.data.task && worktreeTitle.getStore()) {
-      parsed.data.sessionName = worktreeTitle.getStore();
-    }
     const removing = parsed.data.action === 'remove';
     const timeout = parsed.data.action === 'create' ? WORKTREE_CREATE_REPLY_TIMEOUT_MS
       : removing ? WORKTREE_REMOVE_REPLY_TIMEOUT_MS : WORKTREE_LIST_REPLY_TIMEOUT_MS;
