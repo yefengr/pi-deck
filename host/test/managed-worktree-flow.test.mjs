@@ -137,8 +137,19 @@ test('真实 Host 清理首项后强制终止：重启后首个受管列表可�
     };`);
   const restart = async () => {
     const host = await w.f.host();
-    await eventually(() => w.state().state === 'ready', 20_000);
-    w.slot.runtime_instance_id = w.state().runtime_instance_id;
+    const next = await eventually(() => {
+      const slot = w.state();
+      return slot.state === 'ready' && slot;
+    }, 20_000);
+    assert.equal(next.session_id, w.slot.session_id);
+    assert.notEqual(next.runtime_instance_id, w.slot.runtime_instance_id);
+    // 本地 ready 早于 Relay 发布，收到本次重启的端点后才能握手。
+    const matches = ep => ep.endpoint_id === w.slot.slot_id && ep.runtime_instance_id === next.runtime_instance_id;
+    await w.owner.next(frame => frame.device_id === w.f.device && (
+      (frame.type === 'device_state' && frame.online && frame.endpoints.some(matches)) ||
+      (frame.type === 'endpoint_upserted' && matches(frame.endpoint))
+    ));
+    w.slot.runtime_instance_id = next.runtime_instance_id;
     await w.hello();
     return host;
   };
