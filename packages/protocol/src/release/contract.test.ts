@@ -240,22 +240,27 @@ describe("发布选路与 GitHub 下载链接", () => {
     const [stable, , preview] = parseCatalog(makeCatalog()).downloads;
     expect(releaseTag(preview.version)).toBe("air-v1.0.0-rc.1");
     expect(releaseTag(stable.version)).toBe("air-v1.0.0");
-    expect(downloadName(preview, "arm64")).toBe("pi-air-host-3-preview-darwin-arm64.zip");
-    expect(downloadName({ host: Number.MAX_SAFE_INTEGER, channel: "stable" }, "x64"))
-      .toBe("pi-air-host-9007199254740991-stable-darwin-x64.zip");
+    for (const rc of [3, 4, 5, 6, 7, 8, 9]) {
+      expect(downloadName({ ...preview, version: `1.0.0-rc.${rc}` }, "arm64")).toBe("pi-air-host-3-preview-darwin-arm64.zip");
+    }
+    for (const version of ["1.0.0-rc.2", "1.0.0-rc.10", "1.0.1-rc.9"]) {
+      expect(downloadName({ ...preview, version }, "x64")).toBe(`pi-air-host-${version}-darwin-x64.zip`);
+    }
+    expect(downloadName({ ...stable, host: Number.MAX_SAFE_INTEGER }, "x64"))
+      .toBe("pi-air-host-1.0.0-darwin-x64.zip");
     expect(downloadUrl("yefengr/pi-deck", preview, "arm64"))
-      .toBe("https://github.com/yefengr/pi-deck/releases/download/air-v1.0.0-rc.1/pi-air-host-3-preview-darwin-arm64.zip");
+      .toBe("https://github.com/yefengr/pi-deck/releases/download/air-v1.0.0-rc.1/pi-air-host-1.0.0-rc.1-darwin-arm64.zip");
     for (const repo of ["yefengr/pi-air", "yefengr/pi-deck"] as const) {
       expect(downloadUrl(repo, stable, "x64"))
-        .toBe(`https://github.com/${repo}/releases/download/air-v1.0.0/pi-air-host-3-stable-darwin-x64.zip`);
+        .toBe(`https://github.com/${repo}/releases/download/air-v1.0.0/pi-air-host-1.0.0-darwin-x64.zip`);
     }
   });
 
   it("运行时拒绝版本、仓库、渠道、构建号和架构中的无效值", () => {
     const [stable] = makeCatalog().downloads;
     expect(() => releaseTag("1.0.0#tag")).toThrow("Invalid product version");
-    expect(() => downloadName({ host: 0, channel: "stable" }, "x64")).toThrow("Invalid release download");
-    expect(() => downloadName({ host: 1, channel: "../x" as ReleaseChannel }, "x64")).toThrow("Invalid release download");
+    expect(() => downloadName({ ...stable, host: 0 }, "x64")).toThrow("Invalid release download");
+    expect(() => downloadName({ ...stable, channel: "../x" as ReleaseChannel }, "x64")).toThrow("Invalid release download");
     expect(() => downloadUrl("other/pi-deck" as ReleaseRepository, stable, "x64")).toThrow("Invalid release repository");
     expect(() => downloadUrl("yefengr/pi-deck", stable, "../x" as "x64")).toThrow("Invalid release download");
     expect(() => downloadUrl("yefengr/pi-air", { ...stable, version: "1.0.0-rc.1" }, "arm64")).toThrow("Invalid release download");

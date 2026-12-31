@@ -33,17 +33,17 @@ Host 自带锁定版 Pi SDK，不依赖全局 `pi` 可执行文件，不内置�
 
 ### 安装或升级 Mac Host
 
-- 在「设置 → 版本与下载」选渠道和电脑芯片（Apple 芯片选 arm64，Intel 选 x64）。按钮直接从公开源码仓库的 GitHub Releases 下载，无需登录。多个版本可以共用同一 Host，链接显示的 GitHub 标签可能早于所选产品版本。以网站列出的版本和 SHA-256 为准，不要改用另一渠道的包。
-- 离线包内含 Node，不需要 nvm、npm 或联网安装依赖。在 Mac 终端运行 `shasum -a 256 ZIP文件路径`，把路径换成下载的文件，核对结果与网站显示的 SHA-256 一致。解压到新目录，在 Mac 本机双击 `install.command`。不要用 sudo，不在受管会话内操作。
+- 在「设置 → 版本与下载」选渠道和电脑芯片（Apple 芯片选 arm64，Intel 选 x64）。点击文件名直接从 GitHub Releases 下载，无需登录。新版文件名中的版本是该渠道首次发布这份 Host 包的版本。只更新网页时，文件名和 GitHub 标签可能早于当前页面版本；历史包保留原名。请使用所选渠道提供的链接。
+- 离线包内含 Node，不需要 nvm、npm 或联网安装依赖。在 Mac 终端运行 `shasum -a 256 ZIP文件路径`，把路径换成下载的文件，核对结果与该附件所在 GitHub Release 正文的 SHA-256 一致。解压到新目录。**升级会重启 Host，可能中断任务、队列和传输，请选好时机再双击 `install.command`。** 新版双击后自动执行，无需输入 `yes`；旧包仍可能要求输入。不要用 sudo，不在受管会话内操作。
 - 当前包未经 Apple 公证。仅当确认来源、摘要和文件名称无误时，才考虑在被拦截后一小时内前往**系统设置 → 隐私与安全 → 安全性 → 仍要打开**。安装脚本、Node、`rg` 和 `fd` 可能分别提示。如果旧版安装包反复提示无法打开 `darwin-platform.node`，请停止重试，下载不含该组件的新版 Host 包并解压到新目录。若系统报告恶意软件或损坏，或未出现对应授权入口，请停止操作并反馈，不要关闭系统防护。
 - 使用独立数据目录的 Pi Deck 和终端 Pi 可以继续运行，但请另开 Mac 终端或双击安装器，不要从这些会话里启动安装。不要让其他程序共用 `~/.pi-air/`。安装器在停服前检查其他 Pi Air 进程和目录写入冲突，停服后再核对文件占用与会话状态。
-- 核对渠道与构建号。升级会重启服务，任务、队列和传输可能中断，不会自动续跑。选好时机再输入 `yes`。看到「本机 Host 已启动，身份与构建核验通过」表示本机安装成功，是否已联网看同一行的 Relay 提示。
+- 窗口显示目标渠道、版本和芯片，依次检查环境、准备搜索工具、安装或升级、启动服务、验证结果。看到「本机 Host 已启动，身份与构建核验通过」表示本机安装成功，联网状态看 Relay 提示。若只恢复了旧程序入口，本次升级未完成，请先检查服务状态。按任意键退出脚本，窗口是否关闭取决于终端设置。
 - 升级、换渠道或安装数据格式兼容的早期构建都会保留原有身份、配对、项目和会话，不例行备份用户数据。若停稳检查失败，不替换旧版。中断后按离线包内 `README.md` 的说明用同一包核对恢复，不要重复 `init`。
 - 安装器会创建 `~/.local/bin/pi-air` 软链接，指向 `~/.pi-air/bin/pi-air`。升级时保留正确的链接，重跑同一安装包可补齐缺失的链接。遇到同名冲突会提示，不会覆盖。若 `~/.local/bin` 不在 `PATH` 中，可自行配置 `export PATH="$HOME/.local/bin:$PATH"`；安装器不会修改 shell 配置。
 - 只想移除快捷命令时，在支持该选项的离线包解压目录执行 `./install.command --unlink`。它只移除经核验的 `~/.local/bin/pi-air` 链接，保留 `~/.pi-air/bin/pi-air`、后台服务和数据。`pi-air service uninstall` 则停止并注销服务，保留两个命令入口。两者都不是卸载整个程序。
 - 运行 `pi-air status` 或 `~/.pi-air/bin/pi-air status`。`host_running` 表示本机服务已启动，`host_build` 是当前受管构建号。`relay_online` 为连接状态，`relay_supported` 为 `null` 表示尚未获得有效目录，为 `false` 表示当前渠道已无匹配协议，需更新 Host。联网后自动跟随所选渠道兼容的 Relay，不会自行更换程序。
 
-**从 RC.2 升级**：请重新下载离线包，不要运行旧包里的 `install-air.mjs`。不用等待其他电脑停机或网站切换。升级后以 `~/.pi-air/bin/pi-air status` 的 `host_build` 对照「版本与下载」中的 Mac Host 构建号，不要用原来全局安装的命令或 npm 包版本判断是否升级成功。
+**从 RC.2 升级**：请重新下载离线包，不要运行旧包里的 `install-air.mjs`。不用等待其他电脑停机或网站切换。升级后以 `~/.pi-air/bin/pi-air status` 的 `host_build` 对照 GitHub Release 正文中的 Host 构建号，不要用原来全局安装的命令或 npm 包版本判断是否升级成功。
 
 ## 首次配置
 
@@ -92,9 +92,11 @@ Relay 地址由 `run --relay` 或 `PI_AIR_RELAY_URL` 指定，默认 `ws://127.0
 
 ## 会话内搜索
 
-Mac 离线包自带 `rg`（搜内容）和 `fd`（找文件）。首次安装和升级时，安装器在 `~/.pi-air/agent/bin/` 补齐指向包内程序的软链接。Pi 的 `grep`、`find` 优先使用这里的程序；Pi 的 Bash 在 PATH 未包含该目录时把它放在最前，已包含则保留原顺序。不会修改终端配置，也不会替普通扩展改写 PATH。检查命令来源时，`rg` 和 `fd` 通过这些链接指向产品目录是正常的。
+Host 可以离线安装，搜索工具是可选项。安装器先查看 `~/.pi-air/agent/bin/`，再检查安装进程的 PATH；缺少时尝试从官方 GitHub Releases 下载 [ripgrep 15.1.0](https://github.com/BurntSushi/ripgrep/releases/tag/15.1.0)（`rg`，搜内容）和 [fd 10.3.0](https://github.com/sharkdp/fd/releases/tag/v10.3.0)（找文件）。核验归档和芯片架构后，在启动服务前放入 `agent/bin/`。许可正文位于 `~/.pi-air/app/host/licenses/search/`：rg 为 MIT 或 Unlicense，fd 为 MIT 或 Apache-2.0。
 
-已有同名文件（包括 Pi 以前下载的版本）一律保留。若提示没有执行权限，Pi 仍可能选中该文件，导致搜索失败。请核对文件权限；若要改用随包版本，可自行移走同名文件，重跑同一安装包补回缺失入口，不用重启 Host。`--unlink` 只移除公开的 `pi-air` 快捷命令。改装不含这两项的旧包可能留下失效链接；只在确认链接目标是 `../../app/runtime/search/rg/rg` 或 `../../app/runtime/search/fd/fd` 时才考虑手动移除。
+Pi 的 `grep`、`find` 优先使用这里的程序；Pi 的 Bash 在 PATH 未包含该目录时把它放在最前，已包含则保留原顺序。不会修改终端配置，也不会替普通扩展改写 PATH。安装时可见的 PATH 不一定与 Worker 相同。`pi-air env` 中 `agent/bin/` 下的实体文件显示 `product: false` 是正常的。
+
+已有同名文件和自备链接会保留，仅迁移能核实归属的旧版随包链接。冲突、缺少执行权限或下载失败不影响 Host 安装，但首次离线搜索可能不可用。请自行核对冲突和权限，联网后重跑同一安装包即可补缺，无需重启。Pi 的 `grep` 和 `find` 仍可能在首次使用时自行下载工具。`--unlink` 只移除公开的 `pi-air` 快捷命令。
 
 ## 扩展与个人资源
 
@@ -179,7 +181,7 @@ pi-air env --project <项目ID> agy
 
 第一条只查运行中实例。后两条会另跑一次登录脚本，分别对照该实例当前目录、检查项目主目录；不唤醒实例、不更新其环境，也不执行被查程序。Host 离线时无法查询。
 
-`worker` 是当前实例，`fresh` 是新采集结果。`cwd` 和候选来源以 `~`、工作目录 `.` 或系统位置标签表示。`bash_path` 和 `extension_path` 是 Pi Shell 和普通扩展按 PATH 查找的候选顺序，`executable` 表示有执行权限，`product` 为真表示实际路径位于 Air 产品目录。随包的 `rg`、`fd` 显示为真是正常的；若 `node`、`npm` 等项目命令显示为真，请检查 PATH 和相关链接。命令前缀、扩展自行指定环境或版本管理器的转发程序都可能改变最终结果。只有新采集才显示 `login_category`：例如 `function` 表示登录 Shell 使用函数，直接调用同名文件不会经过该函数，不能据此判断登录状态。
+`worker` 是当前实例，`fresh` 是新采集结果。`cwd` 和候选来源以 `~`、工作目录 `.` 或系统位置标签表示。`bash_path` 和 `extension_path` 是 Pi Shell 和普通扩展按 PATH 查找的候选顺序，`executable` 表示有执行权限，`product` 为真表示实际路径位于 Air 产品目录。新版安装器放入 `agent/bin/` 的 `rg`、`fd` 实体文件显示为假；若 `node`、`npm` 等项目命令显示为真，请检查 PATH 和相关链接。命令前缀、扩展自行指定环境或版本管理器的转发程序都可能改变最终结果。只有新采集才显示 `login_category`：例如 `function` 表示登录 Shell 使用函数，直接调用同名文件不会经过该函数，不能据此判断登录状态。
 
 **旧配置迁移**：不再支持 `service install --worker-env`，不会创建或加载旧 `worker-env.json`，已有文件原样保留。看到迁移提示时请将自定义工具路径改由登录 Shell 导出。依赖私有 CA 的模型连接可能失效：Shell 中的 `NODE_EXTRA_CA_CERTS` 可用于之后启动的 Node 子进程，但此时 Worker 已启动，它的 TLS 信任不会随之改变。请在升级前核验证书信任与模型连接，不要关闭证书校验。
 

@@ -1,12 +1,12 @@
 import { constants } from 'node:fs';
-import { parseLock } from './channel-lock.mjs';
-import { copyFile, lstat, mkdir, open, readFile, readdir, realpath, rm, chmod } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readFile, readdir, realpath, rm, chmod } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { parseLock } from './channel-lock.mjs';
+import { nativeArch } from './channel-mac-fetch.mjs';
 
 const PACKAGE_NAME = /^(?:@[A-Za-z\d_-][A-Za-z\d._-]*\/)?[A-Za-z\d_-][A-Za-z\d._-]*$/u;
 const TUI = '@earendil-works/pi-tui';
 const HOST_PACKED = ['dist/packed/cli/main.js', 'dist/packed/worker/main.js'];
-const MACH_CPU = { arm64: 0x0100000c, x64: 0x01000007 };
 const MAX_NESTED_LEVELS = 32;
 const MAX_COPIES_PER_PACKAGE = 16;
 // 不按点文件或工具名称整类删除：Pi 的 .manifest.json、jiti 的 babel.cjs 都是运行时文件。
@@ -218,32 +218,6 @@ async function copyRegular(source, dest, stat) {
   await chmod(dest, (stat.mode & 0o111) ? 0o755 : 0o644);
 }
 
-export async function nativeArch(path, arch) {
-  const file = await open(path, 'r');
-  try {
-    const header = Buffer.alloc(8);
-    if ((await file.read(header, 0, header.length, 0)).bytesRead !== header.length) return false;
-    if (header.readUInt32LE(0) === 0xfeedfacf) return header.readUInt32LE(4) === MACH_CPU[arch];
-    const fat = header.readUInt32BE(0);
-    if (fat !== 0xcafebabe && fat !== 0xcafebabf) return false;
-    const count = header.readUInt32BE(4);
-    if (count > 32) return false;
-    const wide = fat === 0xcafebabf;
-    const entry = Buffer.alloc(wide ? 32 : 20);
-    for (let i = 0; i < count; i++) {
-      if ((await file.read(entry, 0, entry.length, header.length + i * entry.length)).bytesRead !== entry.length) return false;
-      if (entry.readUInt32BE(0) !== MACH_CPU[arch]) continue;
-      const offset = wide ? Number(entry.readBigUInt64BE(8)) : entry.readUInt32BE(8);
-      if (!Number.isSafeInteger(offset) || offset < header.length + count * entry.length) return false;
-      return (await file.read(header, 0, header.length, offset)).bytesRead === header.length &&
-        header.readUInt32LE(0) === 0xfeedfacf && header.readUInt32LE(4) === MACH_CPU[arch];
-    }
-    return false;
-  } finally {
-    await file.close();
-  }
-}
-
 async function copyPayload({ source, destination, name, arch }, rel, walkDirectories = true) {
   const path = join(source, rel);
   const stat = await lstat(path);
@@ -311,7 +285,7 @@ async function copyPackage(pkg, destination, arch, hostLicense) {
 }
 
 export async function stageHost({ repo, target, arch }) {
-  if (!isAbsolute(repo) || !isAbsolute(target) || !Object.hasOwn(MACH_CPU, arch)) fail('无效的构建目录或架构');
+  if (!isAbsolute(repo) || !isAbsolute(target) || !['arm64', 'x64'].includes(arch)) fail('无效的构建目录或架构');
   repo = await realpath(repo);
   target = resolve(target);
   const store = join(repo, 'node_modules', '.pnpm');

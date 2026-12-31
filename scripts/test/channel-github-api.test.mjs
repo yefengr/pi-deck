@@ -60,9 +60,10 @@ test('草稿与公开均使用字符串 make_latest=false，ZIP 由 gh 直接读
   const { api, calls } = client(() => '{}');
   await api.create({ tag: 'air-v1.0.0-rc.3', sha: 'a'.repeat(40), body: '固定正文', prerelease: true });
   await api.publish(12);
-  const name = 'pi-air-host-8-preview-darwin-arm64.zip';
+  const entry = { host: 8, channel: 'preview', version: '1.0.0-rc.10' };
+  const name = 'pi-air-host-1.0.0-rc.10-darwin-arm64.zip';
   const file = '/local/test fixture/arm.zip';
-  await api.upload(12, name, file, 113);
+  await api.upload(12, entry, 'arm64', file, 113);
   assert.deepEqual(calls.map(({ method, path }) => [method, path]), [
     ['POST', `${root}/releases`], ['PATCH', `${root}/releases/12`],
     ['POST', `https://uploads.github.com/${root}/releases/12/assets?name=${name}`],
@@ -72,6 +73,8 @@ test('草稿与公开均使用字符串 make_latest=false，ZIP 由 gh 直接读
   assert.ok(calls[1].flags.includes('draft=false'));
   assert.deepEqual(calls[2].flags.slice(-6), ['-H', 'Content-Type: application/zip', '-H', 'Content-Length: 113', '--input', file]);
   assert.ok(calls[2].timeout > calls[0].timeout);
-  assert.throws(() => api.upload(12, '../asset.zip', file, 113), /参数无效/u);
-  assert.throws(() => api.upload(12, name, 'relative', 113), /参数无效/u);
+  assert.throws(() => api.upload(12, '../asset.zip', 'arm64', file, 113), /Invalid release/u);
+  assert.throws(() => api.upload(12, entry, '../arm64', file, 113), /Invalid release/u);
+  assert.throws(() => api.upload(12, { ...entry, version: '1.0.0' }, 'arm64', file, 113), /Invalid release/u);
+  assert.throws(() => api.upload(12, entry, 'arm64', 'relative', 113), /参数无效/u);
 });

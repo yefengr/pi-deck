@@ -5,22 +5,21 @@ import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { installMac } from '../channel-install.mjs';
-import { CLI, INSTALL_FILES, NODE, NODE_VERSION, SEARCH_TOOLS, SITE, WORKER, fileSummary, indexFiles } from '../lib/channel-mac-format.mjs';
+import { CLI, INSTALL_FILES, NODE, NODE_VERSION, SEARCH_LICENSES, SEARCH_TOOLS, SITE, WORKER, fileSummary, indexFiles } from '../lib/channel-mac-format.mjs';
 import { hasTransaction, resumeMac, switchMac } from '../lib/channel-mac-switch.mjs';
 import { inspectTarget } from '../lib/channel-mac-target.mjs';
 import { fixture, LIVE_PID, LSOF, PATH, plistText, put } from './channel-mac-fixture.mjs';
 
-async function installation(t, kind = 'managed', build = 3) {
+async function installation(t, kind = 'managed', build = 3, bundleCandidate = false) {
   const f = await fixture(t, kind);
   const { ctx, app } = f;
   const dir = join(ctx.home, 'bundle');
   const source = join(dir, 'app');
   const scratch = await mkdtemp(join(ctx.home, '.pi-air-install-'));
   for (const name of [NODE, CLI, WORKER, 'host/package.json', 'host/LICENSE', 'host/Pi-LICENSE', 'runtime/LICENSE']) await put(join(source, name), `candidate ${name}`, 0o700);
-  for (const { path, licenses } of SEARCH_TOOLS) {
-    await put(join(source, path), `candidate ${path}`, 0o700);
-    for (const license of licenses) await put(join(source, dirname(path), license), license);
-  }
+  if (bundleCandidate) await put(join(source, 'host/fixture/fd'), 'excluded', 0o700);
+  for (const path of SEARCH_LICENSES) await put(join(source, path), path);
+  await put(join(dir, 'host-release.json'), { version: '1.0.0-rc.10', channel: 'preview', build, arch: process.arch });
   const core = { schema: 1, site: SITE, arch: process.arch, build, data: 1 };
   const index = join(source, 'files.json');
   const installer = await Promise.all(INSTALL_FILES.map(async name => {
@@ -42,16 +41,17 @@ async function installation(t, kind = 'managed', build = 3) {
     }
     const staging = dirname(options.env.HOME);
     assert.ok(staging.startsWith(join(ctx.home, '.pi-air-install-')));
-    const tool = SEARCH_TOOLS.find(item => file === join(staging, 'next/app', item.path));
-    if (tool) {
-      assert.deepEqual(args, ['--version']);
-      if (f.blockedTool === tool.name) throw new Error('macOS blocked');
-      return `${tool.name === 'rg' ? 'ripgrep' : tool.name} ${tool.version}\n`;
-    }
     assert.equal(file, join(staging, 'next/app', NODE));
     if (f.brokenImport && args.includes(f.brokenImport)) throw new Error('import failed');
     if (args.includes('--help')) { events.push('prepared'); return 'pi-air --help'; }
     return '';
+  };
+  f.downloads = [];
+  ctx.runtime.fetchSearch = async ({ name, dir }) => {
+    f.downloads.push(name);
+    await f.onDownload?.(name);
+    if (f.blockedTool === name) throw new Error('macOS blocked https://example.invalid?sig=secret');
+    await put(join(dir, name), `verified ${name}`, 0o700);
   };
   ctx.runtime.sleep = () => {};
   ctx.run = async (file, args) => {
@@ -90,6 +90,7 @@ async function installation(t, kind = 'managed', build = 3) {
       f.args = ['/usr/bin/env', '-i', `HOME=${ctx.home}`, `PATH=${PATH}`, file, '--no-warnings', args[1], 'run',
         '--data-dir', ctx.root, '--agent-dir', ctx.agent, ...route];
       await put(ctx.plist, plistText(ctx, f.args));
+      await f.onRegistered?.();
       if (f.failSetup === 'after') throw new Error('install');
       return '{"installed":true}';
     }
@@ -109,7 +110,10 @@ async function installation(t, kind = 'managed', build = 3) {
   };
   const prior = await inspectTarget(ctx);
   const logs = [];
-  const install = (ask = () => true, args = []) => installMac({ args, runtime: ctx.runtime, dir, ask, log: text => logs.push(text) });
+  const install = (ask = assert.fail, args = []) => installMac({ args, runtime: ctx.runtime, dir, ask, log: text => {
+    logs.push(text);
+    f.onLog?.(text);
+  } });
   return Object.assign(f, { events, manifest, scratch, source, logs, install, link: join(ctx.home, '.local/bin/pi-air'),
     perform: () => switchMac(ctx, scratch, source, manifest, prior) });
 }
@@ -149,6 +153,15 @@ for (const kind of ['new', 'rc2', 'managed']) {
   });
 }
 
+test('默认双击执行完整五步且返回前释放安装锁', async t => {
+  const f = await installation(t);
+  if (process.env.AIR_TEST_TERMINAL === '1') f.onLog = text => console.log(text);
+  await f.install(assert.fail);
+  assert.equal(existsSync(join(f.ctx.home, '.pi-air-install.lock')), false);
+  assert.equal(hasTransaction(f.ctx), false);
+  assert.deepEqual(f.events, ['prepared', 'stop', 'install', 'start', 'health']);
+});
+
 test('渠道迁移提示只在可见入口核验成功后发出，恢复成功后保留原件并去重', async t => {
   const f = await installation(t);
   const legacy = join(f.ctx.root, 'worker-env.json');
@@ -157,7 +170,6 @@ test('渠道迁移提示只在可见入口核验成功后发出，恢复成功�
   const notices = [];
   await put(legacy, value);
   Object.assign(f.ctx.runtime, { noticeTTY: true, writeNotice: text => notices.push(text) });
-  await f.install(() => false);
   assert.equal(existsSync(marker), false);
   f.ambiguousStart = true;
   await assert.rejects(f.install(), /切换尚未确认/u);
@@ -190,6 +202,7 @@ test('install.command 原样转发参数，未知选项或多余参数不会误�
   const dir = join(f.ctx.home, 'shell');
   const script = join(dir, 'install.command');
   await put(script, await readFile(new URL('../channel-install.command', import.meta.url), 'utf8'), 0o700);
+  await put(join(dir, 'channel-install.mjs'), 'fixture');
   await put(join(dir, 'app', NODE), '#!/bin/sh\nprintf "%s\\n" "$@"\n', 0o700);
   for (const args of [[], ['--unlink'], ['--unknown'], ['--unlink', 'two words'], ['--unlink', '--unlink']]) {
     const output = execFileSync(script, args, { env: { HOME: f.ctx.home, PATH }, encoding: 'utf8' });
@@ -319,10 +332,9 @@ test('快捷入口即使不在 PATH 也不覆盖文件、目录、异指断链�
   }
 });
 
-test('取消和回退不写快捷入口，启动结果不明时等原包核验成功再写', async t => {
+test('回退不写快捷入口，启动结果不明时等原包核验成功再写', async t => {
   const f = await installation(t);
   const local = join(f.ctx.home, '.local');
-  await f.install(() => false);
   assert.equal(existsSync(local), false);
   f.failSetup = 'before';
   await assert.rejects(f.install(), /已恢复旧程序/u);
@@ -377,10 +389,10 @@ for (const kind of ['new', 'rc2', 'managed']) {
       f.onStop = () => { f.extra = []; f.openFiles = []; };
     }
     f.beforeStart = async () => {
-      for (const { name, path } of SEARCH_TOOLS) {
-        const link = join(ctx.agent, 'bin', name);
-        assert.equal(await readlink(link), `../../app/${path}`);
-        assert.equal(await readFile(link, 'utf8'), `candidate ${path}`);
+      for (const { name } of SEARCH_TOOLS) {
+        const file = join(ctx.agent, 'bin', name);
+        assert.ok((await lstat(file)).isFile());
+        assert.equal(await readFile(file, 'utf8'), `verified ${name}`);
       }
     };
     assert.deepEqual(await f.perform(), { git: false, relay: false, supported: null, notices: [] });
@@ -467,13 +479,23 @@ for (const kind of ['rc2', 'managed']) test(`${kind} 注册失败时恢复原程
   }
 });
 
-for (const name of ['rg', 'fd']) test(`预检 ${name} 失败不停止旧服务或写入用户目录`, async t => {
+for (const name of ['rg', 'fd']) test(`${name} 下载受阻只警告，不阻止另一工具及五步升级`, async t => {
   const f = await installation(t);
   f.blockedTool = name;
-  await assert.rejects(f.perform(), new RegExp(`${name} --version 预检未通过`, 'u'));
+  f.onDownload = () => assert.deepEqual(f.events, ['prepared']);
+  await f.install(assert.fail);
+  assert.deepEqual(f.logs.filter(line => line.startsWith('[')), ['[1/5] 检查安装环境', '[2/5] 准备搜索工具',
+    '[3/5] 安装或升级 Pi Air Host', '[4/5] 启动后台服务', '[5/5] 验证安装结果']);
+  assert.match(f.logs.join(''), /当前 Stable Host #38 → 目标 Preview 1.0.0-rc.10.*可选工具警告/u);
+  assert.doesNotMatch(f.logs.join(''), /yes|secret|example.invalid/u);
   assert.equal(f.running, true);
-  assert.ok(!f.events.includes('stop'));
-  assert.equal(existsSync(f.ctx.agent), false);
+  assert.equal(existsSync(join(f.ctx.agent, 'bin', name)), false);
+  assert.ok(existsSync(join(f.ctx.agent, 'bin', name === 'fd' ? 'rg' : 'fd')));
+  f.blockedTool = undefined;
+  f.onDownload = undefined;
+  await f.install();
+  assert.deepEqual(f.downloads, ['rg', 'fd', name]);
+  assert.equal(f.events.filter(event => event === 'start').length, 1);
 });
 
 test('已有搜索工具只按执行权限提示，升级和同包重跑均不执行、不替换、不改权限', async t => {
@@ -490,9 +512,9 @@ test('已有搜索工具只按执行权限提示，升级和同包重跑均不�
     f.logs.length = 0;
     if (rerun) await f.install(assert.fail);
     else await f.install();
-    assert.equal(f.logs.filter(line => line.includes('没有执行权限')).length, 1);
+    assert.deepEqual(f.downloads, []);
     assert.match(f.logs.join('\n'), /已保留 ~\/\.pi-air\/agent\/bin\/rg .*没有执行权限.*重跑/u);
-    assert.match(f.logs.join('\n'), /已保留 ~\/\.pi-air\/agent\/bin\/fd .*未切换到随包版本/u);
+    assert.match(f.logs.join('\n'), /已保留 ~\/\.pi-air\/agent\/bin\/fd .*跳过下载/u);
     assert.equal(f.logs.join('').includes(f.ctx.home), false);
     for (const [index, file] of [rg, fd].entries()) {
       const current = await lstat(file);
@@ -516,7 +538,7 @@ test('同包重跑只补缺项，保留个人文件、非目标链接和目录�
   assert.equal(await readFile(rg, 'utf8'), 'personal');
   assert.equal((await lstat(rg)).mode, personal.mode);
   assert.match(f.logs.join('\n'), /已保留 .*bin\/rg/u);
-  assert.equal(await readlink(fd), '../../app/runtime/search/fd/fd');
+  assert.equal(await readFile(fd, 'utf8'), 'verified fd');
   const events = [...f.events];
   await rm(fd);
   await f.install(assert.fail);
@@ -527,12 +549,12 @@ test('同包重跑只补缺项，保留个人文件、非目标链接和目录�
     const before = await lstat(rg);
     f.logs.length = 0;
     await f.install(assert.fail);
-    assert.equal(f.logs.filter(line => line.includes('未能确认 rg')).length, 1);
+    assert.match(f.logs.join(''), /未能确认 rg/u);
     assert.equal((await lstat(rg)).ino, before.ino);
     assert.equal((await lstat(fd)).ino, original.ino);
     await rm(rg, { recursive: true });
   }
-  await rm(join(f.app, 'runtime/search/rg/rg'));
+  await rm(join(f.app, SEARCH_LICENSES[0]));
   await assert.rejects(f.install(assert.fail), /摘要不符/u);
   await assert.rejects(lstat(rg), { code: 'ENOENT' });
   assert.deepEqual(f.events, events);
@@ -547,7 +569,7 @@ test('不跟随被替换的 agent/bin，不阻止 Host 安装，修复目录后�
   await symlink(outside, bin);
   await f.install();
   assert.equal(f.running, true);
-  assert.equal(f.logs.filter(line => line.includes('未能确认')).length, 2);
+  assert.equal(f.logs.filter(line => line.startsWith('警告：未能确认')).length, 2);
   assert.equal(f.logs.join('').includes(f.ctx.home), false);
   for (const name of ['rg', 'fd']) await assert.rejects(lstat(join(outside, name)), { code: 'ENOENT' });
   await rm(bin);
@@ -558,6 +580,100 @@ test('不跟随被替换的 agent/bin，不阻止 Host 安装，修复目录后�
   await chmod(bin, 0o700);
   await f.install(assert.fail);
   for (const name of ['rg', 'fd']) assert.ok(existsSync(join(bin, name)));
+  assert.equal(f.events.filter(event => event === 'start').length, 1);
+});
+
+async function oldSearch(f) {
+  const app = f.app;
+  const rows = [];
+  for (const { name } of SEARCH_TOOLS) {
+    const path = `runtime/search/${name}/${name}`;
+    await put(join(app, path), `old ${name}`, 0o700);
+    rows.push([path, true, fileSummary(join(app, path)).sha256]);
+    await mkdir(join(f.ctx.agent, 'bin'), { recursive: true, mode: 0o700 });
+    await symlink(`../../app/${path}`, join(f.ctx.agent, 'bin', name));
+  }
+  await put(join(app, 'files.json'), { app: rows });
+  await put(join(app, 'manifest.json'), { ...f.manifest, build: 7, files: fileSummary(join(app, 'files.json')).sha256 });
+}
+
+test('#7 停稳前保留旧链接，starting 后缺网也移走可证实的断链，启动应答丢失不再下载', async t => {
+  const f = await installation(t);
+  await oldSearch(f);
+  const bin = join(f.ctx.agent, 'bin');
+  f.onStop = async () => assert.equal(await readFile(join(bin, 'rg'), 'utf8'), 'old rg');
+  f.blockedTool = 'fd';
+  f.ambiguousStart = true;
+  await assert.rejects(f.install(), /切换尚未确认/u);
+  assert.equal(await readFile(join(bin, 'rg'), 'utf8'), 'verified rg');
+  await assert.rejects(lstat(join(bin, 'fd')), { code: 'ENOENT' });
+  const transaction = join(f.ctx.home, '.pi-air-installing');
+  assert.equal(await readFile(join(transaction, 'previous-app/runtime/search/rg/rg'), 'utf8'), 'old rg');
+  await rm(join(bin, 'rg')); // 模拟移除旧链后、实体落位前中断。
+  await f.install();
+  assert.equal(await readFile(join(bin, 'rg'), 'utf8'), 'verified rg');
+  assert.deepEqual(f.downloads, ['rg', 'fd']);
+  assert.equal(f.events.filter(event => event === 'start').length, 1);
+});
+
+test('#7 链接或目标晚到变化时不迁移，回退到 setup 保留旧入口且恢复结果非零', async t => {
+  for (const point of ['link', 'target', 'setup']) {
+    const f = await installation(t);
+    await oldSearch(f);
+    const entry = join(f.ctx.agent, 'bin/rg');
+    const before = await readlink(entry);
+    f.onStop = async () => {
+      if (point === 'link') { await rm(entry); await symlink(before, entry); }
+      if (point === 'target') await writeFile(join(f.app, 'runtime/search/rg/rg'), 'changed');
+    };
+    if (point === 'setup') {
+      f.failSetup = 'after';
+      f.onRegistered = () => mkdir(f.ctx.serviceLock);
+      await assert.rejects(f.install(), /切换尚未确认/u);
+      await rm(f.ctx.serviceLock, { recursive: true });
+      await assert.rejects(f.install(), /已恢复旧程序入口，本次升级未完成/u);
+      assert.equal(f.running, false);
+      assert.equal(await readFile(entry, 'utf8'), 'old rg');
+    } else {
+      await f.install();
+      assert.match(f.logs.join(''), /未能确认 rg/u);
+      assert.equal(await readFile(join(f.ctx.agent, 'bin/fd'), 'utf8'), 'verified fd');
+    }
+    assert.equal(await readlink(entry), before);
+  }
+});
+
+test('#6 升级时识别绝对 PATH，排除包内、终端 Pi、相对路径及旧 app；晚到文件不覆盖', async t => {
+  const f = await installation(t, 'managed', 3, true);
+  await put(join(f.app, 'manifest.json'), { ...f.manifest, build: 6 });
+  const { home, agent, runtime } = f.ctx;
+  const bin = join(home, 'brew/bin');
+  await put(join(bin, 'rg'), 'user', 0o700);
+  const dirs = [join(home, '.pi/agent/bin'), join(f.app, 'runtime/bin')];
+  for (const dir of dirs) await put(join(dir, 'fd'), 'excluded', 0o700);
+  runtime.env.PATH = [bin, ...dirs, join(f.source, 'host/fixture'), '.', PATH].join(':');
+  f.onStop = () => put(join(agent, 'bin/fd'), 'sdk', 0o700);
+  await f.install();
+  assert.match(f.logs.join(''), /当前 Preview Host #6 → 目标 Preview 1.0.0-rc.10/u);
+  assert.deepEqual(f.downloads, ['fd']);
+  assert.equal(await readFile(join(agent, 'bin/fd'), 'utf8'), 'sdk');
+  assert.equal(existsSync(join(agent, 'bin/rg')), false);
+});
+
+test('并发双击时拒绝第二次；同包重跑遇到 SDK 下载暂存让行', async t => {
+  const f = await installation(t);
+  const { promise, resolve } = Promise.withResolvers();
+  const wait = Promise.withResolvers();
+  f.onDownload = () => { resolve(); return wait.promise; };
+  const first = f.install();
+  await promise;
+  try { await assert.rejects(f.install(), /已有安装锁/u); } finally { wait.resolve(); }
+  await first;
+  const bin = join(f.ctx.agent, 'bin');
+  await rm(join(bin, 'rg'));
+  await put(join(bin, 'ripgrep-15.1.0-aarch64-apple-darwin.tar.gz'), 'in progress');
+  await f.install();
+  assert.equal(existsSync(join(bin, 'rg')), false);
   assert.equal(f.events.filter(event => event === 'start').length, 1);
 });
 

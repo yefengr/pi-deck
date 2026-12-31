@@ -1,6 +1,7 @@
-import { downloadUrl, releaseTag, type ReleaseCatalog } from "@pi-air/protocol/release";
+import type { ReleaseCatalog } from "@pi-air/protocol/release";
+import { getLocale } from "../lib/i18n/locale";
 import { BOOT_ERROR, createReleaseBoot, firstRelease, writeEntry } from "./boot";
-import { RELEASE_REPO } from "./repository";
+import { installNote, macDownloads } from "./mac-downloads";
 import { readSelection } from "./store";
 
 function frame(): { root: HTMLElement; status: HTMLParagraphElement } {
@@ -27,35 +28,29 @@ function button(label: string, onClick: () => void): HTMLButtonElement {
   return element;
 }
 
-function downloads(catalog: ReleaseCatalog): HTMLElement {
+function downloads(catalog: ReleaseCatalog): DocumentFragment {
   const { channel, version } = firstRelease(catalog);
-  const release = catalog.channels[channel][0];
-  const entry = catalog.downloads.find((record) => record.host === release.host && record.channel === channel);
+  const en = getLocale() === "en";
+  const links = macDownloads(catalog, channel, catalog.channels[channel][0].host, version, en);
+  const content = document.createDocumentFragment();
+  if (!links.length) {
+    content.append(en ? "This download is no longer available." : "此版本的安装包已下架。");
+    return content;
+  }
   const section = document.createElement("div");
   section.dataset.releaseDownloadVersion = version;
-  const source = document.createElement("p");
-  section.append(source);
-  if (!entry) {
-    source.textContent = "此版本的安装包已下架。";
-    return section;
-  }
-  source.textContent = `GitHub Releases · ${releaseTag(entry.version)}`;
-  const list = document.createElement("ul");
-  for (const [arch, label] of [["arm64", "Apple 芯片"], ["x64", "Intel 芯片"]] as const) {
-    const line = document.createElement("li");
+  for (const { href, label } of links) {
     const link = document.createElement("a");
-    link.href = downloadUrl(RELEASE_REPO, entry, arch);
+    link.href = href;
     link.referrerPolicy = "no-referrer";
-    link.style.cssText = "display:inline-flex;align-items:center;min-height:44px";
-    link.textContent = `下载 Mac Host ${version}（${label}） · ${entry[arch].bytes.toLocaleString("zh-CN")} B`;
-    const checksum = document.createElement("small");
-    checksum.style.overflowWrap = "anywhere";
-    checksum.textContent = `SHA-256: ${entry[arch].sha256}`;
-    line.append(link, document.createElement("br"), checksum);
-    list.append(line);
+    link.style.cssText = "display:flex;align-items:center;min-height:44px;overflow-wrap:anywhere;padding-block:4px;box-sizing:border-box";
+    link.textContent = label;
+    section.append(link);
   }
-  section.append(list);
-  return section;
+  const note = document.createElement("p");
+  note.textContent = installNote(en);
+  content.append(section, note);
+  return content;
 }
 
 async function showLegacy(view: ReturnType<typeof frame>, boot: ReturnType<typeof createReleaseBoot>) {
@@ -97,7 +92,7 @@ async function showLegacy(view: ReturnType<typeof frame>, boot: ReturnType<typeo
     const catalog = await boot.check();
     downloadSection.replaceChildren(downloads(catalog));
   } catch {
-    downloadSection.textContent = "联网后可查看新版和下载 Mac Host。";
+    downloadSection.textContent = getLocale() === "en" ? "Connect to see the new version and download the Mac Host." : "联网后可查看新版和下载 Mac Host。";
   }
 }
 

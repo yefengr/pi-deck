@@ -1,19 +1,24 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
   rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import test from 'node:test';
-import { macRuntime, SYSTEM_PATH } from '../lib/air-mac.mjs';
-import { stageMacSearch } from '../lib/channel-mac-bundle.mjs';
-import { fileSummary, NODE, SEARCH_TOOLS } from '../lib/channel-mac-format.mjs';
+import { SYSTEM_PATH } from '../lib/air-mac.mjs';
+import { fetchSearch, nativeArch } from '../lib/channel-mac-fetch.mjs';
+import { fileSummary, NODE } from '../lib/channel-mac-format.mjs';
 import { probeMac } from '../lib/channel-mac-probe.mjs';
 
 const TOOLS = {
-  rg: { stem: 'ripgrep-15.1.0', members: ['rg', 'COPYING', 'LICENSE-MIT', 'UNLICENSE'] },
-  fd: { stem: 'fd-v10.3.0', members: ['fd', 'LICENSE-MIT', 'LICENSE-APACHE'] },
+  rg: { stem: 'ripgrep-15.1.0', release: 'BurntSushi/ripgrep/releases/download/15.1.0',
+    members: ['rg', 'COPYING', 'LICENSE-MIT', 'UNLICENSE'] },
+  fd: { stem: 'fd-v10.3.0', release: 'sharkdp/fd/releases/download/v10.3.0',
+    members: ['fd', 'LICENSE-MIT', 'LICENSE-APACHE'] },
 };
+const CDN = 'https://release-assets.githubusercontent.com/asset?sig=private';
+const SECOND = 'https://objects.githubusercontent.com/asset?sig=other';
+const LIMIT = 16 * 1024 * 1024;
 
 function thin(arch) {
   const header = Buffer.alloc(32);
@@ -22,141 +27,208 @@ function thin(arch) {
   return header;
 }
 
-function fixture(t, arch = 'arm64') {
-  const dir = mkdtempSync(join(realpathSync.native(tmpdir()), 'pi-air-mac-search.'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const app = join(dir, 'app');
-  const scratch = join(dir, 'staging');
-  const input = join(dir, 'inputs');
-  const runtime = join(input, 'custom-node-name.tar.xz');
-  for (const path of [join(app, 'runtime'), scratch, input]) mkdirSync(path, { recursive: true });
-  const prefix = name => `${TOOLS[name].stem}-${arch === 'arm64' ? 'aarch64' : 'x86_64'}-apple-darwin`;
-  const archive = name => join(input, `${prefix(name)}.tar.gz`);
-  const digests = {};
-  function pack(name, change = () => {}) {
-    const tree = mkdtempSync(join(dir, 'pack-'));
-    const source = join(tree, prefix(name));
+function fixture(t, name = 'rg', arch = 'arm64') {
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'pi-air-mac-search.'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = mkdtempSync(join(root, 'staging-'));
+  const { stem, members, release } = TOOLS[name];
+  const prefix = `${stem}-${arch === 'arm64' ? 'aarch64' : 'x86_64'}-apple-darwin`;
+  const url = `https://github.com/${release}/${prefix}.tar.gz`;
+  const options = { dir, name, arch, signal: AbortSignal.timeout(30_000) };
+  function pack(change = () => {}, extra = []) {
+    const archive = join(root, 'fixture.tar.gz');
+    const source = join(root, prefix);
     mkdirSync(source);
-    for (const member of TOOLS[name].members) writeFileSync(join(source, member), member === name ? thin(arch) : `原始许可 ${member}\n`);
-    writeFileSync(join(source, 'README.md'), 'exclude from runtime');
+    for (const member of members) writeFileSync(join(source, member), member === name ? thin(arch) : `原始许可 ${member}\n`);
+    writeFileSync(join(source, 'README.md'), 'not a program');
+    symlinkSync('../../outside', join(source, 'other'));
     change(source);
-    execFileSync('/usr/bin/tar', ['-czf', archive(name), prefix(name)], { cwd: tree, env: { PATH: SYSTEM_PATH } });
-    digests[name] = { [arch]: fileSummary(archive(name)).sha256 };
+    execFileSync('/usr/bin/tar', ['-czf', archive, prefix, ...extra.map(leaf => `${prefix}/${leaf}`)],
+      { cwd: root, env: { PATH: SYSTEM_PATH, HOME: root } });
+    return { bytes: readFileSync(archive), digests: { [name]: { [arch]: fileSummary(archive).sha256 } } };
   }
-  const options = { app, arch, runtime, scratch };
-  const stage = (overrides = {}) => stageMacSearch({ ...options, ...overrides }, digests);
-  return { dir, app, scratch, input, archive, pack, stage, options };
+  return { root, dir, options, url, pack, program: join(dir, name), archive: join(dir, `${prefix}.tar.gz`) };
 }
 
-for (const arch of ['arm64', 'x64']) {
-  test(`darwin-${arch}：按 Node 同目录官方名称取两份归档，只保留程序和许可原文`, async t => {
-    const f = fixture(t, arch);
-    for (const name of Object.keys(TOOLS)) f.pack(name);
-    await f.stage();
-    assert.deepEqual(readdirSync(join(f.app, 'runtime')).sort(), ['search']);
-    for (const [name, { members }] of Object.entries(TOOLS)) {
-      const target = join(f.app, 'runtime/search', name);
-      assert.deepEqual(readdirSync(target).sort(), [...members].sort());
-      for (const leaf of members) {
-        const file = join(target, leaf);
-        assert.deepEqual(readFileSync(file), leaf === name ? thin(arch) : Buffer.from(`原始许可 ${leaf}\n`));
-        const stat = lstatSync(file);
-        assert.equal(stat.nlink, 1);
-        assert.equal(stat.mode & 0o777, leaf === name ? 0o700 : 0o600);
-      }
-    }
+for (const arch of ['arm64', 'x64']) for (const name of Object.keys(TOOLS)) {
+  test(`darwin-${arch} ${name}：固定官方地址、匿名手动跳转、核对流式归档后只留 0700 程序`, async t => {
+    const f = fixture(t, name, arch);
+    const { bytes, digests } = f.pack();
+    const calls = [];
+    let cancelled = 0;
+    const fetch = async (url, opts) => {
+      calls.push(url);
+      assert.deepEqual(opts, { method: 'GET', redirect: 'manual', credentials: 'omit', referrerPolicy: 'no-referrer',
+        signal: f.options.signal, headers: { 'accept-encoding': 'identity' } });
+      assert.equal(lstatSync(f.archive).mode & 0o777, 0o600);
+      if (calls.length < 3) return new Response(new ReadableStream({ cancel() { cancelled++; } }),
+        { status: 302, headers: { location: calls.length === 1 ? CDN : SECOND, 'set-cookie': 'private=1' } });
+      return new Response(new ReadableStream({ start(controller) {
+        controller.enqueue(bytes.subarray(0, 3));
+        controller.enqueue(bytes.subarray(3));
+        controller.close();
+      } }), { headers: { 'content-length': String(bytes.length), 'content-encoding': 'identity' } });
+    };
+    await fetchSearch(f.options, { fetch, digests });
+    assert.deepEqual(calls, [f.url, CDN, SECOND]);
+    assert.equal(cancelled, 2);
+    assert.deepEqual(readdirSync(f.dir), [name]);
+    assert.deepEqual(readFileSync(f.program), thin(arch));
+    const info = lstatSync(f.program);
+    assert.ok(info.isFile());
+    assert.equal(info.nlink, 1);
+    assert.equal(info.mode & 0o7777, 0o700);
   });
 }
 
-test('默认拒绝非官方摘要，不对摘要未核验的归档解包', async t => {
+test('非官方摘要先于解包拒绝，不从响应采用摘要', async t => {
   const f = fixture(t);
-  f.pack('rg');
-  await assert.rejects(stageMacSearch(f.options), /ripgrep-.*官方归档 SHA-256 不符/u);
-  assert.deepEqual(readdirSync(join(f.app, 'runtime/search')), []);
+  const { bytes, digests } = f.pack(source => rmSync(join(source, 'rg')));
+  await assert.rejects(fetchSearch(f.options, { fetch: async () => new Response(bytes,
+    { headers: { 'x-checksum-sha256': digests.rg.arm64 } }) }), /官方归档 SHA-256 不符/u);
+  assert.deepEqual(readdirSync(f.dir).map(file => join(f.dir, file)), [f.archive]);
 });
 
-for (const [kind, mutate, error] of [
-  ['错 CPU', source => writeFileSync(join(source, 'rg'), thin('x64')), /不是 darwin-arm64/u],
-  ['缺许可', source => rmSync(join(source, 'LICENSE-MIT')), /缺少程序或许可/u],
-  ['归档内软链', source => { rmSync(join(source, 'LICENSE-MIT')); symlinkSync('COPYING', join(source, 'LICENSE-MIT')); }, /成员不是普通文件/u],
-  ['归档内硬链', source => { rmSync(join(source, 'LICENSE-MIT')); linkSync(join(source, 'COPYING'), join(source, 'LICENSE-MIT')); }, /成员不是普通文件/u],
-  ['归档内目录', source => { rmSync(join(source, 'LICENSE-MIT')); mkdirSync(join(source, 'LICENSE-MIT')); }, /成员不是普通文件/u],
+for (const [kind, mutate, extra, error = /唯一普通文件/u] of [
+  ['错 CPU', source => writeFileSync(join(source, 'rg'), thin('x64')), [], /不是 darwin-arm64/u],
+  ['缺许可', source => rmSync(join(source, 'LICENSE-MIT'))],
+  ['缺程序', source => rmSync(join(source, 'rg'))],
+  ['重复程序', undefined, ['rg']],
+  ['重复许可', undefined, ['COPYING']],
+  ['归档内软链', source => { rmSync(join(source, 'rg')); symlinkSync('../../outside', join(source, 'rg')); }],
+  ['归档内硬链', source => { rmSync(join(source, 'LICENSE-MIT')); linkSync(join(source, 'rg'), join(source, 'LICENSE-MIT')); }],
+  ['归档内目录', source => { rmSync(join(source, 'rg')); mkdirSync(join(source, 'rg')); }],
+  ['归档内子路径', source => { rmSync(join(source, 'rg')); mkdirSync(join(source, 'rg')); writeFileSync(join(source, 'rg/rg'), thin('arm64')); }],
 ]) {
   test(`归档摘要正确也拒绝${kind}`, async t => {
     const f = fixture(t);
-    f.pack('rg', mutate);
-    await assert.rejects(f.stage(), error);
+    const { bytes, digests } = f.pack(mutate, extra);
+    await assert.rejects(fetchSearch(f.options, { fetch: async () => new Response(bytes), digests }), error);
+    assert.equal(existsSync(join(f.root, 'outside')), false);
+    if (existsSync(f.program)) assert.equal(lstatSync(f.program).mode & 0o111, 0);
   });
 }
 
-for (const [kind, make] of [
-  ['归档软链接', (original, path) => symlinkSync(original, path)],
-  ['归档硬链接', (original, path) => linkSync(original, path)],
-  ['归档为目录', (_original, path) => mkdirSync(path)],
-]) {
-  test(`拒绝${kind}`, async t => {
-    const f = fixture(t);
-    const source = join(f.dir, 'original.tar.gz');
-    writeFileSync(source, 'not a runtime archive');
-    make(source, f.archive('rg'));
-    await assert.rejects(f.stage(), /ripgrep-.*不是独立普通文件/u);
-    assert.deepEqual(readdirSync(f.scratch), []);
-  });
-}
-
-test('拒绝经过目录软链接查找归档，不覆盖私有副本的已占用路径', async t => {
+test('拒绝非法工具和架构、非空目录及链接；下载中目标被占用也不覆盖', async t => {
   const f = fixture(t);
-  f.pack('rg');
-  const alias = join(f.dir, 'alias');
-  symlinkSync(f.input, alias);
-  await assert.rejects(f.stage({ runtime: join(alias, 'node.tar.xz') }), /必须使用实际绝对路径/u);
-  const copy = join(f.scratch, 'ripgrep-15.1.0-aarch64-apple-darwin.tar.gz');
-  writeFileSync(copy, 'keep existing');
-  await assert.rejects(f.stage(), { code: 'EEXIST' });
-  assert.equal(readFileSync(copy, 'utf8'), 'keep existing');
-});
-
-function preflight(t) {
-  const { app, scratch } = fixture(t);
-  const run = macRuntime().run;
-  const calls = [];
-  const paths = SEARCH_TOOLS.map(tool => join(app, tool.path));
-  const [rg, fd] = paths;
-  const program = (path, headline) => {
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, `#!/bin/sh\nprintf '%s\\n' '${headline}'\n`, { mode: 0o700 });
+  const { bytes, digests } = f.pack();
+  const alias = join(f.root, 'alias');
+  symlinkSync(f.dir, alias);
+  let calls = 0;
+  const fetch = async () => {
+    calls++;
+    symlinkSync('../existing', f.program);
+    return new Response(bytes);
   };
-  program(rg, 'ripgrep 15.1.0 (rev fixture)');
-  program(fd, 'fd 10.3.0');
-  const probe = () => probeMac(app, process.arch, scratch, { run(file, args, options) {
-    if (file === join(app, NODE)) return args.includes('--help') ? 'pi-air help' : '';
-    calls.push({ file, args, ...options });
-    assert.ok(paths.includes(file), '仅执行包内程序');
-    return run(file, args, options);
-  } });
-  return { calls, paths, scratch, probe, fd, rg, program };
-}
-
-test('预检只替身 Node，使用隔离环境实际执行包内两个 --version', async t => {
-  const f = preflight(t);
-  await f.probe();
-  const home = f.calls[0].cwd;
-  assert.ok(home.startsWith(join(f.scratch, 'probe-')));
-  assert.deepEqual(f.calls, f.paths.map(file => ({ file, args: ['--version'], cwd: home, timeout: 60_000,
-    env: { HOME: home, PATH: SYSTEM_PATH, TMPDIR: home, LC_ALL: 'C' } })));
-  assert.equal(existsSync(home), false);
+  for (const override of [{ name: '../rg' }, { arch: 'toString' }, { dir: alias }, { dir: f.root }]) {
+    await assert.rejects(fetchSearch({ ...f.options, ...override }, { fetch, digests }));
+  }
+  assert.equal(calls, 0);
+  writeFileSync(join(f.root, 'existing'), 'keep');
+  await assert.rejects(fetchSearch(f.options, { fetch, digests }), { code: 'EEXIST' });
+  assert.equal(readFileSync(f.program, 'utf8'), 'keep');
 });
 
-test('预检分别指出 rg 版本不符、fd 版本不符和 fd 不可执行', async t => {
-  const f = preflight(t);
-  f.program(f.rg, 'ripgrep 15.1.0-dev');
-  await assert.rejects(f.probe(), /rg --version 预检未通过/u);
-  assert.equal(f.calls.length, 1);
-  f.program(f.rg, 'ripgrep 15.1.0');
-  f.program(f.fd, 'fd 10.3.01');
-  await assert.rejects(f.probe(), /fd --version 预检未通过/u);
-  f.program(f.fd, 'fd 10.3.0');
-  chmodSync(f.fd, 0o600);
-  await assert.rejects(f.probe(), /fd --version 预检未通过/u);
-  assert.deepEqual(readdirSync(f.scratch), []);
+test('拒绝跳转降级、非 CDN、端口、凭据、片段和过多跳转，不返回带签名 URL 的原始错误', async t => {
+  for (const location of [null, '/elsewhere', 'http://objects.githubusercontent.com/x', 'https://github.com/other',
+    'https://objects.githubusercontent.com:444/x', 'https://user:secret@objects.githubusercontent.com/x',
+    'https://objects.githubusercontent.com.invalid/x', `${CDN}#part`, CDN]) {
+    const f = fixture(t);
+    let calls = 0;
+    await assert.rejects(fetchSearch(f.options, { fetch: async () => {
+      calls++;
+      return new Response(null, { status: 307, headers: location ? { location } : {} });
+    } }), /下载失败/u);
+    assert.equal(calls, location === CDN ? 5 : 1);
+  }
+  const f = fixture(t);
+  await assert.rejects(fetchSearch(f.options, { fetch: async url => {
+    if (url === f.url) return Response.redirect(CDN);
+    throw new Error(`network: ${url}`);
+  } }), error => error.message === '归档下载失败' && !error.cause);
+});
+
+test('只接受完整响应，按实际流量限制 16 MiB，不依赖服务端声明', async t => {
+  for (const [status, headers, bytes = 2] of [
+    [404, {}], [206, {}], [200, { 'content-range': 'bytes 0-1/2' }], [200, { 'content-encoding': 'gzip' }],
+    [200, { 'content-length': String(LIMIT + 1) }], [200, { 'content-length': '1' }], [200, { 'content-length': '3' }],
+    [200, {}, LIMIT + 1], [200, {}, LIMIT],
+  ]) {
+    const f = fixture(t);
+    const body = new ReadableStream({ start(controller) {
+      controller.enqueue(Buffer.alloc(bytes - 1));
+      controller.enqueue(Buffer.alloc(1));
+      controller.close();
+    } });
+    await assert.rejects(fetchSearch(f.options, { fetch: async () => new Response(body, { status, headers }) }),
+      bytes === LIMIT ? /SHA-256/u : /下载失败/u);
+    assert.ok(lstatSync(f.archive).size <= LIMIT);
+    assert.equal(existsSync(f.program), false);
+  }
+});
+
+test('请求阶段拒绝不安全 TLS 环境，已取消时也不发请求', async t => {
+  const f = fixture(t);
+  let requests = 0;
+  const deps = { fetch: async () => { requests++; throw new Error('unexpected request'); } };
+  await assert.rejects(fetchSearch({ ...f.options, signal: AbortSignal.abort() }, deps), { name: 'AbortError' });
+  const previous = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+  try {
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+    await assert.rejects(fetchSearch(f.options, deps), /下载环境无效/u);
+  } finally {
+    if (previous === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    else process.env.NODE_TLS_REJECT_UNAUTHORIZED = previous;
+  }
+  assert.equal(requests, 0);
+  assert.deepEqual(readdirSync(f.dir), []);
+});
+
+test('两项共享一个时限，取消尚无响应的请求和已开始但停滞的响应体', async t => {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let cancelled = false;
+  const request = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const rg = fixture(t);
+  const fd = fixture(t, 'fd');
+  const first = fetchSearch({ ...rg.options, signal }, { fetch: async (_, options) => {
+    request.resolve();
+    return new Promise((resolve, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true }));
+  } });
+  const second = fetchSearch({ ...fd.options, signal }, { fetch: async () => new Response(new ReadableStream({
+    start(stream) { stream.enqueue(Buffer.from('partial')); }, pull() { started.resolve(); }, cancel() { cancelled = true; },
+  })) });
+  await Promise.all([request.promise, started.promise]);
+  controller.abort();
+  await Promise.all([assert.rejects(first, /超时/u), assert.rejects(second, /超时/u)]);
+  assert.equal(cancelled, true);
+  assert.equal(existsSync(rg.program) || existsSync(fd.program), false);
+});
+
+test('通用 Mach-O 必须包含目标架构对应的真实切片，偏移不得指向头部或越界', async t => {
+  const f = fixture(t);
+  for (const wide of [true, false]) {
+    const header = Buffer.alloc(wide ? 40 : 28);
+    header.writeUInt32BE(wide ? 0xcafebabf : 0xcafebabe);
+    header.writeUInt32BE(1, 4);
+    header.writeUInt32BE(0x0100000c, 8);
+    for (const [offset, arch, valid] of [[0, 'arm64', false], [1000, 'arm64', false], [header.length, 'x64', false], [header.length, 'arm64', true]]) {
+      if (wide) header.writeBigUInt64BE(BigInt(offset), 16);
+      else header.writeUInt32BE(offset, 16);
+      writeFileSync(f.program, Buffer.concat([header, thin(arch)]));
+      assert.equal(await nativeArch(f.program, 'arm64'), valid);
+    }
+  }
+});
+
+test('构建预检不再查找或执行搜索工具', async t => {
+  const f = fixture(t);
+  const calls = [];
+  await probeMac(f.root, process.arch, f.dir, { run(file, args) {
+    calls.push(file);
+    return args.includes('--help') ? 'pi-air help' : '';
+  } });
+  assert.ok(calls.length && calls.every(file => file === join(f.root, NODE)));
+  assert.deepEqual(readdirSync(f.dir), []);
 });

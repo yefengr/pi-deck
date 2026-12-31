@@ -28,7 +28,7 @@ pnpm release:plan --state "$STATE_JSON" --floor "$FLOOR_JSON" --parameters .pi/t
 授权上线前须准备：
 
 1. 本人持有的 `0600 deploy.air.channels.env` 仅三行：`DEPLOY_USER=deploy`、`DEPLOY_SSH=<已固定主机密钥的 SSH 别名>`、`PWA_URL=https://air.yefengr.cn`。核实远端 Linux、Node 24、Docker 与 Compose，专属目录 `/home/deploy/pi-air-channels` 归 deploy、权限 0700。公网 TLS 反代将网站完整路径（含 WebSocket Upgrade）送到回环 13201，不缓存目录，不改写版本路径；保留旧 Relay 的 13200 及原域名。
-2. `--legacy` 继续使用首次接管前封存的 RC.2 `/app` HTML（22,964 字节，SHA-256 `5119c57d8b4bb6832bdd3eaad2cd2954667d06d4a709d6a89dd3cf525bc4621c`），不能从当前站点重新抓取或使用测试页面。核实旧项目可恢复、临时站点端口 13202 可用。构建 Host 时按[离线包输入](#多版本-mac-离线包隔离验收)准备同一目录下的两份 Node 和四份搜索工具归档。按目标渠道基线重新计算输入，`--force` 只在明确要求时使用。
+2. `--legacy` 继续使用首次接管前封存的 RC.2 `/app` HTML（22,964 字节，SHA-256 `5119c57d8b4bb6832bdd3eaad2cd2954667d06d4a709d6a89dd3cf525bc4621c`），不能从当前站点重新抓取或使用测试页面。核实旧项目可恢复、临时站点端口 13202 可用。构建 Host 时按[离线包输入](#多版本-mac-离线包隔离验收)准备同一目录下的两份 Node 归档。按目标渠道基线重新计算输入，`--force` 只在明确要求时使用。
 3. 确认本机 `gh` 在 `github.com` 对目标公开仓库有写权限、Tag 策略允许、没有冲突草稿。首次需在授权范围内实测 `uploads.github.com` 大文件上传、草稿附件的 `sha256:` digest、GitHub CDN 跳转和匿名下载（含 Range），注意代理与超时；不满足时停止。只有控制端使用 GitHub 凭据，远端和历史构建进程不需要。
 4. 下列只展示命令契约，**真实发布前必须取得授权**。`--base` 在 publish 中指原 PR 的合并基线（squash 唯一父提交），与 verify 所需的上次发布基线不同。CI 轮次及 SHA 不能从示例推断。
 
@@ -41,7 +41,7 @@ pnpm release:channel receipt --generation "$GENERATION"
 
 `unchanged` 不分配版本。普通文档不单独触发构建，但随包的 `host/README.md`、`host/docs/` 和安装说明属于 Host 输入，合入后计入下次发布的累计差异。纯文档 PR 的 `docs` 检查可用于合并，不能单独作为发布门禁。
 
-站点只接收 PWA、Relay、站点镜像及下载元数据，不保存或代理 ZIP。控制端在同一渠道复用已有 Host 时，先校验原 Release、Tag、附件大小、摘要及匿名访问，再在新版正文中直接引用；仅新封装上传 `pi-air-host-<构建号>-<渠道>-darwin-<架构>.zip` 两份。跨渠道从已验包还原并比对核心再封装；无法核实时停止，确需重建才另行明确 `--force host` 和 `--runtime`。目录淘汰不删除 GitHub 资产。
+站点只接收 PWA、Relay、站点镜像及下载元数据，不保存或代理 ZIP。控制端在同一渠道复用已有 Host 时，先校验原 Release、Tag、附件大小、摘要及匿名访问，再在新版正文中直接引用；仅新封装上传 `pi-air-host-<承载版本>-darwin-<arm64|x64>.zip` 两份，Tag 为 `air-v<承载版本>`。以 `(host, channel)` 对应的 `ReleaseDownload.version` 为准。Preview `1.0.0-rc.3` 至 `1.0.0-rc.9` 的历史附件保留 `pi-air-host-<构建号>-preview-darwin-<架构>.zip`。首次上线新命名前须核对是否新增旧名发布或未结预约，发现差异先停止核实。跨渠道从已验包移除渠道清单、新版另移除外层 `host-release.json`，逐字节核对核心后再封装；无法核实时停止，确需重建才另行明确 `--force host` 和 `--runtime`。目录淘汰不删除 GitHub 资产。
 
 **中断时先查回执，不直接重发。** GitHub 已公开不代表站点已上线。保存 job ID、generation、版本、渠道、SHA 和 GitHub 标识。按原代次查询，只有 `status: success` 且各项一致才算上线；`cleanup: pending` 需核对回收。
 
@@ -49,7 +49,7 @@ pnpm release:channel receipt --generation "$GENERATION"
 - `dispatched` 仅表示后台已接管，`pending` 仍在执行；不要弃发或重试。`unknown`、`unconfirmed`、缺失记录或遗留锁须核对进程、目录指针、操作记录和 GitHub 状态，禁止强夺锁。`failed` 表示失败；已可见的失败尝试以更高代次恢复，回执 `rolled-back`。不要把恢复代次当成失败候选发布成功。
 - 仅首次接管空站时使用 Preview 和 `--initialize`。只交接旧 PWA 端口，失败恢复旧 PWA；不对原项目执行 `down`，不清旧 Relay 或迁移资产。首次失败且已进入事务时，须先确认任务结束、旧站已恢复，核对并保留 `.channel-distribution`、水位和操作证据，只在另获授权后隔离失败的 `web/`、`private/` 再重新初始化。站点成功后各机自行选择安装时间。
 
-成功后对照回执和公开目录核实产品版本、来源 SHA、三组件构建号及实际承载下载的 Tag。验活 `/app`、`/app/settings`、`/sw.js`、版本资源、Relay 健康检查和 WebSocket 握手，核对设置页的两条匿名下载链接和摘要。仅 Host 变化时，确认站点与 Relay 容器未重建或重启。各机升级后再用 `~/.pi-air/bin/pi-air status` 核对 `host_build` 和 `relay_online`。
+成功后对照回执和公开目录核实产品版本、来源 SHA、三组件构建号及实际承载下载的 Tag。验活 `/app`、`/app/settings`、`/sw.js`、版本资源、Relay 健康检查和 WebSocket 握手，核对设置页两条匿名下载链接、建议文件名和实际下载摘要，与 GitHub Release 正文逐项对照。仅 Host 变化时，确认站点与 Relay 容器未重建或重启。各机升级后再用 `~/.pi-air/bin/pi-air status` 核对 `host_build` 和 `relay_online`。
 
 开发期可在临时库和假远端运行 `node --test scripts/test/channel-*.test.mjs`；`node scripts/test/channel-nginx-smoke.mjs` 使用本地 Docker 缓存镜像和隔离网络。生产构建的 SW 与无 SW 场景见 [PWA 验收](../pwa/README.md#多版本模式)。本地成功不等同于真实 GitHub 门禁、生产回执或系统授权。
 
@@ -69,15 +69,13 @@ pnpm release:channel receipt --generation "$GENERATION"
 
 ### 多版本 Mac 离线包隔离验收
 
-在已登录图形会话的 Mac 上，使用冻结安装的工作区。`--runtime` 指向控制端的实际目录（例如 `/private/tmp/air-runtime`，不用 `/tmp` 别名），归档均使用独立的普通文件，不解压、不链接。按下表准备同一目录下的六份文件；单架构冒烟只需要相应一列。
+在已登录图形会话的 Mac 上，使用冻结安装的工作区。`--runtime` 指向控制端的实际目录（例如 `/private/tmp/air-runtime`，不用 `/tmp` 别名），归档均使用独立的普通文件，不解压、不链接。按下表准备同一目录下的两份 Node 归档；单架构冒烟只需要相应一列。
 
 | 上游 | Apple 芯片 | Intel |
 | --- | --- | --- |
 | [Node 24.22.3](https://nodejs.org/dist/v24.22.3/) | `node-v24.22.3-darwin-arm64.tar.xz` 改名为 `arm64.tar.xz` | `node-v24.22.3-darwin-x64.tar.xz` 改名为 `x64.tar.xz` |
-| [ripgrep 15.1.0](https://github.com/BurntSushi/ripgrep/releases/tag/15.1.0) | `ripgrep-15.1.0-aarch64-apple-darwin.tar.gz` | `ripgrep-15.1.0-x86_64-apple-darwin.tar.gz` |
-| [fd 10.3.0](https://github.com/sharkdp/fd/releases/tag/v10.3.0) | `fd-v10.3.0-aarch64-apple-darwin.tar.gz` | `fd-v10.3.0-x86_64-apple-darwin.tar.gz` |
 
-[核心构建器](../scripts/lib/channel-mac-bundle.mjs)先核对固定 SHA-256，再提取程序和许可原文；不从本机 PATH、个人目录或网络补件。更新版本时一并核对上游资产摘要、目标架构、最低系统要求、许可和第三方声明，材料不全不得发布。仅复用已验核心或按渠道重封装时不重新取归档。
+[核心构建器](../scripts/lib/channel-mac-bundle.mjs)先核对固定 SHA-256，再提取 Node 和许可原文。可选搜索工具只打包 `scripts/channel-install-licenses/search/` 下的许可正文，安装端的官方来源、版本和摘要见[下载模块](../scripts/lib/channel-mac-fetch.mjs)。构建时不从本机 PATH、个人目录或网络补件。更新版本时一并核对上游资产摘要、目标架构、最低系统要求、许可和第三方声明，材料不全不得发布。仅复用已验核心或按渠道重封装时不重新取归档。
 
 以下命令只生成并清理临时测试包，使用临时 HOME、专用测试标签、回环站点、真实 Relay 和模型替身，**不执行真实安装、不更新默认服务**。
 
@@ -88,7 +86,7 @@ node scripts/test/channel-mac-smoke.mjs arm64 "$NODE_ARCHIVES/arm64.tar.xz"
 node scripts/test/channel-mac-smoke.mjs x64 "$NODE_ARCHIVES/x64.tar.xz"
 ```
 
-每种架构独立执行，需要本机能运行目标程序。Apple 芯片上用 Rosetta 跑 x64 不算原生 Intel 验收。自动验证核对 ZIP 保留 Pi TUI 的 JavaScript 依赖、不含可选的 `darwin-platform.node`，并覆盖首次离线 Bash 搜索、SDK `grep`/`find`、同名命令优先级、配对、SDK 对话和停服，不模拟用户在系统设置中点按授权。安装事务可用 `node --test scripts/test/channel-mac-*.test.mjs` 做故障演练。真实浏览器下载包、系统隔离与手动授权另验，参见[随包说明](../scripts/channel-install.md)。隔离测试产物不能用于真机升级。
+每种架构独立执行，需要本机能运行目标程序。Apple 芯片上用 Rosetta 跑 x64 不算原生 Intel 验收。自动验证核对 ZIP 保留 Pi TUI 的 JavaScript 依赖、不含可选的 `darwin-platform.node`，包含搜索许可且不含 `runtime/search/`，覆盖无工具离线安装、配对、SDK 对话和停服。可在上述命令末尾追加本地测试归档目录（对应 CPU 的 ripgrep 15.1.0、fd 10.3.0 官方 `.tar.gz` 原名），模拟安装下载并增验真实 Bash 搜索、SDK `grep`/`find` 和同名命令优先级，不访问网络。安装事务可用 `node --test scripts/test/channel-mac-*.test.mjs` 做故障演练。真实浏览器下载包、系统隔离与手动授权另验，参见[随包说明](../scripts/channel-install.md)。隔离测试产物不能用于真机升级。
 
 ## 先在本机验收
 

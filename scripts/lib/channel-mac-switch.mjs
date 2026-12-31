@@ -4,7 +4,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { must } from './air-mac.mjs';
 import { CLI, cliScript, fileSummary, NODE, verifyApp } from './channel-mac-format.mjs';
 import { probeMac } from './channel-mac-probe.mjs';
-import { assertRecoveryIdle, assertStopped, ensureSearchTools, inspectTarget } from './channel-mac-target.mjs';
+import { placeSearch, prepareSearch } from './channel-mac-search.mjs';
+import { assertRecoveryIdle, assertStopped, inspectTarget } from './channel-mac-target.mjs';
 import { HostReleaseError } from './release-host.mjs';
 
 const CHANGED = '安装归属或文件已变化，保留现场，请人工核对';
@@ -165,12 +166,14 @@ async function setup(ctx, record) {
     '未确认注册常驻服务');
   save(ctx, record, 'starting');
   // starting 之后只向前恢复，首批自动恢复的 Worker 启动前就要能找到搜索工具。
-  const notices = ensureSearchTools(ctx);
+  const notices = placeSearch(ctx, transaction(ctx), record);
+  ctx.step?.(4);
   must((await cli('service', 'start')).loaded === true, PENDING);
   return notices;
 }
 
 async function verify(ctx, record, notices) {
+  ctx.step?.(5);
   const cli = cliAt(ctx, appAt(ctx));
   owned(ctx, record);
   for (let poll = 0; poll < 30; poll++) {
@@ -197,6 +200,7 @@ export function hasTransaction(ctx) { return Boolean(stat(transaction(ctx))); }
 
 export async function resumeMac(ctx, manifest) {
   const record = load(ctx, manifest);
+  ctx.step?.(3, '恢复中断的安装，核对本地事务');
   if (record.phase === 'swap' || record.phase === 'setup') {
     if (record.kind !== 'new' || !stat(ctx.productRoot)) {
       await restore(ctx, record);
@@ -213,17 +217,29 @@ export async function resumeMac(ctx, manifest) {
   const current = await inspectTarget(ctx);
   must(current.kind === 'managed' && isDeepStrictEqual(current.manifest, manifest), PENDING);
   if (!current.loaded) await assertStopped(ctx, current);
-  const notices = ensureSearchTools(ctx);
-  if (!current.loaded) must((await cliAt(ctx, appAt(ctx))('service', 'start')).loaded === true, PENDING);
+  const notices = placeSearch(ctx, transaction(ctx), record);
+  if (!current.loaded) {
+    ctx.step?.(4);
+    must((await cliAt(ctx, appAt(ctx))('service', 'start')).loaded === true, PENDING);
+  } else ctx.log?.('后台服务已加载，跳过重复启动。');
   return verify(ctx, record, notices);
 }
 
 export async function switchMac(ctx, scratch, source, manifest, prior) {
   const record = await prepare(ctx, scratch, source, manifest, prior);
+  ctx.step?.(2);
+  record.search = await prepareSearch(ctx, scratch, prior);
+  ctx.step?.(3);
   const current = await inspectTarget(ctx, { beforeStop: true });
   must(isDeepStrictEqual(current, prior) && !hasTransaction(ctx), CHANGED);
-  if (prior.loaded) must((await cliBefore(ctx, prior, 'service', 'stop')).loaded === false, '未确认旧服务已停稳，未换包');
+  if (prior.kind !== 'new') must(ino(previousApp(ctx, record)) === record.oldApp && ino(ctx.plist) === record.oldPlist &&
+    ino(prior.command) === record.oldCli && identity(ctx) === record.identity, CHANGED);
+  if (prior.loaded) {
+    ctx.log?.('正在正常停止旧服务…');
+    must((await cliBefore(ctx, prior, 'service', 'stop')).loaded === false, '未确认旧服务已停稳，未换包');
+  }
   await assertStopped(ctx, prior);
+  ctx.log?.('已确认无旧服务写入，正在安装程序并注册后台服务…');
   writeFileSync(join(scratch, 'switch.json'), JSON.stringify({ ...record, phase: 'swap' }), { flag: 'wx', mode: 0o600, flush: true });
   move(scratch, transaction(ctx), ino(scratch));
   let notices;
@@ -234,7 +250,7 @@ export async function switchMac(ctx, scratch, source, manifest, prior) {
   } catch {
     if (record.phase === 'starting' || record.kind === 'new') throw new HostReleaseError(PENDING);
     try { await restore(ctx, record); } catch { throw new HostReleaseError(PENDING); }
-    throw new HostReleaseError('切换未完成，已恢复旧程序和入口，保留停机状态。核对后可用原 CLI 启动。');
+    throw new HostReleaseError('已恢复旧程序入口，本次升级未完成。服务仍停机，核对后可用原 CLI 启动。');
   }
   return verify(ctx, record, notices);
 }

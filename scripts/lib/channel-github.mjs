@@ -148,7 +148,7 @@ export async function publishGitHub({ repo, plan, download, files, beforePublish
   const { id, draft } = row;
   const missing = await checkAssets(api, row, attachments, repo, draft);
   for (const entry of missing) {
-    const uploaded = await api.upload(id, entry.name, files[entry.arch], entry.bytes);
+    const uploaded = await api.upload(id, download, entry.arch, files[entry.arch], entry.bytes);
     checkAsset(uploaded, entry, true, repo);
   }
 

@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { NODE, SEARCH_TOOLS } from '../../scripts/lib/channel-mac-format.mjs';
-import { ensureSearchTools } from '../../scripts/lib/channel-mac-target.mjs';
 import { captureLogin } from '../dist/worker/login-environment.js';
 import { Client, control, eventually, fixture, pair } from './fixture.mjs';
 
@@ -50,7 +49,7 @@ c'
   });
 }
 
-test('默认安装下只有随包搜索入口优先于登录命令，扩展与项目工具仍使用用户环境', async t => {
+test('默认安装下 agent/bin 搜索实体优先于登录命令且不标为产品运行时，扩展与项目工具仍使用用户环境', async t => {
   const { f, start } = await connect(t, { defaultProfile: true });
   const home = f.world.HOME;
   const userBin = join(home, 'userbin');
@@ -61,12 +60,10 @@ test('默认安装下只有随包搜索入口优先于登录命令，扩展与�
   const commands = ['rg', 'fd', 'node', 'npm', 'git'];
   for (const name of commands) writeFileSync(join(userBin, name), probe, { mode: 0o700 });
   // 产品 Node 也必须实际存在，否则误把 runtime/bin 加入 PATH 时看不到多出的候选。
-  for (const path of [NODE, ...SEARCH_TOOLS.map(tool => tool.path)]) {
-    const file = join(productRoot, 'app', path);
+  for (const file of [join(productRoot, 'app', NODE), ...SEARCH_TOOLS.map(tool => join(f.agentDir, 'bin', tool.name))]) {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     writeFileSync(file, probe, { mode: 0o700 });
   }
-  assert.deepEqual(ensureSearchTools({ productRoot, agent: f.agentDir, uid: process.getuid(), dev: lstatSync(home).dev }), []);
   profile(f, 'export PATH="$HOME/userbin:/usr/bin:/bin"');
   const { slot } = await start();
   for (const name of commands) {
@@ -76,7 +73,7 @@ test('默认安装下只有随包搜索入口优先于登录命令，扩展与�
     assert.ok(worker.extension_path.every(item => !item.product));
     if (name === 'rg' || name === 'fd') {
       assert.deepEqual(worker.bash_path, [
-        { source: `~/.pi-air/agent/bin/${name}`, executable: true, product: true }, ...worker.extension_path,
+        { source: `~/.pi-air/agent/bin/${name}`, executable: true, product: false }, ...worker.extension_path,
       ]);
     } else assert.deepEqual(worker.bash_path, worker.extension_path);
   }

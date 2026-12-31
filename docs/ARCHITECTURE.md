@@ -41,11 +41,11 @@ Browser / iOS PWA  <-- WSS (v4 outer + v2 control / v2 session) -->  Relay (无�
 
 CLI 在加载 Pi SDK 和依赖它的扩展前绑定 Air 的 `PI_CODING_AGENT_DIR`；会话 Worker、冷查询与额度线程使用同一 agent 目录。会话目录和 SDK 装配不依赖继承的路径覆盖，`PI_AIR_DATA_ROOT` 和附件根从实际 Store 派生。本机扩展管理在打开 Store 或 socket 前分发给锁定版 SDK，只允许操作 Air 的个人资源。会话仍按授权与 Pi 原生路径加载项目资源、通用扩展和共享技能，不把第三方扩展视为受沙箱保护。
 
-Mac 离线包将 `rg`、`fd` 及许可放在 `app/runtime/search/`，跟随程序整体切换。安装事务进入只向前恢复的 `starting` 阶段后、启动服务前，才给默认 `agent/bin/` 补缺失的相对软链接；不替换已有个人文件。Worker 不额外查找、下载或改写 PATH，沿用 [Pi SDK 的搜索顺序](../host/README.md#会话内搜索)。
+Mac 离线包在 `app/host/licenses/search/` 保留搜索工具许可，不包含 `rg`、`fd` 程序。安装器在停服前检查 Air 的 `agent/bin/` 和本次 PATH，按需下载并核验官方归档。暂存文件与旧版随包链接的身份记录随安装事务保留，不进入待安装目录。进入只向前恢复的 `starting` 后、启动服务前，复核旧程序和入口，只迁移能确认归属的链接，排他补入缺失的实体文件。恢复时仅使用本地暂存。可选工具失败不影响 Host 安装，Worker 启动不等待下载，沿用 [Pi SDK 的搜索顺序](../host/README.md#会话内搜索)。
 
 ### 多版本站点与连接归属
 
-多版本模式使用单一同源入口。站点按代次发布 `/releases/catalog.json`，记录渠道产品版本与各组件构建的对应关系。`@pi-air/protocol/release` 负责目录校验和选路。安装包由公开源码仓库的 GitHub Releases 托管。`downloads` 将 Host 构建和渠道绑定到首次承载两架构 ZIP 的产品版本、源码提交及文件摘要和大小。PWA 按受信仓库与这些字段派生直链，不从目录接受任意 URL。站点不保存安装包、GitHub 凭据或电脑配对信息，不按渠道复制设备注册表。相同 Relay 构建复用同一个实例；不同构建之间不转发。RC.2 的根地址服务在迁移时独立保留，协议不混用。
+多版本模式使用单一同源入口。站点按代次发布 `/releases/catalog.json`，记录渠道产品版本与各组件构建的对应关系。`@pi-air/protocol/release` 负责目录校验和选路。安装包由公开源码仓库的 GitHub Releases 托管。`downloads` 将 Host 构建和渠道绑定到首次承载两架构 ZIP 的产品版本、源码提交及文件摘要和大小。协议层按受信仓库和承载版本派生文件名、Tag 与直链，不从目录接受任意 URL。新版核心通过 `files.json` 内的安装器模块条目标识，封装时在 ZIP 根目录增加仅供显示的 `host-release.json`，由整包摘要覆盖，不拷入 app，也不参与受管身份与兼容判断。站点不保存安装包、GitHub 凭据或电脑配对信息，不按渠道复制设备注册表。相同 Relay 构建复用同一个实例；不同构建之间不转发。RC.2 的根地址服务在迁移时独立保留，协议不混用。
 
 发布控制端先预留版本，核对 GitHub 附件并公开，再让站点后台进程持锁接管。GitHub 和网站不能原子提交：预留可按原意图续办或显式放弃；已接管的事务以独立回执为准。站点目录原子切换，已公开、已放弃的编号不回退。切站与安装分离，详见[渠道发布与回执](DEPLOYMENT.md#渠道发布与回执)。
 
