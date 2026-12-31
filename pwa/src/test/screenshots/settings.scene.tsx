@@ -1,7 +1,5 @@
 import { expect, vi } from "vitest";
-import { CONTROL_VERSION } from "@pi-air/protocol/control";
-import { parseCatalog } from "@pi-air/protocol/release";
-import type { ReleaseRuntime } from "@/release/runtime";
+import { releaseFixture } from "./release-fixture";
 import { page, userEvent } from "vitest/browser";
 import { getMessages } from "@/lib/i18n";
 import { TEXT_SIZE_STORAGE_KEY } from "@/lib/ui/text-size";
@@ -48,38 +46,22 @@ async function scrollSettingsSection(layout: SceneLayout, heading: string) {
 }
 
 for (const layout of ["desktop", "mobile"] as const) {
-  sceneTest(layout, "版本与下载：尚未配对时切换渠道及核对 Mac 安装包", async () => {
-    const base = { id: 3, input: "1".repeat(64), outer: 4 };
-    const peer = { ...base, control: CONTROL_VERSION, session: 2 };
-    const record = { pwa: 3, host: 3, relay: 3, sha: "a".repeat(40) };
-    const carrier = { ...record, version: "1.0.0" };
-    const stable = { ...record, version: "1.0.1", sha: "b".repeat(40) };
-    const preview = { ...record, version: "1.0.0-rc.5" };
-    const payloads = {
-      arm64: { sha256: "fa42c5de9013786b".repeat(4), bytes: 78_500_000 },
-      x64: { sha256: "d3ba5fd91234e076".repeat(4), bytes: 79_600_000 },
-    };
-    const indexSha256 = "3".repeat(64);
-    const catalog = parseCatalog({ schema: 1, generation: 5,
-      channels: { stable: [stable, carrier], preview: [preview] },
-      builds: { pwa: [{ ...peer, cache: 1, indexSha256 }], relay: [{ ...base, imageSha256: "4".repeat(64) }], host: [{ ...peer, data: 1, payloads }] },
-      downloads: [
-        { channel: "preview", host: preview.host, version: preview.version, sha: preview.sha, ...payloads },
-        { channel: "stable", host: carrier.host, version: carrier.version, sha: carrier.sha, ...payloads },
-      ],
-    });
-    const runtime: ReleaseRuntime = { catalog, offline: true, check: async () => catalog, select: async () => { throw new Error("仅供展示"); },
-      selection: { ...stable, channel: "stable", cache: 1, generation: 5, cacheName: "demo", indexSha256 } };
-    vi.stubGlobal("__PI_AIR_RELEASE__", runtime);
+  sceneTest(layout, "版本与下载：尚未配对时查看当前和其他版本的 Mac 安装包", async () => {
+    vi.stubGlobal("__PI_AIR_RELEASE__", releaseFixture());
     const original = window.fetch;
     vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => input === "/relay/3/health" ? Promise.resolve(new Response("OK")) : original(input, init));
     try {
       const screen = await openSettings(layout);
-      await expect.element(screen.getByText("GitHub Releases · air-v1.0.0", { exact: true })).toBeVisible();
-      await expect.element(screen.getByRole("link", { name: "Apple 芯片 · 78,500,000 B" })).toBeVisible();
+      await expect.element(screen.getByRole("link", { name: "Apple 芯片 · pi-air-host-1.0.0-darwin-arm64.zip", exact: true })).toBeVisible();
+      await expect.element(screen.getByRole("link", { name: "Intel 芯片 · pi-air-host-1.0.0-darwin-x64.zip", exact: true })).toBeVisible();
       await scrollSettingsSection(layout, "版本与下载");
       if (layout === "desktop") await captureScene("desktop-channel-release");
       else await captureScene("mobile-channel-release");
+      await screen.getByRole("button", { name: "其他版本" }).click();
+      await expect.element(screen.getByRole("button", { name: "回退至 1.0.0" })).toBeVisible();
+      expect(screen.getByTestId("air-release").getByRole("link").elements()).toHaveLength(4);
+      if (layout === "desktop") await captureScene("desktop-other-releases");
+      else await captureScene("mobile-other-releases");
     } finally { vi.unstubAllGlobals(); }
   });
 }

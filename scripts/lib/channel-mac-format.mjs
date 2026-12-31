@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readdirSync, readSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { must } from './air-mac.mjs';
 
 export const SITE = 'https://air.yefengr.cn';
@@ -9,14 +9,15 @@ export const CLI = 'host/dist/packed/cli/main.js';
 export const WORKER = 'host/dist/packed/worker/main.js';
 export const NODE_VERSION = '24.22.3';
 export const SEARCH_TOOLS = [
-  { name: 'rg', version: '15.1.0', path: 'runtime/search/rg/rg', licenses: ['COPYING', 'LICENSE-MIT', 'UNLICENSE'] },
-  { name: 'fd', version: '10.3.0', path: 'runtime/search/fd/fd', licenses: ['LICENSE-MIT', 'LICENSE-APACHE'] },
+  { name: 'rg', version: '15.1.0', licenses: ['COPYING', 'LICENSE-MIT', 'UNLICENSE'] },
+  { name: 'fd', version: '10.3.0', licenses: ['LICENSE-MIT', 'LICENSE-APACHE'] },
 ];
-const SEARCH_MODES = new Map(SEARCH_TOOLS.flatMap(({ path, licenses }) => [
-  [path, 0o700], ...licenses.map(name => [join(dirname(path), name), 0o600]),
-]));
+export const SEARCH_LICENSES = SEARCH_TOOLS.flatMap(({ name, licenses }) =>
+  licenses.map(file => `host/licenses/search/${name}/${file}`));
+const SEARCH_MODULE = 'lib/channel-mac-search.mjs';
 export const INSTALL_FILES = [
   'README.md', 'install.command', 'channel-install.mjs', 'lib/air-mac.mjs', 'lib/release-host.mjs',
+  SEARCH_MODULE, 'lib/channel-mac-fetch.mjs',
   'lib/channel-mac-format.mjs', 'lib/channel-mac-target.mjs', 'lib/channel-mac-probe.mjs', 'lib/channel-mac-switch.mjs',
 ].sort();
 const BAD = '离线包文件、站点、架构或摘要不符。请核对原 ZIP 来源和 SHA-256，重新解压到空目录。';
@@ -75,6 +76,29 @@ export function readManifest(app) {
   });
 }
 
+// 外层显示信息不参与已安装程序的归属判断；旧核心的安装器不接受多余文件。
+export function hasReleaseMetadata(index) {
+  return Array.isArray(index?.installer) && index.installer.some(item => Array.isArray(item) && item[0] === SEARCH_MODULE);
+}
+
+export function validateRelease(value, manifest, version = value?.version) {
+  must(keys(value, 'arch,build,channel,version') && value.version === version && typeof version === 'string' &&
+    value.channel === manifest.channel && value.build === manifest.build && value.arch === manifest.arch &&
+    ['preview', 'stable'].includes(value.channel), BAD);
+  // 安装器不依赖协议包。与 release/version.ts 同步，拒绝前导零和超出安全整数的分段。
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.([1-9]\d*))?$/u.exec(version);
+  must(match && match[0] === version && (match[4] !== undefined) === (value.channel === 'preview') &&
+    match.slice(1).every(part => part === undefined || Number.isSafeInteger(Number(part))), BAD);
+  return value;
+}
+
+export function readRelease(dir, manifest) {
+  return readRegular(join(dir, 'host-release.json'), (fd, info) => {
+    must(info.size < 2048, BAD);
+    return validateRelease(JSON.parse(readFileSync(fd, 'utf8')), manifest);
+  });
+}
+
 // 只枚举实际目录，不按下载包中的路径读取。Finder 可能在解压后写入 .DS_Store。
 function tree(dir, prefix, files, root = false) {
   for (const name of readdirSync(dir)) {
@@ -86,8 +110,8 @@ function tree(dir, prefix, files, root = false) {
     if (root && ['files.json', 'manifest.json'].includes(name)) continue;
     if (root) must(['runtime', 'host'].includes(name) && info.isDirectory(), BAD);
     const key = `${prefix}${name.normalize('NFC')}`;
-    const mode = SEARCH_MODES.get(key);
-    if (mode !== undefined) must(info.isFile() && (info.mode & 0o777) === mode, BAD);
+    must(key.toLowerCase() !== 'runtime/search', BAD);
+    if (SEARCH_LICENSES.includes(key)) must(info.isFile() && (info.mode & 0o777) === 0o600, BAD);
     if (info.isDirectory()) tree(path, `${key}/`, files);
     else files.push([key, Boolean(info.mode & 0o100), fileSummary(path).sha256]);
   }
@@ -98,7 +122,7 @@ export function indexFiles(app) {
   tree(app, '', files, true);
   const unique = new Set(files.map(([key]) => key.toLowerCase()));
   const entries = new Map(files);
-  const required = [CLI, WORKER, 'host/package.json', 'host/LICENSE', 'host/Pi-LICENSE', 'runtime/LICENSE', ...SEARCH_MODES.keys()];
+  const required = [CLI, WORKER, 'host/package.json', 'host/LICENSE', 'host/Pi-LICENSE', 'runtime/LICENSE', ...SEARCH_LICENSES];
   must(files.length === unique.size && entries.get(NODE) && required.every(key => entries.has(key)), BAD);
   return files.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
 }
@@ -118,9 +142,10 @@ export function verifyApp(app, expected, bundle = false) {
     JSON.stringify(index.app) === JSON.stringify(indexFiles(app)), BAD);
   if (bundle) {
     const dir = join(app, '..');
+    readRelease(dir, manifest);
     const names = [];
     for (const name of readdirSync(dir)) {
-      if (name === 'app') continue;
+      if (name === 'app' || name === 'host-release.json') continue;
       if (name === '.DS_Store' && lstatSync(join(dir, name)).isFile()) continue;
       if (name !== 'lib') names.push(name);
       else {

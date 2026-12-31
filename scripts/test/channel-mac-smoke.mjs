@@ -5,9 +5,9 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { buildMacCore, wrapMacCore } from '../lib/channel-mac-bundle.mjs';
 
-const [arch, file, ...extra] = process.argv.slice(2);
+const [arch, file, archives, ...extra] = process.argv.slice(2);
 assert.ok(process.platform === 'darwin' && ['arm64', 'x64'].includes(arch) && file && !extra.length,
-  'Usage: node scripts/test/channel-mac-smoke.mjs arm64|x64 <official-node.tar.xz>');
+  'Usage: node scripts/test/channel-mac-smoke.mjs arm64|x64 <official-node.tar.xz> [local-search-fixtures]');
 const dir = mkdtempSync(join(realpathSync('/tmp'), 'air-bundle-'));
 try {
   const build = 37;
@@ -16,12 +16,15 @@ try {
   const channel = arch === 'arm64' ? 'preview' : 'stable';
   const output = join(dir, `${channel}.zip`);
   const inputs = { source, expected, build, arch };
-  const entry = wrapMacCore({ ...inputs, channel, output });
-  const other = wrapMacCore({ ...inputs, channel: channel === 'preview' ? 'stable' : 'preview', output: join(dir, 'other.zip') });
+  const versions = { preview: '1.0.0-rc.10', stable: '1.0.0' };
+  const alternate = channel === 'preview' ? 'stable' : 'preview';
+  const entry = wrapMacCore({ ...inputs, channel, version: versions[channel], output });
+  const other = wrapMacCore({ ...inputs, channel: alternate, version: versions[alternate], output: join(dir, 'other.zip') });
   assert.notEqual(entry.sha256, other.sha256);
   console.log(`darwin-${arch} core=${expected.bytes} ${channel}=${entry.bytes} bytes`);
   execFileSync(process.execPath, ['--test', 'host/test/manual/channel-mac-smoke.mjs'], {
-    stdio: 'inherit', timeout: 180_000, env: {
+    stdio: 'inherit', timeout: 330_000, env: {
+      ...(archives && { AIR_TEST_SEARCH: resolve(archives) }),
       HOME: dir, TMPDIR: dir, PATH: '/usr/bin:/bin:/usr/sbin:/sbin', AIR_TEST_ZIP: output, AIR_TEST_SHA256: entry.sha256,
     },
   });

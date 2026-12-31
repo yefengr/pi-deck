@@ -11,7 +11,7 @@ import test from 'node:test';
 import { PROTOCOL_VERSION as outer } from '@pi-air/protocol/outer';
 import { CONTROL_VERSION as control } from '@pi-air/protocol/control';
 import { PROTOCOL_VERSION_V2 as session } from '@pi-air/protocol/session';
-import { cliScript, fileSummary, NODE } from '../../../scripts/lib/channel-mac-format.mjs';
+import { cliScript, fileSummary, NODE, SEARCH_LICENSES } from '../../../scripts/lib/channel-mac-format.mjs';
 import { probeMac } from '../../../scripts/lib/channel-mac-probe.mjs';
 import { eventually, fixture } from '../fixture.mjs';
 import { pairAndTalk } from './air-smoke.mjs';
@@ -21,7 +21,7 @@ function catalog(build, channel) {
   const base = { id: build, input: digest, outer };
   const payload = { sha256: digest, bytes: 1 };
   const channels = { preview: [], stable: [] };
-  const version = channel === 'preview' ? '1.0.0-rc.3' : '1.0.0';
+  const version = channel === 'preview' ? '1.0.0-rc.10' : '1.0.0';
   const sha = 'e'.repeat(40);
   channels[channel].push({ version, sha, host: build, pwa: build, relay: build });
   return { schema: 1, generation: 1, channels, builds: {
@@ -97,17 +97,28 @@ function checkShellCommand(dir, env) {
   renameSync(join(dir, 'app'), app);
   chmodSync(app, 0o700);
   writeFileSync(join(productRoot, 'bin/pi-air'), cliScript(productRoot), { mode: 0o700 });
-  const options = { cwd: dir, env: { ...env, PATH: `${dir}/.local/bin:${env.PATH}` }, encoding: 'utf8', timeout: 20_000 };
+  // Rosetta 在 app 移动到新路径后可能需要重新翻译 Node。
+  const options = { cwd: dir, env: { ...env, PATH: `${dir}/.local/bin:${env.PATH}` }, encoding: 'utf8', timeout: 60_000 };
   // 用解压出的安装器和自带 Node，确认实际 shell 能经快捷入口调用 CLI。
   execFileSync(join(app, NODE), ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
-    import {lstatSync} from 'node:fs';
-    import {ensureLocalCommand, ensureSearchTools, unlinkLocalCommand} from './lib/channel-mac-target.mjs';
+    import {lstatSync, readFileSync, mkdtempSync, rmSync} from 'node:fs';
+    import {basename, join} from 'node:path';
+    import {ensureLocalCommand, unlinkLocalCommand} from './lib/channel-mac-target.mjs';
+    import {prepareSearch, placeSearch} from './lib/channel-mac-search.mjs';
     const home = process.env.HOME;
     const productRoot = home + '/.pi-air';
     const ctx = {home, productRoot, agent: productRoot + '/agent', command: productRoot + '/bin/pi-air',
       uid:process.getuid(), dev:lstatSync(home).dev, runtime:{env:process.env}};
-    assert.deepEqual(ensureSearchTools(ctx), []);
+    const archives = process.env.AIR_TEST_SEARCH;
+    globalThis.fetch = async url => {
+      if (!archives) throw Error('offline');
+      return new Response(readFileSync(join(archives, basename(new URL(url).pathname))));
+    };
+    const scratch = mkdtempSync(join(home, 'tools-'));
+    const search = await prepareSearch(ctx, scratch, {kind:'new'});
+    assert.equal(placeSearch(ctx, scratch, {search}).length, archives ? 0 : 2);
+    rmSync(scratch, {recursive:true});
     assert.ok(ensureLocalCommand(ctx));
     assert.ok(unlinkLocalCommand(ctx));
     assert.equal(lstatSync(home + '/.local/bin/pi-air', {throwIfNoEntry:false}), undefined);
@@ -120,7 +131,7 @@ function checkShellCommand(dir, env) {
   return app;
 }
 
-test('离线 ZIP → 独立 Node → 隔离 LaunchAgent → 同源目录 → 真实 Relay 与 SDK Worker', { timeout: 150_000 }, async t => {
+test('离线 ZIP → 独立 Node → 隔离 LaunchAgent → 同源目录 → 真实 Relay 与 SDK Worker', { timeout: 300_000 }, async t => {
   assert.equal(process.platform, 'darwin');
   const source = resolve(process.env.AIR_TEST_ZIP);
   assert.equal(fileSummary(source).sha256, process.env.AIR_TEST_SHA256);
@@ -133,9 +144,13 @@ test('离线 ZIP → 独立 Node → 隔离 LaunchAgent → 同源目录 → 真
     const record = verifyApp(process.cwd()+'/app',undefined,true);
     console.log(JSON.stringify(record));`], { cwd: dir, env, timeout: 45_000 });
   const manifest = JSON.parse(result);
-  const sourceApp = checkShellCommand(dir, env);
-  checkSearchTools(sourceApp, env);
+  const archives = process.env.AIR_TEST_SEARCH;
+  const sourceApp = checkShellCommand(dir, { ...env, ...(archives && { AIR_TEST_SEARCH: archives }) });
+  if (archives) checkSearchTools(sourceApp, env);
+  else t.diagnostic('离线无搜索工具：仅核对 Host、Worker 与系统 Shell；提供本地归档可增验 SDK 搜索。');
   const files = JSON.parse(readFileSync(join(sourceApp, 'files.json'), 'utf8')).app.map(([name]) => name);
+  assert.ok(SEARCH_LICENSES.every(name => files.includes(name)));
+  assert.ok(!files.some(name => name.startsWith('runtime/search/')));
   assert.ok(files.some(name => name.endsWith('/@earendil-works/pi-tui/dist/index.js')));
   assert.ok(!files.some(name => name.endsWith('/darwin-platform.node')));
   t.diagnostic(`Host #${manifest.build} ${manifest.channel} ${manifest.arch}, test driver ${process.arch}`);
@@ -146,13 +161,13 @@ test('离线 ZIP → 独立 Node → 隔离 LaunchAgent → 同源目录 → 真
       if (count === 1 && body.tools?.some(tool => tool.function?.name === 'read')) {
         return { name: 'read', args: { path: 'smoke.txt' } };
       }
-      if (count === 2) return { name: 'bash', args: { command: 'rg air-offline smoke.txt && fd -g smoke.txt' } };
+      if (count === 2) return { name: 'bash', args: { command: archives ? 'rg air-offline smoke.txt && fd -g smoke.txt' : '/usr/bin/grep air-offline smoke.txt && /usr/bin/find . -name smoke.txt' } };
     },
   });
   writeFileSync(join(f.project, 'smoke.txt'), 'air-offline-tool-result');
   const app = join(f.scratch, 'app');
   renameSync(sourceApp, app);
-  renameSync(join(dir, '.pi-air/agent/bin'), join(f.agentDir, 'bin'));
+  if (archives) renameSync(join(dir, '.pi-air/agent/bin'), join(f.agentDir, 'bin'));
   writeFileSync(join(dir, '.pi-air/bin/pi-air'), cliScript(f.scratch));
   // 单独跑生产预检，覆盖程序换路径后的首次启动（Rosetta 会重新翻译）。
   await probeMac(app, manifest.arch, dir);
@@ -185,8 +200,11 @@ test('离线 ZIP → 独立 Node → 隔离 LaunchAgent → 同源目录 → 真
       for (const name of ['rg', 'fd']) {
         const { worker: search } = await f.cli('env', '--slot', slot.slot_id, name);
         assert.deepEqual(search.extension_path, []);
-        assert.equal(search.bash_path.length, 1);
-        assert.ok(search.bash_path[0].executable && search.bash_path[0].source.endsWith(`/${name}`));
+        assert.equal(search.bash_path.length, archives ? 1 : 0);
+        if (archives) {
+          assert.ok(search.bash_path[0].executable && search.bash_path[0].source.endsWith(`/${name}`));
+          assert.equal(search.bash_path[0].product, false);
+        }
       }
       assert.equal(readFileSync(join(f.root, 'samples'), 'utf8'), 'init\n');
       assert.ok(!existsSync(join(f.root, 'worker-env.json')));

@@ -1,10 +1,10 @@
 import {
-  accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, readSync, realpathSync, symlinkSync, unlinkSync,
+  closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, readSync, realpathSync, symlinkSync, unlinkSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { AIR_RELAY, SYSTEM_PATH, must, rcNumber } from './air-mac.mjs';
-import { cliScript, readManifest, SEARCH_TOOLS } from './channel-mac-format.mjs';
+import { cliScript, readManifest } from './channel-mac-format.mjs';
 import { HostReleaseError } from './release-host.mjs';
 
 const LABEL = 'com.pi-air.host';
@@ -149,55 +149,6 @@ function inspectManaged(ctx, app, bin) {
 function checkManagedCommand(ctx) {
   const info = ownedFile(ctx, ctx.command, TARGET_ERROR, { executable: true });
   must(readChecked(ctx.command, info, MAX_COMMAND, TARGET_ERROR) === cliScript(ctx.productRoot), TARGET_ERROR);
-}
-
-// 仅在安装锁内、程序已经验包且不会再回退到旧 app 时补入口。个人目录从不覆盖或删除。
-function ensureSearchTool(ctx, tool) {
-  const app = join(ctx.productRoot, 'app');
-  const target = join(app, tool.path);
-  const bin = join(ctx.agent, 'bin');
-  const entry = join(bin, tool.name);
-  const expected = relative(bin, target);
-  ownedDirectory(ctx, app, { privateMode: true });
-  for (const path of [join(app, 'runtime'), join(app, 'runtime/search'), dirname(target)]) ownedDirectory(ctx, path);
-  const executable = ownedFile(ctx, target, TARGET_ERROR, { executable: true });
-  for (const dir of [ctx.agent, bin]) {
-    if (ownedDirectory(ctx, dir, { required: false })) continue;
-    mkdirSync(dir, { mode: PRIVATE_DIR });
-    ownedDirectory(ctx, dir);
-  }
-  const parent = ownedDirectory(ctx, bin);
-  const before = stat(entry);
-  if (before?.isFile()) {
-    const kept = `已保留 ~/.pi-air/agent/bin/${tool.name} 的已有文件`;
-    // Pi 会优先选中已存在的文件；只检查权限，不运行个人程序。
-    try { accessSync(entry, constants.X_OK); }
-    catch (error) {
-      if (error.code !== 'EACCES') throw error;
-      return `${kept}，但当前用户没有执行权限。请核对权限，或自行移走该文件后重跑本安装包。`;
-    }
-    return `${kept}，未切换到随包版本。`;
-  }
-  if (!before) symlinkSync(expected, entry);
-  const link = stat(entry);
-  must(link?.isSymbolicLink() && link.uid === ctx.uid && link.dev === ctx.dev && link.nlink === 1 &&
-    (!before || sameFile(before, link)) && readlinkSync(entry) === expected && realpath(entry) === target &&
-    ownedDirectory(ctx, bin).ino === parent.ino && sameFile(executable, stat(target)), LINK_ERROR);
-}
-
-export function ensureSearchTools(ctx) {
-  must(ctx.agent === join(ctx.productRoot, 'agent'), PATH_ERROR);
-  ownedDirectory(ctx, ctx.productRoot, { privateMode: true });
-  const notices = [];
-  for (const tool of SEARCH_TOOLS) {
-    try {
-      const notice = ensureSearchTool(ctx, tool);
-      if (notice) notices.push(notice);
-    } catch {
-      notices.push(`未能确认 ${tool.name} 入口。请检查 ~/.pi-air/agent/bin/${tool.name} 的同名冲突和目录权限，处理后可重跑本安装包。`);
-    }
-  }
-  return notices;
 }
 
 const localCommandPath = ctx => join(ctx.home, '.local/bin/pi-air');

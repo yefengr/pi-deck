@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { expect } from "playwright/test";
-import { downloadName, downloadUrl, releaseTag } from "@pi-air/protocol/release";
+import { downloadName, downloadUrl } from "@pi-air/protocol/release";
 import { RELEASE_REPO } from "../src/release/repository.ts";
 import { AIR_PUSH_SCOPE, AIR_PUSH_SCRIPT } from "../src/release/resource-paths.ts";
 import { fixtureZip, sha256 } from "./channel-smoke-site.mjs";
@@ -72,16 +72,24 @@ export async function checkNow(page, message = /检查完成|Check complete/) {
 export async function expectDownloads(group, site, host, channel, version) {
   const entry = site.catalog().downloads.find(row => row.host === host && row.channel === channel);
   assert.equal(entry?.version, version, "夹具必须指向预期的承载版本");
-  await expect(group.getByText(`GitHub Releases · ${releaseTag(version)}`, { exact: true })).toBeVisible();
-  await expect(group.getByRole("link")).toHaveCount(2);
-  for (const arch of ["arm64", "x64"]) {
-    const link = group.locator(`a[href="${downloadUrl(RELEASE_REPO, entry, arch)}"]`);
+  const labels = [`Apple 芯片 · ${downloadName(entry, "arm64")}`, `Intel 芯片 · ${downloadName(entry, "x64")}`];
+  const links = group.getByRole("link");
+  await expect(links).toHaveText(labels);
+  await expect(group).toHaveText(labels.join(""));
+  await expect(group.locator("button, .mantine-Button-root")).toHaveCount(0);
+  await expect(group.page().getByText("解压后双击 install.command。升级会重启 Host，可能中断任务、队列和传输，请选好时机。", { exact: true })).toBeVisible();
+  await links.last().press("Shift+Tab");
+  await expect(links.first()).toBeFocused();
+  await links.first().press("Tab");
+  await expect(links.last()).toBeFocused();
+  assert.ok(await links.last().evaluate(a => a.matches(":focus-visible") && getComputedStyle(a).outlineStyle !== "none"), "键盘焦点必须可见");
+  for (const [index, arch] of ["arm64", "x64"].entries()) {
+    const link = links.nth(index);
     await expect(link).toBeVisible();
-    await expect(link).toContainText(`${entry[arch].bytes.toLocaleString("zh-CN")} B`);
+    await expect(link).toHaveAttribute("href", downloadUrl(RELEASE_REPO, entry, arch));
     await expect(link).toHaveAttribute("referrerpolicy", "no-referrer");
-    assert.ok(await link.evaluate(a => a.getBoundingClientRect().height >= 44), "安装包下载链接应保留 44px 点击区域");
+    assert.ok(await link.evaluate(a => a.getBoundingClientRect().height >= 44 && a.scrollWidth <= a.clientWidth), "安装包下载链接应保留 44px 点击区域并完整折行");
     await expect(link).not.toHaveAttribute("download");
-    await expect(group.getByText(`SHA-256: ${entry[arch].sha256}`, { exact: true })).toBeVisible();
     const bytes = await clickDownload(link, entry, arch);
     assert.equal(bytes.length, entry[arch].bytes, `下载 ${version} ${arch} 长度错误`);
     assert.equal(sha256(bytes), entry[arch].sha256, `下载 ${version} ${arch} 摘要错误`);

@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { macRuntime, must, SYSTEM_PATH } from './air-mac.mjs';
-import { CLI, NODE, NODE_VERSION, SEARCH_TOOLS, WORKER } from './channel-mac-format.mjs';
+import { CLI, NODE, NODE_VERSION, WORKER } from './channel-mac-format.mjs';
 import { HostReleaseError } from './release-host.mjs';
 
 // 从调用方所在目录解析，不允许上级目录的依赖补齐缺包。
@@ -44,13 +44,6 @@ export async function probeMac(app, arch, scratch, runtime = macRuntime()) {
       '@yefengr/pi-worktree/managed', 'openai', '@anthropic-ai/sdk'], dirname(join(app, WORKER)));
     part = 'CLI';
     must((await run([join(app, CLI), '--help'], home)).startsWith('pi-air '), '入口不可用');
-    for (const { name, version, path } of SEARCH_TOOLS) {
-      part = `${name} --version`;
-      const output = await runtime.run(join(app, path), ['--version'], { cwd: home, env, timeout });
-      const [headline] = output.split('\n', 1);
-      const [program, actual] = headline.split(/\s+/u, 2);
-      must(program === (name === 'rg' ? 'ripgrep' : name) && actual === version, '工具版本不符');
-    }
   } catch {
     throw new HostReleaseError(`${part} 预检未通过。请确认芯片类型；若 macOS 明确拦截了已核验的文件，按 README 的手动授权步骤处理。`);
   } finally { await rm(home, { recursive: true, force: true }); }

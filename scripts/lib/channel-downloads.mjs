@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { lstatSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { compareProductVersions, downloadName, downloadUrl, parseCatalog } from '../../packages/protocol/dist/release/index.js';
 import { SYSTEM_PATH } from './air-mac.mjs';
 import { checkDownloadProof, fetchReleaseAsset } from './channel-download-fetch.mjs';
 import { wrapMacCore } from './channel-mac-bundle.mjs';
-import { fileSummary } from './channel-mac-format.mjs';
+import { fileSummary, hasReleaseMetadata, validateCore, validateRelease } from './channel-mac-format.mjs';
 
 const ARCHES = ['arm64', 'x64'];
 const COMMIT = /^(?!0+$)[a-f0-9]{40}$/u;
@@ -64,10 +65,32 @@ function checkLocalFile(path, proof, message) {
   need(summary.bytes === proof.bytes && summary.sha256 === proof.sha256, message);
 }
 
-function restoreCore(file, outer, payload, cwd) {
-  checkLocalFile(file, outer, '源渠道 ZIP 的大小或 SHA-256 不符');
+// 只读取已核对整包摘要的成员，不解压到磁盘。老核心不认识外层版本文件。
+function wrapperFiles(file, entry, arch, cwd) {
+  const unzip = (args, maxBuffer) => execFileSync('/usr/bin/unzip', args,
+    { cwd, env: CODEC, maxBuffer, stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000 });
+  const member = (name, maxBuffer) => unzip(['-p', file, name], maxBuffer);
+  const bytes = member('app/files.json', 16 * 1024 * 1024);
+  const index = JSON.parse(bytes);
+  const { channel, ...core } = JSON.parse(member('app/manifest.json', 2047));
+  validateCore(core);
+  need(channel === entry.channel && core.build === entry.host && core.arch === arch &&
+    createHash('sha256').update(bytes).digest('hex') === core.files, '渠道 ZIP 清单不符');
+  const names = ['app/manifest.json'];
+  if (hasReleaseMetadata(index)) {
+    const listing = unzip(['-Z', '-l', file, 'host-release.json'], 2048).toString().trimEnd().split('\n');
+    need(listing.length === 1 && listing[0].startsWith('-'), '渠道 ZIP 版本文件不是唯一普通文件');
+    validateRelease(JSON.parse(member('host-release.json', 2047)), { ...core, channel }, entry.version);
+    names.push('host-release.json');
+  }
+  return names;
+}
+
+function restoreCore(file, entry, arch, payload, cwd) {
+  checkLocalFile(file, entry[arch], '源渠道 ZIP 的大小或 SHA-256 不符');
   try {
-    execFileSync('/usr/bin/zip', ['-q', '-d', file, 'app/manifest.json'], { cwd, env: CODEC, stdio: 'ignore', timeout: 180_000 });
+    const names = wrapperFiles(file, entry, arch, cwd);
+    execFileSync('/usr/bin/zip', ['-q', '-d', file, ...names], { cwd, env: CODEC, stdio: 'ignore', timeout: 180_000 });
   } catch { throw new Error('无法移除源渠道清单，请核对 ZIP 或用 --force host 重建'); }
   checkLocalFile(file, payload, '源渠道 ZIP 无法逐字节还原核心，请核对 ZIP 或用 --force host 重建');
   try {
@@ -89,7 +112,7 @@ async function recoverCores({ repo, source, payloads, work, deps }) {
     return output;
   });
   // 两路网络都已收口，不让同步 ZIP 工具阻塞另一条请求或它的超时。
-  for (const arch of ARCHES) restoreCore(files[arch], source[arch], payloads[arch], work);
+  for (const arch of ARCHES) restoreCore(files[arch], source, arch, payloads[arch], work);
   return files;
 }
 
@@ -102,7 +125,8 @@ function wrapCores({ entry, payloads, cores, work }) {
     const output = join(work, downloadName(entry, arch));
     checkLocalFile(source, expected, '候选核心 ZIP 与构建记录不符');
     try {
-      download[arch] = wrapMacCore({ source, expected, build: entry.host, arch, channel: entry.channel, output });
+      download[arch] = wrapMacCore({ source, expected, build: entry.host, arch, channel: entry.channel, version: entry.version, output });
+      wrapperFiles(output, entry, arch, work);
     } catch { throw new Error(`无法封装 ${arch} 渠道 ZIP，请核对核心文件、架构及封装工具`); }
     checkDownloadProof(download[arch]);
     checkLocalFile(output, download[arch], '已封装 ZIP 的大小或 SHA-256 不符');

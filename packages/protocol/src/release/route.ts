@@ -29,21 +29,28 @@ export function releaseTag(version: string): string {
   return `air-v${version}`;
 }
 
-export function downloadName(entry: Pick<ReleaseDownload, "host" | "channel">, arch: DownloadArch): string {
+// 已发布附件不可改名。只看首次承载 ZIP 的版本，不随目录窗口或页面版本变化。
+const LEGACY_PREVIEW = new Set([
+  "1.0.0-rc.3", "1.0.0-rc.4", "1.0.0-rc.5", "1.0.0-rc.6", "1.0.0-rc.7", "1.0.0-rc.8", "1.0.0-rc.9",
+]);
+type DownloadKey = Pick<ReleaseDownload, "host" | "channel" | "version">;
+
+export function downloadName(entry: DownloadKey, arch: DownloadArch): string {
   const host = entry?.host;
   const channel = entry?.channel;
   if (!positiveSafeIntegerSchema.safeParse(host).success || !releaseChannelSchema.safeParse(channel).success ||
       (arch !== "arm64" && arch !== "x64")) throw new Error("Invalid release download");
-  return `pi-air-host-${host}-${channel}-darwin-${arch}.zip`;
+  const version = entry.version;
+  if ((channel === "preview") !== (parseProductVersion(version).rc !== undefined)) throw new Error("Invalid release download");
+  const label = LEGACY_PREVIEW.has(version) ? `${host}-${channel}` : version;
+  return `pi-air-host-${label}-darwin-${arch}.zip`;
 }
 
 export function downloadUrl(
-  repo: ReleaseRepository, entry: Pick<ReleaseDownload, "host" | "channel" | "version">, arch: DownloadArch,
+  repo: ReleaseRepository, entry: DownloadKey, arch: DownloadArch,
 ): string {
   if (!RELEASE_REPOSITORIES.includes(repo)) throw new Error("Invalid release repository");
-  const channel = entry?.channel;
-  const name = downloadName({ host: entry?.host, channel }, arch);
+  const name = downloadName(entry, arch);
   const tag = releaseTag(entry.version);
-  if ((channel === "preview") !== tag.includes("-rc.")) throw new Error("Invalid release download");
   return `https://github.com/${repo}/releases/download/${tag}/${name}`;
 }

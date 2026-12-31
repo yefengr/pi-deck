@@ -12,7 +12,7 @@ const commit = 'a'.repeat(40);
 const sourceCommit = 'b'.repeat(40);
 const renamed = 'yefengr/pi-air';
 const original = 'yefengr/pi-deck';
-const version = '1.0.0-rc.4';
+const version = '1.0.0-rc.10';
 const commitRef = (tag, sha) => ({ ref: `refs/tags/${tag}`, object: { type: 'commit', sha } });
 const artifact = { bytes: 42, sha256: 'd'.repeat(64) };
 
@@ -110,7 +110,7 @@ test('初次 Preview 发布忽略同前缀非精确 Tag，公开后复核且同�
   const result = await f.publish();
   assert.deepEqual(result, { repo: original, tag: f.tag, sha: commit, prerelease: true, id: f.rows[0].id, download: f.input.download });
   assert.deepEqual(f.events, ['create', 'upload:arm64', 'upload:x64', 'gate', 'patch', 'links']);
-  assert.match(f.rows[0].body, /Pi Air 1\.0\.0-rc\.4 · preview/u);
+  assert.match(f.rows[0].body, /Pi Air 1\.0\.0-rc\.10 · preview/u);
   assert.ok(f.rows[0].body.includes(downloadUrl(original, f.input.download, 'arm64')));
   assert.doesNotMatch(f.rows[0].body, /fixture|Docker|generation/u);
   f.events.length = 0;

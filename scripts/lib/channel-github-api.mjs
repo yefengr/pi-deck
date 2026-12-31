@@ -1,5 +1,5 @@
 import { isAbsolute } from 'node:path';
-import { releaseTag } from '../../packages/protocol/dist/release/index.js';
+import { downloadName, releaseTag } from '../../packages/protocol/dist/release/index.js';
 import { isId, isRepo, requireThat } from './channel-gate-ci.mjs';
 import { run } from './release-pr.mjs';
 
@@ -10,7 +10,7 @@ const API_TIMEOUT = 30_000;
 const UPLOAD_TIMEOUT = 15 * 60_000;
 const RELEASE_ID_ERROR = 'GitHub Release ID 无效';
 const LIST_ERROR = 'GitHub 列表或分页记录不完整';
-const UPLOAD_NAME = /^pi-air-host-[1-9][0-9]*-(preview|stable)-darwin-(arm64|x64)\.zip$/u;
+// 只上传协议层从本轮承载记录推导的名称，不在这里维护第二份命名规则。
 
 export function checkGitHubRepository(repo, channel) {
   requireThat(repo === 'yefengr/pi-air' || repo === 'yefengr/pi-deck', 'GitHub 发布仓库不受信任');
@@ -86,8 +86,9 @@ export function githubApi(repo, { run: execute = run } = {}) {
       '-F', 'draft=true', '-F', `prerelease=${prerelease}`, '-f', 'make_latest=false',
     ]),
     publish: id => request('Release 公开', 'PATCH', idPath(id), ['-F', 'draft=false', '-f', 'make_latest=false']),
-    upload(id, name, path, bytes) {
-      requireThat(isId(id) && typeof name === 'string' && UPLOAD_NAME.test(name) && name.endsWith('.zip') &&
+    upload(id, download, arch, path, bytes) {
+      const name = downloadName(download, arch);
+      requireThat(isId(id) &&
         typeof path === 'string' && isAbsolute(path) && !path.includes('\0') && isId(bytes), 'GitHub 附件上传参数无效');
       return request('附件上传', 'POST', `https://uploads.github.com/${idPath(id)}/assets?name=${encodeURIComponent(name)}`, [
         '-H', 'Content-Type: application/zip', '-H', `Content-Length: ${bytes}`, '--input', path,

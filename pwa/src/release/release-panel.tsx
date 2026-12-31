@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { Button, Stack, Text } from "@mantine/core";
-import { compareProductVersions, downloadUrl, releaseTag, type ReleaseCatalog, type ReleaseChannel } from "@pi-air/protocol/release";
+import { Button, Stack } from "@mantine/core";
+import { compareProductVersions, type ReleaseCatalog, type ReleaseChannel } from "@pi-air/protocol/release";
 import { useI18n } from "@/lib/i18n";
-import { RELEASE_REPO } from "./repository";
+import { installNote, macDownloads } from "./mac-downloads";
 import type { ReleaseRuntime } from "./runtime";
 
 const names = { preview: "Preview", stable: "Stable" };
@@ -58,7 +58,7 @@ export function ReleasePanel({ runtime }: { runtime: ReleaseRuntime }) {
       {feedback && <div role="status" className="pwa-settings-row">{feedback}</div>}
       {latest && latest.version !== selection.version && <div className="pwa-settings-row">{switchButton(channel, latest.version)}</div>}
       {alternative && <div className="pwa-settings-row">{switchButton(other, alternative.version)}</div>}
-      {catalog && <MacDownloads catalog={catalog} host={selection.host} channel={channel} version={selection.version} en={en} />}
+      {catalog && <div className="pwa-settings-row"><MacDownloads catalog={catalog} host={selection.host} channel={channel} version={selection.version} en={en} /></div>}
       {versions.some(row => row.version !== selection.version) && <div className="pwa-settings-row"><Button variant="subtle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{en ? "Other versions" : "其他版本"}</Button></div>}
       {expanded && catalog && versions.filter(row => row.version !== selection.version).map(row => <div className="pwa-settings-row" key={row.version}>
         <Stack gap="xs" w="100%" miw={0} align="start">
@@ -67,27 +67,16 @@ export function ReleasePanel({ runtime }: { runtime: ReleaseRuntime }) {
         </Stack>
       </div>)}
     </div>
-    <p className="pwa-settings-section-description pwa-settings-footnote">{en ? "Updates are optional. Verify the ZIP checksum, then open install.command on your Mac. Installing stops the Host and may interrupt tasks." : "应用只提示更新。请在 Mac 上核对下载摘要，解压后打开 install.command。安装会停止 Host，可能中断任务。"}</p>
+    <p className="pwa-settings-section-description pwa-settings-footnote">{installNote(en)}</p>
   </section>;
 }
 
 function MacDownloads({ catalog, channel, host, version, en }: { catalog: ReleaseCatalog; channel: ReleaseChannel; host: number; version: string; en: boolean }) {
-  const entry = catalog.downloads.find(item => item.host === host && item.channel === channel);
-  // 所选版本可能已退出目录；不能把后来重新发布的同构建号安装包算作该版本的下载。
-  if (!entry || compareProductVersions(entry.version, version) > 0) {
-    return <div className="pwa-settings-row">{en ? "This download is no longer available." : "此版本的安装包已下架。"}</div>;
-  }
-  return <div className="pwa-settings-row" data-release-download-version={version}><Stack gap="xs" w="100%" miw={0}>
-    <strong>Mac Host · {version} · #{host}</strong>
-    <Text component="small" style={{ overflowWrap: "anywhere" }}>GitHub Releases · {releaseTag(entry.version)}</Text>
-    {(["arm64", "x64"] as const).map(arch => <div key={arch}>
-      <Button component="a" variant="default" mih="var(--pwa-hit-target)" maw="100%" h="auto"
-        styles={{ label: { whiteSpace: "normal", overflowWrap: "anywhere" } }}
-        href={downloadUrl(RELEASE_REPO, entry, arch)} referrerPolicy="no-referrer">
-        {arch === "arm64" ? (en ? "Apple Silicon" : "Apple 芯片") : "Intel"} · {entry[arch].bytes.toLocaleString(en ? "en-US" : "zh-CN")} B
-      </Button>
-      <Text component="div" mt="xs" ff="var(--pwa-font-mono)" fz="var(--pwa-text-meta)"
-        style={{ overflowWrap: "anywhere", userSelect: "text" }}>SHA-256: {entry[arch].sha256}</Text>
-    </div>)}
-  </Stack></div>;
+  const links = macDownloads(catalog, channel, host, version, en);
+  if (!links.length) return <div>{en ? "This download is no longer available." : "此版本的安装包已下架。"}</div>;
+  return <Stack gap={0} w="100%" miw={0} data-release-download-version={version}>
+    {links.map(({ href, label }) => <a key={href} href={href} referrerPolicy="no-referrer"
+      style={{ display: "flex", alignItems: "center", minHeight: "var(--pwa-hit-target)", paddingBlock: "var(--pwa-space-2xs)",
+        overflowWrap: "anywhere", color: "var(--pwa-accent)", textDecoration: "underline" }}>{label}</a>)}
+  </Stack>;
 }

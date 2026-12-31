@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { wrapMacCore } from '../lib/channel-mac-bundle.mjs';
-import { CLI, cliScript, fileSummary, indexFiles, INSTALL_FILES, NODE, readManifest, SEARCH_TOOLS, SITE, verifyApp, WORKER } from '../lib/channel-mac-format.mjs';
+import { CLI, cliScript, fileSummary, indexFiles, INSTALL_FILES, NODE, readManifest, SEARCH_LICENSES, SITE, verifyApp, WORKER } from '../lib/channel-mac-format.mjs';
 import { targetContext } from '../channel-install.mjs';
 
 function files(t, legacy = false) {
@@ -16,11 +16,9 @@ function files(t, legacy = false) {
     mkdirSync(dirname(join(app, path)), { recursive: true });
     writeFileSync(join(app, path), path, { mode: path === NODE ? 0o700 : 0o600 });
   }
-  for (const { path, licenses } of SEARCH_TOOLS) {
-    const dir = join(app, dirname(path));
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(app, path), path, { mode: 0o700 });
-    for (const name of licenses) writeFileSync(join(dir, name), name, { mode: 0o600 });
+  for (const path of SEARCH_LICENSES) {
+    mkdirSync(join(app, dirname(path)), { recursive: true });
+    writeFileSync(join(app, path), path, { mode: 0o600 });
   }
   const installer = INSTALL_FILES.map(name => {
     const path = join(dir, name);
@@ -32,8 +30,9 @@ function files(t, legacy = false) {
   const index = join(app, 'files.json');
   let entries = indexFiles(app);
   if (legacy) {
-    rmSync(join(app, 'runtime/search'), { recursive: true });
-    entries = entries.filter(([path]) => !path.startsWith('runtime/search/'));
+    rmSync(join(app, 'host/licenses'), { recursive: true });
+    entries = entries.filter(([path]) => !path.startsWith('host/licenses/'));
+    installer.splice(installer.findIndex(([name]) => name === 'lib/channel-mac-search.mjs'), 1);
   }
   writeFileSync(index, JSON.stringify({ core, installer, app: entries }));
   const manifest = { ...core, files: fileSummary(index).sha256, channel: 'preview' };
@@ -45,15 +44,15 @@ test('同一核心 ZIP 可确定性生成两个渠道包，拒绝错构建、摘
   const source = join(dir, 'core.zip');
   execFileSync('/usr/bin/zip', ['-q', '-X', '-r', source, 'app', ...INSTALL_FILES], { cwd: dir });
   const expected = fileSummary(source);
-  const base = { source, expected, arch: process.arch, channel: 'preview', build: 18 };
+  const base = { source, expected, arch: process.arch, channel: 'preview', version: '1.0.0-rc.10', build: 18 };
   const output = join(dir, 'one.zip');
-  for (const wrong of [{ arch: 'other' }, { build: 2 }, { channel: 'rc' }, { expected: { ...expected, bytes: 1 } },
+  for (const wrong of [{ arch: 'other' }, { build: 2 }, { channel: 'rc' }, { version: '1.0.0' }, { version: undefined }, { expected: { ...expected, bytes: 1 } },
     { expected: { ...expected, sha256: '1'.repeat(64) } }]) assert.throws(() => wrapMacCore({ ...base, ...wrong, output }));
   const first = wrapMacCore({ ...base, output });
   assert.throws(() => wrapMacCore({ ...base, output }), { code: 'EEXIST' });
   assert.deepEqual(wrapMacCore({ ...base, output: join(dir, 'two.zip') }), first);
   const stable = join(dir, 'stable.zip');
-  assert.notDeepEqual(wrapMacCore({ ...base, channel: 'stable', output: stable }), first);
+  assert.notDeepEqual(wrapMacCore({ ...base, channel: 'stable', version: '1.0.0', output: stable }), first);
   assert.deepEqual(fileSummary(source), expected);
   for (const [file, channel] of [[stable, 'stable'], [output, 'preview']]) {
     const target = join(dir, channel);
@@ -68,7 +67,7 @@ test('旧核心仍可原样换渠道，但不能作为新版安装源；旧的�
   execFileSync('/usr/bin/zip', ['-q', '-X', '-r', source, 'app', ...INSTALL_FILES], { cwd: dir });
   const expected = fileSummary(source);
   const output = join(dir, 'stable.zip');
-  wrapMacCore({ source, expected, build: manifest.build, arch: manifest.arch, channel: 'stable', output });
+  wrapMacCore({ source, expected, build: manifest.build, arch: manifest.arch, channel: 'stable', version: '1.0.0', output });
   assert.deepEqual(fileSummary(source), expected);
   const list = zip => execFileSync('/usr/bin/unzip', ['-Z1', zip], { encoding: 'utf8' }).trimEnd().split('\n');
   assert.deepEqual(list(output), [...list(source), 'app/manifest.json']);
@@ -91,6 +90,20 @@ test('离线包不跟随链接或目录外读取，识别文件内容、权限�
     assert.throws(read);
   }
   writeFileSync(path, JSON.stringify(manifest));
+  const release = { version: '1.0.0-rc.10', build: manifest.build, arch: manifest.arch, channel: manifest.channel };
+  const metadata = join(dir, 'host-release.json');
+  assert.throws(read);
+  symlinkSync(path, metadata);
+  assert.throws(read);
+  rmSync(metadata);
+  for (const bad of [{ version: '1.0.0' }, { version: '1.0.0-rc.01' }, { version: '1.0.0-rc.9007199254740992' },
+    { arch: 'other' }, { build: 19 }, { channel: 'stable' }, { extra: 'unused' }]) {
+    writeFileSync(metadata, JSON.stringify({ ...release, ...bad }));
+    assert.throws(read);
+  }
+  writeFileSync(metadata, JSON.stringify(release).padEnd(2048));
+  assert.throws(read);
+  writeFileSync(metadata, JSON.stringify(release));
   writeFileSync(join(dir, '.DS_Store'), 'finder');
   writeFileSync(join(dir, 'lib/.DS_Store'), 'finder');
   for (const name of ['host/LICENSE', 'host/Pi-LICENSE', 'runtime/LICENSE']) {
@@ -111,27 +124,19 @@ test('离线包不跟随链接或目录外读取，识别文件内容、权限�
   writeFileSync(join(app, WORKER), 'edited');
   assert.throws(read);
   writeFileSync(join(app, WORKER), WORKER);
-  for (const { path, licenses } of SEARCH_TOOLS) {
-    const program = join(app, path);
-    for (const mode of [0o600, 0o755]) {
-      chmodSync(program, mode);
-      assert.throws(() => indexFiles(app));
-    }
-    chmodSync(program, 0o700);
-    writeFileSync(program, 'modified search binary');
+  mkdirSync(join(app, 'runtime/search'));
+  assert.throws(() => indexFiles(app));
+  rmSync(join(app, 'runtime/search'), { recursive: true });
+  for (const name of SEARCH_LICENSES) {
+    const file = join(app, name);
+    rmSync(file);
+    assert.throws(() => indexFiles(app));
+    writeFileSync(file, 'modified license', { mode: 0o600 });
     assert.throws(read);
-    writeFileSync(program, path);
-    for (const name of licenses) {
-      const file = join(dirname(program), name);
-      rmSync(file);
-      assert.throws(() => indexFiles(app));
-      writeFileSync(file, 'modified license', { mode: 0o600 });
-      assert.throws(read);
-      writeFileSync(file, name);
-      chmodSync(file, 0o700);
-      assert.throws(() => indexFiles(app));
-      chmodSync(file, 0o600);
-    }
+    writeFileSync(file, name);
+    chmodSync(file, 0o700);
+    assert.throws(() => indexFiles(app));
+    chmodSync(file, 0o600);
     assert.deepEqual(read(), manifest);
   }
   writeFileSync(join(dir, 'install.command'), 'edited');

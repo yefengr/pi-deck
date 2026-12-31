@@ -20,11 +20,12 @@ const digest = 'f'.repeat(64);
 const inputs = { pwa: digest, relay: digest, host: digest };
 const pair = fn => Object.fromEntries(arches.map(arch => [arch, fn(arch)]));
 
-function zipCore(root, arch, data = 'test-only payload') {
+function zipCore(root, arch, data = 'test-only payload', modern = true) {
   const cwd = mkdtempSync(join(root, 'sample-'));
   mkdirSync(join(cwd, 'app'));
   const core = { schema: 1, site: SITE, data: 1, build: 1, arch };
-  writeFileSync(join(cwd, 'app/files.json'), JSON.stringify({ core, installer: [], app: [] }));
+  const installer = modern ? [['lib/channel-mac-search.mjs', digest]] : [];
+  writeFileSync(join(cwd, 'app/files.json'), JSON.stringify({ core, installer, app: [] }));
   writeFileSync(join(cwd, 'app/bytes'), data);
   const file = join(cwd, 'core.zip');
   execFileSync('/usr/bin/zip', ['-q', '-X', '-MM', '-6', file, '-@'], { cwd, input: 'app/bytes\napp/files.json\n',
@@ -33,13 +34,13 @@ function zipCore(root, arch, data = 'test-only payload') {
   return file;
 }
 
-function fixture(t) {
+function fixture(t, modern = true) {
   const scratch = mkdtempSync(join(realpathSync(tmpdir()), 'channel-downloads-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   const stage = join(scratch, 'stage');
   const coreDir = join(stage, 'cores', '1');
   for (const path of [stage, dirname(coreDir), coreDir]) mkdirSync(path, { mode: 0o700 });
-  const samples = pair(arch => zipCore(scratch, arch));
+  const samples = pair(arch => zipCore(scratch, arch, undefined, modern));
   const staged = pair(arch => {
     const output = join(coreDir, `${arch}.zip`);
     copyFileSync(samples[arch], output);
@@ -87,7 +88,7 @@ test('新建 Host 双架构确定性封装，核心移出 SSH 候选，下载绑
   for (const arch of arches) {
     assert.equal(lstatSync(files[arch]).mode & 0o777, 0o600);
     const expected = wrapMacCore({ source: f.samples[arch], expected: f.builds.host.payloads[arch], channel: 'preview',
-      arch, build: 1, output: join(f.scratch, `expected-${arch}.zip`) });
+      arch, build: 1, version: download.version, output: join(f.scratch, `expected-${arch}.zip`) });
     assert.deepEqual(fileSummary(files[arch]), expected);
     assert.deepEqual(download[arch], expected);
   }
@@ -129,8 +130,8 @@ test('同渠道复用不包装、不取包，沿用原承载条目；SSH 候选�
   await assert.rejects(prepareDownloads(args, withoutNetwork()), /SSH 候选中携带核心/u);
 });
 
-test('跨渠道先校验承载来源，再匿名完整下载两件并仅从精确核心重封，结果与本地直封相同', async t => {
-  const f = fixture(t);
+for (const modern of [false, true]) test(`${modern ? '新版' : '旧版'}跨渠道先校验承载来源，再匿名下载两件从精确核心重封`, async t => {
+  const f = fixture(t, modern);
   const source = await f.prepare(withoutNetwork());
   const args = follow(f, source, 'stable');
   assert.equal(args.plan.components.host.action, 'reuse');
@@ -155,7 +156,7 @@ test('跨渠道先校验承载来源，再匿名完整下载两件并仅从精�
   assert.deepEqual([download.channel, download.version, download.sha], ['stable', '1.0.0', first]);
   for (const arch of arches) {
     const expected = wrapMacCore({ source: f.samples[arch], expected: f.builds.host.payloads[arch], channel: 'stable',
-      arch, build: 1, output: join(f.scratch, `direct-${arch}.zip`) });
+      arch, build: 1, version: download.version, output: join(f.scratch, `direct-${arch}.zip`) });
     assert.deepEqual(fileSummary(files[arch]), expected);
     assert.deepEqual(download[arch], expected);
     assert.notDeepEqual(download[arch], source.download[arch]);
@@ -180,13 +181,37 @@ test('跨渠道来源拒绝不取包；附件错误或 ZIP 无法恢复原核心
   // GitHub 外层摘要可以完全相符，但只有精确还原已知核心才允许晋升。
   const foreign = zipCore(f.scratch, 'x64', 'a different core');
   const wrapped = join(f.scratch, 'foreign.zip');
-  const x64 = wrapMacCore({ source: foreign, expected: fileSummary(foreign), channel: 'preview', arch: 'x64', build: 1, output: wrapped });
+  const x64 = wrapMacCore({ source: foreign, expected: fileSummary(foreign), channel: 'preview', version: source.download.version, arch: 'x64', build: 1, output: wrapped });
   const catalog = { ...args.state.catalog, downloads: [{ ...source.download, x64 }] };
   const state = { ...args.state, catalog, digest: catalogDigest(catalog) };
   await assert.rejects(prepareDownloads({ ...args, state, verifySource }, { fetch: async url => new Response(readFileSync(
     url === downloadUrl(repo, source.download, 'arm64') ? source.files.arm64 : wrapped,
   )) }), /无法逐字节还原核心/u);
   assert.deepEqual(isolatedOutputs(f), before);
+});
+
+test('外层摘要即使相符也拒绝新版显示文件缺失、承载版本错误或链接，禁止跨渠道晋升', async t => {
+  const f = fixture(t);
+  const source = await f.prepare(withoutNetwork());
+  const args = follow(f, source, 'stable');
+  for (const kind of ['missing', 'changed', 'link']) {
+    const path = join(f.scratch, `${kind}.zip`);
+    copyFileSync(source.files.x64, path);
+    const opts = { cwd: f.scratch, env: { PATH: '/usr/bin:/bin', HOME: f.scratch } };
+    execFileSync('/usr/bin/zip', ['-qd', path, 'host-release.json'], opts);
+    if (kind !== 'missing') {
+      const metadata = join(f.scratch, 'host-release.json');
+      if (kind === 'changed') writeFileSync(metadata, JSON.stringify({ version: '1.0.0-rc.10', channel: 'preview', arch: 'x64', build: 1 }));
+      else symlinkSync('missing', metadata);
+      execFileSync('/usr/bin/zip', ['-qy', path, 'host-release.json'], opts);
+      rmSync(metadata);
+    }
+    const catalog = { ...args.state.catalog, downloads: [{ ...source.download, x64: fileSummary(path) }] };
+    const state = { ...args.state, catalog, digest: catalogDigest(catalog) };
+    await assert.rejects(prepareDownloads({ ...args, state, verifySource: async () => {} }, {
+      fetch: async url => new Response(readFileSync(url.endsWith('-x64.zip') ? path : source.files.arm64)),
+    }), /无法移除源渠道清单/u);
+  }
 });
 
 test('仅 Preview 复用发 Range，两个请求都收口；新包装和 Stable 复用做完整校验', async t => {
