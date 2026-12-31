@@ -70,14 +70,14 @@ export default (pi) => {
   });
 };`;
 
-export async function fixture(t, { extension, relay = true, hostname = 'air-fixture.local', bin, modelToolCall, modelReply, onHostLog, stubWorkerTools = false } = {}) {
+export async function fixture(t, { extension, relay = true, hostname = 'air-fixture.local', bin, modelToolCall, modelReply, onHostLog, stubWorkerTools = false, defaultProfile = false } = {}) {
   const base = mkdtempSync(join(realpathSync(process.platform === 'darwin' ? '/tmp' : tmpdir()), 'air-'));
-  const scratch = join(base, 'profile');
+  const home = join(base, 'home');
+  const scratch = defaultProfile ? join(home, '.pi-air') : join(base, 'profile');
   const root = join(scratch, 'host');
   const agentDir = join(scratch, 'agent');
-  const project = join(scratch, 'project');
-  const home = join(base, 'home');
-  for (const path of [scratch, project, agentDir, home, join(agentDir, 'extensions')]) mkdirSync(path, { mode: 0o700 });
+  const project = join(defaultProfile ? home : scratch, 'project');
+  for (const path of [home, scratch, project, agentDir, join(agentDir, 'extensions')]) mkdirSync(path, { mode: 0o700 });
   const runEnv = { HOME: home, PATH: '/usr/bin:/bin:/usr/sbin:/sbin', TMPDIR: scratch, XDG_CONFIG_HOME: join(home, '.config'),
     XDG_CACHE_HOME: join(home, '.cache'), PI_OFFLINE: '1', PI_CODING_AGENT_DIR: agentDir, PI_AIR_HOME: scratch };
   if (bin) runEnv.PATH = `${dirname(process.execPath)}${delimiter}${runEnv.PATH}`;

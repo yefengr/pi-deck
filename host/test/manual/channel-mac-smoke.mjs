@@ -53,22 +53,61 @@ async function siteFor(t, port, { build, channel }) {
   return `http://127.0.0.1:${site.address().port}`;
 }
 
+// 从 ZIP 内的 Host 目录解析 SDK，不允许上层工作区或本机安装的工具补齐缺项。
+function checkSearchTools(app, env) {
+  const cwd = join(env.HOME, 'search fixture');
+  mkdirSync(cwd);
+  writeFileSync(join(cwd, 'probe.txt'), 'offline-search-marker\n');
+  execFileSync(join(app, NODE), ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { mkdirSync, writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    import { fileURLToPath } from 'node:url';
+    const spec = '@earendil-works/pi-coding-agent';
+    assert.ok(fileURLToPath(import.meta.resolve(spec)).startsWith(process.cwd() + '/'));
+    let requests = 0;
+    globalThis.fetch = async () => { requests++; throw Error('unexpected fetch'); };
+    const sdk = await import(spec);
+    const cwd = process.argv[1];
+    const bin = join(process.env.PI_CODING_AGENT_DIR, 'bin');
+    const system = process.env.PATH;
+    const user = join(cwd, 'user');
+    const run = async (tool, input) => (await tool.execute('smoke', input)).content[0].text.trim();
+    const bash = command => run(sdk.createBashTool(cwd), { command });
+    assert.equal(await bash('command -v rg; command -v fd'), [bin+'/rg', bin+'/fd'].join('\\n'));
+    assert.equal(await bash('rg offline-search-marker probe.txt && fd -g probe.txt'), 'offline-search-marker\\nprobe.txt');
+    mkdirSync(user);
+    for (const name of ['rg', 'fd']) writeFileSync(join(user, name), '#!/bin/sh\\necho user-' + name, {mode:0o700});
+    process.env.PATH = [user, system].join(':');
+    assert.equal(await bash('command -v rg; command -v fd'), [bin+'/rg', bin+'/fd'].join('\\n'));
+    process.env.PATH = [user, bin, system].join(':');
+    assert.equal(await bash('rg; fd'), 'user-rg\\nuser-fd');
+    assert.match(await run(sdk.createGrepTool(cwd), {pattern:'offline-search-marker'}), /probe[.]txt.*offline-search-marker/u);
+    assert.equal(await run(sdk.createFindTool(cwd), {pattern:'probe.txt'}), 'probe.txt');
+    assert.equal(requests, 0);`, cwd], {
+    cwd: join(app, 'host'), timeout: 30_000,
+    env: { ...env, PI_CODING_AGENT_DIR: join(env.HOME, '.pi-air/agent'), PI_OFFLINE: '1' },
+  });
+}
+
 function checkShellCommand(dir, env) {
   const productRoot = join(dir, '.pi-air');
   const app = join(productRoot, 'app');
   mkdirSync(join(productRoot, 'bin'), { recursive: true, mode: 0o700 });
   renameSync(join(dir, 'app'), app);
+  chmodSync(app, 0o700);
   writeFileSync(join(productRoot, 'bin/pi-air'), cliScript(productRoot), { mode: 0o700 });
   const options = { cwd: dir, env: { ...env, PATH: `${dir}/.local/bin:${env.PATH}` }, encoding: 'utf8', timeout: 20_000 };
   // 用解压出的安装器和自带 Node，确认实际 shell 能经快捷入口调用 CLI。
   execFileSync(join(app, NODE), ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
     import {lstatSync} from 'node:fs';
-    import {ensureLocalCommand, unlinkLocalCommand} from './lib/channel-mac-target.mjs';
+    import {ensureLocalCommand, ensureSearchTools, unlinkLocalCommand} from './lib/channel-mac-target.mjs';
     const home = process.env.HOME;
     const productRoot = home + '/.pi-air';
-    const ctx = {home, productRoot, command: productRoot + '/bin/pi-air',
+    const ctx = {home, productRoot, agent: productRoot + '/agent', command: productRoot + '/bin/pi-air',
       uid:process.getuid(), dev:lstatSync(home).dev, runtime:{env:process.env}};
+    assert.deepEqual(ensureSearchTools(ctx), []);
     assert.ok(ensureLocalCommand(ctx));
     assert.ok(unlinkLocalCommand(ctx));
     assert.equal(lstatSync(home + '/.local/bin/pi-air', {throwIfNoEntry:false}), undefined);
@@ -95,6 +134,7 @@ test('离线 ZIP → 独立 Node → 隔离 LaunchAgent → 同源目录 → 真
     console.log(JSON.stringify(record));`], { cwd: dir, env, timeout: 45_000 });
   const manifest = JSON.parse(result);
   const sourceApp = checkShellCommand(dir, env);
+  checkSearchTools(sourceApp, env);
   const files = JSON.parse(readFileSync(join(sourceApp, 'files.json'), 'utf8')).app.map(([name]) => name);
   assert.ok(files.some(name => name.endsWith('/@earendil-works/pi-tui/dist/index.js')));
   assert.ok(!files.some(name => name.endsWith('/darwin-platform.node')));
@@ -106,12 +146,13 @@ test('离线 ZIP → 独立 Node → 隔离 LaunchAgent → 同源目录 → 真
       if (count === 1 && body.tools?.some(tool => tool.function?.name === 'read')) {
         return { name: 'read', args: { path: 'smoke.txt' } };
       }
+      if (count === 2) return { name: 'bash', args: { command: 'rg air-offline smoke.txt && fd -g smoke.txt' } };
     },
   });
   writeFileSync(join(f.project, 'smoke.txt'), 'air-offline-tool-result');
   const app = join(f.scratch, 'app');
   renameSync(sourceApp, app);
-  chmodSync(app, 0o700);
+  renameSync(join(dir, '.pi-air/agent/bin'), join(f.agentDir, 'bin'));
   writeFileSync(join(dir, '.pi-air/bin/pi-air'), cliScript(f.scratch));
   // 单独跑生产预检，覆盖程序换路径后的首次启动（Rosetta 会重新翻译）。
   await probeMac(app, manifest.arch, dir);
@@ -136,13 +177,21 @@ test('离线 ZIP → 独立 Node → 隔离 LaunchAgent → 同源目录 → 真
     assert.equal(status.relay_supported, true);
     assert.equal((await f.cli('doctor')).sdk_ok, true);
     try {
-      const { slot } = await pairAndTalk(f, f.server.port, { expectedRequests: 2, beforeStart: () => t.diagnostic('pairing & discovery OK') });
+      const { slot } = await pairAndTalk(f, f.server.port, { expectedRequests: 3, beforeStart: () => t.diagnostic('pairing & discovery OK') });
       const { worker } = await f.cli('env', '--slot', slot.slot_id, 'node');
       assert.deepEqual(worker.extension_path, []);
       assert.deepEqual(worker.bash_path, []);
+      // 测试 LaunchAgent 的 HOME 与产品根分离；默认布局的 product 标记由登录环境测试核对。
+      for (const name of ['rg', 'fd']) {
+        const { worker: search } = await f.cli('env', '--slot', slot.slot_id, name);
+        assert.deepEqual(search.extension_path, []);
+        assert.equal(search.bash_path.length, 1);
+        assert.ok(search.bash_path[0].executable && search.bash_path[0].source.endsWith(`/${name}`));
+      }
       assert.equal(readFileSync(join(f.root, 'samples'), 'utf8'), 'init\n');
       assert.ok(!existsSync(join(f.root, 'worker-env.json')));
       assert.match(f.inputs[1].text, /air-offline-tool-result/u);
+      assert.match(f.inputs[2].text, /air-offline-tool-result.*smoke[.]txt/u);
     } catch (error) {
       t.diagnostic(`model requests: ${f.inputs.length}; slot states: ${f.state().slots.map(slot => slot.state).join(',')}`);
       throw error;

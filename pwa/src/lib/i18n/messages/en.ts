@@ -1,4 +1,6 @@
 // 英文界面文案；zh.ts 必须提供相同结构。只收应用自有文案，不翻译用户或 Pi 的内容、名称、路径与命令。
+const worktreeGitHelp = "Make sure the project is a Git repository, and check Git and the worktree path.";
+
 export const en = {
   common: {
     back: "Back",
@@ -233,7 +235,7 @@ export const en = {
       worktree_unsafe: "The worktree could not be verified for this operation.",
       worktree_setup_required: "Review and approve the worktree setup script first.",
       worktree_setup_failed: "Setup failed. Check the worktree.",
-      worktree_unavailable: "Worktree unavailable. Select a workspace again.",
+      worktree_unavailable: `Worktree unavailable. ${worktreeGitHelp} Then select a workspace again.`,
       worktree_conflict: "The worktree changed. Select a workspace again.",
       capacity: "This computer cannot accept more operations right now. Try again later.",
       runtime_error: "This computer failed to process the request. Start and resume are not resent automatically.",
@@ -276,6 +278,7 @@ export const en = {
     switching: "Switching workspace…",
     unavailable: "Workspace directory unavailable. History is read-only.",
     manageWorktrees: "Worktree management",
+    worktreeGitHelp,
     reselectWorktree: "The worktree changed. Draft kept. Select a workspace again.",
     worktreeInUse: "Worktree in use. Draft kept. Select a workspace again.",
     worktreeBusy: "Another session is using this worktree. History is read-only.",

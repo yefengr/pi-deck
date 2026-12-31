@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { macRuntime, must, SYSTEM_PATH, withInstallLock } from './lib/air-mac.mjs';
 import { NODE, NODE_VERSION, verifyApp } from './lib/channel-mac-format.mjs';
 import { hasTransaction, resumeMac, switchMac } from './lib/channel-mac-switch.mjs';
-import { ensureLocalCommand, inspectTarget, unlinkLocalCommand } from './lib/channel-mac-target.mjs';
+import { ensureLocalCommand, ensureSearchTools, inspectTarget, unlinkLocalCommand } from './lib/channel-mac-target.mjs';
 import { hasManagedEnvironment, HostReleaseError, warnLegacyWorkerEnvironment } from './lib/release-host.mjs';
 
 const BUNDLE = dirname(fileURLToPath(import.meta.url));
@@ -39,7 +39,8 @@ async function confirm() {
   finally { reader.close(); }
 }
 
-function finishCommand(ctx, log) {
+function finishCommand(ctx, log, notices) {
+  for (const notice of notices) log(notice);
   let visible;
   try { visible = ensureLocalCommand(ctx); }
   catch {
@@ -74,7 +75,7 @@ export async function installMac({ args = [], runtime = macRuntime(), dir = BUND
       if (isDeepStrictEqual(prior.manifest, manifest)) {
         verifyApp(join(ctx.productRoot, 'app'), manifest);
         log('当前渠道与构建已安装，无需更换程序。');
-        finishCommand(ctx, log);
+        finishCommand(ctx, log, ensureSearchTools(ctx));
         return;
       }
     }
@@ -93,7 +94,7 @@ export async function installMac({ args = [], runtime = macRuntime(), dir = BUND
     const relay = result.relay ? '已连接' : result.supported === false ? '该渠道已不支持当前协议，请更新 Host' : '尚未连接，将自动重试';
     log(`本机 Host 已启动，身份与构建核验通过。Relay：${relay}；Git：${result.git ? '可用' : '未检测到，使用 Git 功能前请先安装'}。`);
     if (runtime.noticeTTY) warnLegacyWorkerEnvironment(ctx.root, ctx.home, runtime.writeNotice);
-    finishCommand(ctx, log);
+    finishCommand(ctx, log, result.notices);
   });
 }
 

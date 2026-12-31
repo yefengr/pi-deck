@@ -63,7 +63,13 @@ export function createPublishFileTool(options: PublishFileToolOptions): ToolDefi
         });
         const data = withPublicationPoster(base, inspected.poster, manager);
         if (!valid()) throw new Error(FAILURE_TEXT);
-        const text = `已发布文件引用：${data.file_name} · ${data.mime_type} · ${data.byte_length} B`;
+        let text = `已发布文件引用：${data.file_name} · ${data.mime_type} · ${data.byte_length} B`;
+        if (data.mime_type === 'video/mp4') {
+          if (inspected.missingPosterTool === 'ffmpeg' && !data.poster) text += '\n未找到可用的 ffmpeg，已省略封面';
+          if (inspected.missingPosterTool === 'ffprobe' && data.poster && data.poster.duration_ms === undefined) {
+            text += '\n未找到可用的 ffprobe，已省略时长';
+          }
+        }
         const publicationId = manager.appendCustomEntry(PUBLISHED_FILE_TYPE, data);
         // append 后没有可失败的 await；正式资格由随后落盘的成功原生 toolResult 建立。
         return { content: [{ type: 'text', text }], details: { publication_id: publicationId } };

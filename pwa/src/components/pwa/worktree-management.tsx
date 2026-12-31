@@ -91,7 +91,7 @@ function DeviceCatalog({ devices, deviceId, onDeviceChange, client, onRemoved }:
     try {
       result = await client.removeWorktree(target.project.project_id, target.tree, !!target.tree.branch && drop);
     } catch (error) {
-      if (active.current) setNotice({ text: worktreeError(error, en), error: true });
+      if (active.current) setNotice({ text: worktreeError(error, locale), error: true });
     }
     if (!active.current) return;
     writing.current = false;
@@ -100,7 +100,7 @@ function DeviceCatalog({ devices, deviceId, onDeviceChange, client, onRemoved }:
     refresh((n) => n + 1);
     if (!result) return;
     if (result.worktree_id !== target.tree.worktree_id) {
-      setNotice({ text: worktreeError(null, en), error: true });
+      setNotice({ text: worktreeError(null, locale), error: true });
       return;
     }
     setSnapshot(undefined);
@@ -125,12 +125,15 @@ function DeviceCatalog({ devices, deviceId, onDeviceChange, client, onRemoved }:
           : !catalog ? <p className="pwa-error" role="alert">{t.chat.projectsError}</p>
             : !catalog.groups.length ? <p role="status" className="pwa-settings-section-description">{en ? "No worktrees on this computer." : "这台电脑上没有工作树。"}</p> : null}
     </section>
-    {catalog?.groups.map(({ project, trees }) => <section key={project.project_id} className="pwa-settings-section">
-      <h2 className="pwa-settings-section-title">{project.name}</h2>
-      {trees ? <div className="pwa-card pwa-settings-group">{trees.map((tree) => <WorktreeRow key={tree.worktree_id} project={project} tree={tree} slots={catalog.slots}
+    {catalog?.groups.map((group) => <section key={group.project.project_id} className="pwa-settings-section">
+      <h2 className="pwa-settings-section-title">{group.project.name}</h2>
+      {group.trees ? <div className="pwa-card pwa-settings-group">{group.trees.map((tree) => <WorktreeRow key={tree.worktree_id} project={group.project} tree={tree} slots={catalog.slots}
         expanded={expanded === tree.worktree_id} toggle={() => setExpanded(expanded === tree.worktree_id ? undefined : tree.worktree_id)}
-        disabled={loading || pending} onRemove={() => { setTarget({ project, tree }); setDrop(false); setOpened(true); }} />)}</div>
-        : <p className="pwa-settings-section-description pwa-settings-footnote" role="status">{en ? "Worktrees unavailable. Refresh to check again." : "无法核验该项目的工作树，请刷新后查看。"}</p>}
+        disabled={loading || pending} onRemove={() => { setTarget({ project: group.project, tree }); setDrop(false); setOpened(true); }} />)}</div>
+        : <p className="pwa-settings-section-description pwa-settings-footnote" role="status">
+          {en ? "Worktrees unavailable. Refresh to check again." : "无法核验该项目的工作树，请刷新后查看。"}
+          {group.unavailable ? `${en ? " " : ""}${t.workspace.worktreeGitHelp}` : null}
+        </p>}
     </section>)}
     {catalog?.groups.some((group) => group.trees?.length) ? <p className="pwa-settings-section-description pwa-settings-footnote">{en ? "Expand a worktree to see linked sessions. History remains available in the session list after removal." : "展开工作树可查看关联会话。删除工作树后，仍可在会话列表查看历史。"}</p> : null}
     <WorktreeDialog opened={opened} title={en ? "Remove worktree?" : "删除工作树？"} confirm={en ? "Remove worktree" : "删除工作树"} destructive

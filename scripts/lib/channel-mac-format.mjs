@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readdirSync, readSync, realpathSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { must } from './air-mac.mjs';
 
 export const SITE = 'https://air.yefengr.cn';
@@ -8,6 +8,13 @@ export const NODE = 'runtime/bin/node';
 export const CLI = 'host/dist/packed/cli/main.js';
 export const WORKER = 'host/dist/packed/worker/main.js';
 export const NODE_VERSION = '24.22.3';
+export const SEARCH_TOOLS = [
+  { name: 'rg', version: '15.1.0', path: 'runtime/search/rg/rg', licenses: ['COPYING', 'LICENSE-MIT', 'UNLICENSE'] },
+  { name: 'fd', version: '10.3.0', path: 'runtime/search/fd/fd', licenses: ['LICENSE-MIT', 'LICENSE-APACHE'] },
+];
+const SEARCH_MODES = new Map(SEARCH_TOOLS.flatMap(({ path, licenses }) => [
+  [path, 0o700], ...licenses.map(name => [join(dirname(path), name), 0o600]),
+]));
 export const INSTALL_FILES = [
   'README.md', 'install.command', 'channel-install.mjs', 'lib/air-mac.mjs', 'lib/release-host.mjs',
   'lib/channel-mac-format.mjs', 'lib/channel-mac-target.mjs', 'lib/channel-mac-probe.mjs', 'lib/channel-mac-switch.mjs',
@@ -79,6 +86,8 @@ function tree(dir, prefix, files, root = false) {
     if (root && ['files.json', 'manifest.json'].includes(name)) continue;
     if (root) must(['runtime', 'host'].includes(name) && info.isDirectory(), BAD);
     const key = `${prefix}${name.normalize('NFC')}`;
+    const mode = SEARCH_MODES.get(key);
+    if (mode !== undefined) must(info.isFile() && (info.mode & 0o777) === mode, BAD);
     if (info.isDirectory()) tree(path, `${key}/`, files);
     else files.push([key, Boolean(info.mode & 0o100), fileSummary(path).sha256]);
   }
@@ -89,7 +98,7 @@ export function indexFiles(app) {
   tree(app, '', files, true);
   const unique = new Set(files.map(([key]) => key.toLowerCase()));
   const entries = new Map(files);
-  const required = [CLI, WORKER, 'host/package.json', 'host/LICENSE', 'host/Pi-LICENSE', 'runtime/LICENSE'];
+  const required = [CLI, WORKER, 'host/package.json', 'host/LICENSE', 'host/Pi-LICENSE', 'runtime/LICENSE', ...SEARCH_MODES.keys()];
   must(files.length === unique.size && entries.get(NODE) && required.every(key => entries.has(key)), BAD);
   return files.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
 }

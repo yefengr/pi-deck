@@ -28,7 +28,7 @@ pnpm release:plan --state "$STATE_JSON" --floor "$FLOOR_JSON" --parameters .pi/t
 授权上线前须准备：
 
 1. 本人持有的 `0600 deploy.air.channels.env` 仅三行：`DEPLOY_USER=deploy`、`DEPLOY_SSH=<已固定主机密钥的 SSH 别名>`、`PWA_URL=https://air.yefengr.cn`。核实远端 Linux、Node 24、Docker 与 Compose，专属目录 `/home/deploy/pi-air-channels` 归 deploy、权限 0700。公网 TLS 反代将网站完整路径（含 WebSocket Upgrade）送到回环 13201，不缓存目录，不改写版本路径；保留旧 Relay 的 13200 及原域名。
-2. `--legacy` 继续使用首次接管前封存的 RC.2 `/app` HTML（22,964 字节，SHA-256 `5119c57d8b4bb6832bdd3eaad2cd2954667d06d4a709d6a89dd3cf525bc4621c`），不能从当前站点重新抓取或使用测试页面。核实旧项目可恢复、临时站点端口 13202 可用。准备两架构运行时目录，文件名 `arm64.tar.xz` 和 `x64.tar.xz`，见下节。按目标渠道基线重新计算输入，`--force` 只在明确要求时使用。
+2. `--legacy` 继续使用首次接管前封存的 RC.2 `/app` HTML（22,964 字节，SHA-256 `5119c57d8b4bb6832bdd3eaad2cd2954667d06d4a709d6a89dd3cf525bc4621c`），不能从当前站点重新抓取或使用测试页面。核实旧项目可恢复、临时站点端口 13202 可用。构建 Host 时按[离线包输入](#多版本-mac-离线包隔离验收)准备同一目录下的两份 Node 和四份搜索工具归档。按目标渠道基线重新计算输入，`--force` 只在明确要求时使用。
 3. 确认本机 `gh` 在 `github.com` 对目标公开仓库有写权限、Tag 策略允许、没有冲突草稿。首次需在授权范围内实测 `uploads.github.com` 大文件上传、草稿附件的 `sha256:` digest、GitHub CDN 跳转和匿名下载（含 Range），注意代理与超时；不满足时停止。只有控制端使用 GitHub 凭据，远端和历史构建进程不需要。
 4. 下列只展示命令契约，**真实发布前必须取得授权**。`--base` 在 publish 中指原 PR 的合并基线（squash 唯一父提交），与 verify 所需的上次发布基线不同。CI 轮次及 SHA 不能从示例推断。
 
@@ -69,16 +69,26 @@ pnpm release:channel receipt --generation "$GENERATION"
 
 ### 多版本 Mac 离线包隔离验收
 
-在已登录图形会话的 Mac 上使用冻结安装的工作区，准备 [Node 24.22.3 官方发行目录](https://nodejs.org/dist/v24.22.3/) 中对应芯片的 `.tar.xz`。构建器按固定摘要核验，只取 Node 与许可，不使用全局 npm 安装。以下命令只生成并清理临时测试包，使用临时 HOME、专用测试标签、回环站点、真实 Relay 和模型替身，**不执行真实安装、不更新默认服务**。
+在已登录图形会话的 Mac 上，使用冻结安装的工作区。`--runtime` 指向控制端的实际目录（例如 `/private/tmp/air-runtime`，不用 `/tmp` 别名），归档均使用独立的普通文件，不解压、不链接。按下表准备同一目录下的六份文件；单架构冒烟只需要相应一列。
+
+| 上游 | Apple 芯片 | Intel |
+| --- | --- | --- |
+| [Node 24.22.3](https://nodejs.org/dist/v24.22.3/) | `node-v24.22.3-darwin-arm64.tar.xz` 改名为 `arm64.tar.xz` | `node-v24.22.3-darwin-x64.tar.xz` 改名为 `x64.tar.xz` |
+| [ripgrep 15.1.0](https://github.com/BurntSushi/ripgrep/releases/tag/15.1.0) | `ripgrep-15.1.0-aarch64-apple-darwin.tar.gz` | `ripgrep-15.1.0-x86_64-apple-darwin.tar.gz` |
+| [fd 10.3.0](https://github.com/sharkdp/fd/releases/tag/v10.3.0) | `fd-v10.3.0-aarch64-apple-darwin.tar.gz` | `fd-v10.3.0-x86_64-apple-darwin.tar.gz` |
+
+[核心构建器](../scripts/lib/channel-mac-bundle.mjs)先核对固定 SHA-256，再提取程序和许可原文；不从本机 PATH、个人目录或网络补件。更新版本时一并核对上游资产摘要、目标架构、最低系统要求、许可和第三方声明，材料不全不得发布。仅复用已验核心或按渠道重封装时不重新取归档。
+
+以下命令只生成并清理临时测试包，使用临时 HOME、专用测试标签、回环站点、真实 Relay 和模型替身，**不执行真实安装、不更新默认服务**。
 
 ```sh
 pnpm --filter @yefengr/pi-air prepack
 pnpm --filter @pi-air/relay build
-node scripts/test/channel-mac-smoke.mjs arm64 /path/to/node-v24.22.3-darwin-arm64.tar.xz
-node scripts/test/channel-mac-smoke.mjs x64 /path/to/node-v24.22.3-darwin-x64.tar.xz
+node scripts/test/channel-mac-smoke.mjs arm64 "$NODE_ARCHIVES/arm64.tar.xz"
+node scripts/test/channel-mac-smoke.mjs x64 "$NODE_ARCHIVES/x64.tar.xz"
 ```
 
-每种架构独立执行，需要本机能运行目标程序。Apple 芯片上用 Rosetta 跑 x64 不算原生 Intel 验收。自动验证核对 ZIP 保留 Pi TUI 的 JavaScript 依赖、不含可选的 `darwin-platform.node`，并覆盖配对、SDK 对话、工具调用和停服，不模拟用户在系统设置中点按授权。安装事务可用 `node --test scripts/test/channel-mac-*.test.mjs` 做故障演练。真实浏览器下载包、系统隔离与手动授权另验，参见[随包说明](../scripts/channel-install.md)。隔离测试产物不能用于真机升级。
+每种架构独立执行，需要本机能运行目标程序。Apple 芯片上用 Rosetta 跑 x64 不算原生 Intel 验收。自动验证核对 ZIP 保留 Pi TUI 的 JavaScript 依赖、不含可选的 `darwin-platform.node`，并覆盖首次离线 Bash 搜索、SDK `grep`/`find`、同名命令优先级、配对、SDK 对话和停服，不模拟用户在系统设置中点按授权。安装事务可用 `node --test scripts/test/channel-mac-*.test.mjs` 做故障演练。真实浏览器下载包、系统隔离与手动授权另验，参见[随包说明](../scripts/channel-install.md)。隔离测试产物不能用于真机升级。
 
 ## 先在本机验收
 

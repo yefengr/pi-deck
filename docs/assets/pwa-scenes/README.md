@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **358 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **366 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -27,6 +27,10 @@
 | 新会话目标 | [电脑菜单与项目默认模型](devices/desktop-new-session-target.png) | [手机项目菜单与默认模型](devices/mobile-new-session-target.png) |
 | 新会话工作区 | [主工作区与已有工作树](devices/desktop-worktree-picker.png) | [使用中的工作树可选（深色）](devices/mobile-worktree-picker.png) |
 | 新建工作树 | [高级选项与自定义分支](devices/desktop-worktree-create.png) | [指定提交与初始化确认（深色）](devices/mobile-worktree-create.png) |
+| 工作树选择器读取失败 | [检查 Git 仓库与工作树路径](devices/desktop-worktree-picker-unavailable.png) | [仍可选择主工作区（深色）](devices/mobile-worktree-picker-unavailable.png) |
+| 新建工作树失败 | [原表单内提示核对状态与 Git](devices/desktop-worktree-create-unavailable.png) | [冻结表单以免重复创建（深色）](devices/mobile-worktree-create-unavailable.png) |
+| 管理页项目工作树读取失败 | [仅受影响项目显示 Git 排查提示](devices/desktop-worktree-management-unavailable.png) | [其他项目仍可查看（深色）](devices/mobile-worktree-management-unavailable.png) |
+| 删除工作树失败 | [管理页提示核对状态与 Git](devices/desktop-worktree-remove-unavailable.png) | [刷新后保留工作树（深色）](devices/mobile-worktree-remove-unavailable.png) |
 | 新会话项目目录 | [项目模型选择列表](devices/desktop-new-session-models.png) | [项目静态命令](devices/mobile-new-session-commands.png) |
 | 项目默认不可用 | [禁发并暂时隐藏草稿](devices/desktop-project-default-unavailable.png) | [保留草稿与切换入口（深色、特大字号）](devices/mobile-project-default-unavailable.png) |
 | 项目默认保存 | [切换模型后用单星保存](devices/desktop-project-default-saved.png) | [星标确认与恢复的草稿（深色、特大字号）](devices/mobile-project-default-saved.png) |

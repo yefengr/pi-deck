@@ -4,7 +4,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { WorktreePage, WorktreeSummary } from "@pi-air/protocol/control";
 import type { ControlClient } from "@/lib/control/control-client";
 import { useI18n } from "@/lib/i18n";
-import { readWorktrees, useWorktreeScope } from "@/lib/pwa/worktree-catalog";
+import { isWorktreeUnavailable, readWorktrees, useWorktreeScope } from "@/lib/pwa/worktree-catalog";
 import { useFloatingSafeMiddlewares } from "@/lib/ui/safe-area";
 import { useComposerActionGuard, useComposerOverlay } from "./composer-overlay";
 import { useMenuExitAction, usePwaMenuTransition } from "./use-pwa-motion";
@@ -27,7 +27,8 @@ export function WorktreePicker(props: PickerProps) {
 }
 
 function ScopedPicker({ client, projectId, value, onChange, disabled }: PickerProps) {
-  const en = useI18n().locale === "en";
+  const { t, locale } = useI18n();
+  const en = locale === "en";
   const { providerId, opened: other, setOpened, commitPending } = useComposerOverlay();
   const guard = useComposerActionGuard();
   const exit = useMenuExitAction();
@@ -38,7 +39,7 @@ function ScopedPicker({ client, projectId, value, onChange, disabled }: PickerPr
   const needsRefresh = useRef(false);
   const [open, setOpen] = useState(false);
   const [page, setPage] = useState<WorktreePage | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<"unavailable" | "other" | null>(null);
   const [creating, setCreating] = useState(false);
   const main = en ? "Main workspace" : "主工作区";
   const label = value?.name ?? main;
@@ -49,11 +50,11 @@ function ScopedPicker({ client, projectId, value, onChange, disabled }: PickerPr
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    setFailed(false);
+    setFailure(null);
     setPage(null);
     void readWorktrees(client, projectId, controller.signal).then(
       (result) => { if (!controller.signal.aborted) setPage(result); },
-      () => { if (!controller.signal.aborted) setFailed(true); },
+      (error) => { if (!controller.signal.aborted) setFailure(isWorktreeUnavailable(error) ? "unavailable" : "other"); },
     );
   };
   const change = (next: boolean) => {
@@ -64,13 +65,19 @@ function ScopedPicker({ client, projectId, value, onChange, disabled }: PickerPr
     }
     setOpen(next);
   };
+  const readStatus = failure
+    ? `${en ? "Couldn’t load worktrees. Reopen to refresh." : "工作树读取失败，请重新打开以刷新。"}${failure === "unavailable" ? `${en ? " " : ""}${t.workspace.worktreeGitHelp}` : ""}`
+    : en ? "Loading worktrees…" : "正在读取工作树…";
   const check = <Check className="pwa-chat-target-check" size={16} aria-hidden="true" />;
   return <>
     <Menu opened={open} onChange={change} onExitTransitionEnd={exit.finish} position="top-end" withinPortal
       floatingStrategy="fixed" portalProps={{ target: ".pwa-root" }} zIndex="var(--pwa-z-device-panel)" transitionProps={transition} returnFocus
       middlewares={{ ...middlewares, flip: false, size: {
         padding: middlewares.shift.padding,
-        apply: ({ availableHeight, elements }) => elements.floating.style.setProperty("--pwa-chat-target-available-height", `${Math.max(0, availableHeight)}px`),
+        apply: ({ availableHeight, availableWidth, elements }) => {
+          elements.floating.style.setProperty("--pwa-chat-target-available-height", `${Math.max(0, availableHeight)}px`);
+          elements.floating.style.setProperty("--pwa-chat-target-available-width", `${Math.max(0, availableWidth)}px`);
+        },
       } }}>
       <Menu.Target>
         <UnstyledButton ref={trigger} type="button" className="pwa-chat-target-trigger pwa-chat-target-worktree" title={label}
@@ -80,13 +87,14 @@ function ScopedPicker({ client, projectId, value, onChange, disabled }: PickerPr
       </Menu.Target>
       <Menu.Dropdown inert={!open} aria-hidden={!open} data-composer-overlay-scope={providerId}
         className="pwa-peer-menu-panel pwa-menu-motion pwa-chat-target-menu pwa-chat-target-panel" data-mantine-stop-propagation="true"
+        style={failure === "unavailable" ? { maxWidth: "var(--pwa-chat-target-available-width)" } : undefined}
         onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}>
         <Menu.Item rightSection={!value ? check : undefined} onClick={() => onChange(undefined)}>{main}</Menu.Item>
         {page?.items.map((tree) => <Menu.Item key={tree.worktree_id} disabled={tree.status === "unavailable"}
           onClick={() => onChange(tree)} rightSection={tree.worktree_id === value?.worktree_id ? check : undefined}>
           <span className="pwa-settings-choice-text"><strong>{tree.name}</strong><small>{tree.status !== "idle" ? `${statusLabel(tree, en)} · ` : ""}{refLabel(tree, en)}</small></span>
         </Menu.Item>)}
-        {!page ? <Menu.Label role="status">{failed ? (en ? "Couldn’t load worktrees. Reopen to refresh." : "工作树读取失败，请重新打开以刷新。") : en ? "Loading worktrees…" : "正在读取工作树…"}</Menu.Label> : null}
+        {!page ? <Menu.Label role="status" style={failure === "unavailable" ? { whiteSpace: "normal", overflowWrap: "anywhere" } : undefined}>{readStatus}</Menu.Label> : null}
         <Menu.Divider />
         <Menu.Item leftSection={<Plus size={16} aria-hidden="true" />} disabled={!page} onClick={() => {
           exit.queue(guard(() => { trigger.current?.focus({ preventScroll: true }); setCreating(true); }));

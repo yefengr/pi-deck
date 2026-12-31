@@ -218,7 +218,7 @@ async function copyRegular(source, dest, stat) {
   await chmod(dest, (stat.mode & 0o111) ? 0o755 : 0o644);
 }
 
-async function nativeArch(path, arch) {
+export async function nativeArch(path, arch) {
   const file = await open(path, 'r');
   try {
     const header = Buffer.alloc(8);

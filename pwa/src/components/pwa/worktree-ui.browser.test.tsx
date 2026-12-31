@@ -3,7 +3,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import type { WorktreeCreate, WorktreePage, WorktreeSummary } from "@pi-air/protocol/control";
 import { ControlClientError, ControlResponseError, type ControlClient } from "@/lib/control/control-client";
-import { setLanguagePreference } from "@/lib/i18n";
+import { messagesFor, setLanguagePreference } from "@/lib/i18n";
 import { renderPwa } from "@/test/browser/render";
 import { ComposerOverlayProvider } from "./composer-overlay";
 import { WorktreeManagement } from "./worktree-management";
@@ -15,6 +15,8 @@ const project = { project_id: projectId, name: "pi-air" };
 const idle: WorktreeSummary = { worktree_id: "a".repeat(64), name: "pwa-type", branch: "feat/type", head: "a".repeat(40), status: "idle", session_count: 1, locked: false };
 const busy: WorktreeSummary = { ...idle, worktree_id: "b".repeat(64), name: "pwa-queue", status: "busy" };
 const hook = "c".repeat(40);
+const gitHelp = "请确认项目是 Git 仓库，并检查 Git 和工作树路径。";
+const unavailableError = () => new ControlResponseError("worktree_unavailable", "/secret/path");
 const devices = [{ id: "mac", name: "Mac" }, { id: "mini", name: "Mini" }];
 const button = (name: string) => page.getByRole("button", { name, exact: true });
 const dialog = () => page.getByRole("dialog");
@@ -60,6 +62,29 @@ test("第三选择器分页、允许选中使用中的工作树，不提交首�
   expect(listWorktrees).toHaveBeenLastCalledWith(projectId, "next");
   expect(change).toHaveBeenCalledExactlyOnceWith(busy);
   expect(submit).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["Host 回包", unavailableError(), true],
+  ["传输错误", new ControlClientError("worktree_unavailable", "/secret/path"), false],
+  ["其他控制错误", new ControlResponseError("unauthorized", "/secret/path"), false],
+] as const)("选择器读取失败（%s）仅按已确认的错误分类提示，重新打开清除错误", async (_kind, error, showGitHelp) => {
+  const listWorktrees = vi.fn().mockRejectedValueOnce(error).mockResolvedValue({ items: [idle] });
+  await renderPicker(control({ listWorktrees }));
+  const trigger = button("主工作区");
+  await trigger.click();
+  const menu = page.getByRole("menu");
+  const status = menu.getByRole("status");
+  await expect.element(status).toHaveTextContent(`工作树读取失败，请重新打开以刷新。${showGitHelp ? gitHelp : ""}`);
+  if (!showGitHelp) await expect.element(status).not.toHaveTextContent(gitHelp);
+  await expect.element(menu.getByRole("menuitem", { name: "新建工作树" })).toBeDisabled();
+  expect(document.body.textContent).not.toContain("/secret/path");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(menu).not.toBeInTheDocument();
+  await expect.element(trigger).toHaveFocus();
+  await trigger.click();
+  await expect.element(menu.getByRole("menuitem", { name: /pwa-type/ })).toBeEnabled();
+  await expect.element(status).not.toBeInTheDocument();
 });
 
 test("脚本按内容单次批准，Escape 后重新打开须再审查；双提交只创建一次，焦点交回选择器", async () => {
@@ -123,13 +148,17 @@ test.each(["busy", "unavailable"] as const)("创建回执为 %s 时只拒绝不�
   expect(change).toHaveBeenCalledExactlyOnceWith(created);
 });
 
-test("创建回执未知时表单不重发、不选择、不泄露宿主错误", async () => {
+test.each([
+  ["未知", new ControlClientError("timeout", "/secret/path"), "操作结果待确认，请先核对工作树列表和电脑上的实际状态，避免重复操作。"],
+  ["工作树不可用", unavailableError(), `无法确认操作完成，请核对工作树状态。${gitHelp}`],
+] as const)("创建回执为%s时表单不重发、不选择、不泄露宿主错误", async (_kind, error, notice) => {
   const change = vi.fn();
-  const createWorktree = vi.fn(async () => { throw new ControlClientError("timeout", "/secret/path"); });
+  const createWorktree = vi.fn(async () => { throw error; });
   await renderPicker(control({ createWorktree }), change);
   await openCreate();
   await create().click();
-  await expect.element(page.getByRole("alert")).toHaveTextContent(/待确认/);
+  await expect.element(page.getByRole("alert")).toHaveTextContent(notice);
+  if (error.code === "timeout") await expect.element(page.getByRole("alert")).not.toHaveTextContent(gitHelp);
   await expect.element(create()).toBeDisabled();
   expect(document.body.textContent).not.toContain("/secret/path");
   await userEvent.keyboard("{Enter}");
@@ -178,6 +207,31 @@ async function openRemove() {
   await button("删除工作树").click();
   await expect.element(dialog()).toBeVisible();
 }
+
+test("管理页逐项目区分不可用、普通错误和空列表，成功刷新后清除提示", async () => {
+  const generic = { project_id: crypto.randomUUID(), name: "other" };
+  const empty = { project_id: crypto.randomUUID(), name: "empty" };
+  const available = { project_id: crypto.randomUUID(), name: "available" };
+  const listProjects = async () => ({ items: [project, generic, empty, available] });
+  let recovered = false;
+  const listWorktrees = vi.fn(async (id: string) => {
+    if (id === generic.project_id) throw new ControlClientError("offline", "/secret/path");
+    if (id === projectId && !recovered) throw unavailableError();
+    return { items: id === empty.project_id || id === projectId ? [] : [idle] };
+  });
+  await renderManagement(control({ listProjects, listWorktrees }));
+  const unavailable = page.getByRole("heading", { name: project.name, exact: true });
+  await expect.element(page.getByText(`无法核验该项目的工作树，请刷新后查看。${gitHelp}`, { exact: true })).toBeVisible();
+  await expect.element(page.getByText("无法核验该项目的工作树，请刷新后查看。", { exact: true })).toBeVisible();
+  expect(unavailable.element().parentElement?.textContent).toContain(gitHelp);
+  expect(document.body.textContent).not.toContain("/secret/path");
+  await expect.element(page.getByRole("heading", { name: empty.name })).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: /pwa-type/ })).toBeVisible();
+  recovered = true;
+  await button("刷新工作树").click();
+  await expect.element(unavailable).not.toBeInTheDocument();
+  await expect.element(page.getByText("无法核验该项目的工作树，请刷新后查看。", { exact: true })).toBeVisible();
+});
 
 test.each([false, true])("管理页按身份展示关联会话，删除本地分支=%s，分别报告结果并刷新", async (drop) => {
   const slot = { project_id: projectId, slot_id: crypto.randomUUID(), session_id: crypto.randomUUID(), session_name: "排版任务", state: "stopped" as const, workspace: { name: idle.name, kind: "worktree" as const, available: true, worktree_id: idle.worktree_id } };
@@ -250,15 +304,19 @@ test("管理页跨项目分页；前台重查发现 HEAD 变化时撤回删除�
   expect(listWorktrees).toHaveBeenCalledTimes(4);
 });
 
-test("删除结果未知只重读列表，不重发或报告成功", async () => {
-  const removeWorktree = vi.fn(async () => { throw new ControlClientError("stale", "/secret/path"); });
+test.each([
+  ["未知", new ControlClientError("stale", "/secret/path"), /待确认/],
+  ["工作树不可用", unavailableError(), `无法确认操作完成，请核对工作树状态。${gitHelp}`],
+] as const)("删除结果为%s时只重读列表，不重发或报告成功", async (_kind, error, notice) => {
+  const removeWorktree = vi.fn(async () => { throw error; });
   const listWorktrees = vi.fn(async () => ({ items: [idle] }));
   const onRemoved = vi.fn();
   await renderManagement(control({ removeWorktree, listWorktrees }), onRemoved);
   await openRemove();
   await confirm("删除工作树").click();
   await expect.element(dialog()).not.toBeInTheDocument();
-  await expect.element(page.getByRole("alert")).toHaveTextContent(/待确认/);
+  await expect.element(page.getByRole("alert")).toHaveTextContent(notice);
+  if (error.code === "stale") await expect.element(page.getByRole("alert")).not.toHaveTextContent(gitHelp);
   expect(document.body.textContent).not.toContain("/secret/path");
   await button("刷新工作树").click();
   await expect.poll(() => listWorktrees.mock.calls.length).toBe(3);
@@ -266,7 +324,17 @@ test("删除结果未知只重读列表，不重发或报告成功", async () =>
   expect(onRemoved).not.toHaveBeenCalled();
 });
 
-test("切换电脑后，旧电脑迟到的读取结果不能覆盖新项目", async () => {
+test("英文选择器与通用控制错误共用 Git 排查方向", async () => {
+  setLanguagePreference("en");
+  await renderPicker(control({ listWorktrees: async () => { throw unavailableError(); } }));
+  await button("Main workspace").click();
+  const help = "Make sure the project is a Git repository, and check Git and the worktree path.";
+  await expect.element(page.getByRole("menu").getByRole("status")).toHaveTextContent(help);
+  expect(messagesFor("en").controlErrors.worktree_unavailable).toContain(help);
+  expect(messagesFor("zh-CN").controlErrors.worktree_unavailable).toContain(gitHelp);
+});
+
+test.each([false, true])("切换电脑后，旧电脑迟到的读取结果（失败=%s）不能覆盖新项目", async (failed) => {
   const stale = Promise.withResolvers<WorktreePage>();
   const listWorktrees = vi.fn(() => stale.promise);
   const first = control({ listWorktrees });
@@ -279,8 +347,10 @@ test("切换电脑后，旧电脑迟到的读取结果不能覆盖新项目", as
   await expect.poll(() => listWorktrees.mock.calls.length).toBe(1);
   await page.getByRole("combobox").selectOptions("mini");
   await expect.element(page.getByText(busy.name)).toBeVisible();
-  stale.resolve({ items: [idle] });
+  if (failed) stale.reject(unavailableError());
+  else stale.resolve({ items: [idle] });
   await new Promise(requestAnimationFrame);
   await expect.element(page.getByText(idle.name)).not.toBeInTheDocument();
+  await expect.element(page.getByText(gitHelp, { exact: false })).not.toBeInTheDocument();
   await expect.element(page.getByText(busy.name)).toBeVisible();
 });

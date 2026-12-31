@@ -61,6 +61,7 @@ export type RelaySceneOptions = {
   projects?: "empty" | "paged" | "loading";
   completion?: "fault" | "empty";
   worktrees?: Record<string, WorktreePage>;
+  worktreeUnavailable?: { list?: string; create?: boolean; remove?: boolean };
   slots?: readonly SlotSummary[];
   studioSlots?: readonly SlotSummary[];
   start?: "waiting" | "rejected" | "unconfirmed" | "shell_init_failed" | "shell_init_timeout" | "slot_unknown";
@@ -215,7 +216,16 @@ export class DeviceSceneRelay {
           ...(primary && this.options.projects === "paged" && !request.cursor ? { next_cursor: PROJECT_CURSOR } : {}),
         } };
       case "list_worktrees":
+        if (primary && this.options.worktreeUnavailable?.list === request.project_id) {
+          return { ...head, type: "list_worktrees_result", status: "error", error: { code: "worktree_unavailable" } };
+        }
         return { ...ok, type: "list_worktrees_result", result: this.options.worktrees?.[request.project_id] ?? { items: [] } };
+      case "create_worktree":
+        if (this.options.worktreeUnavailable?.create) return { ...head, type: "create_worktree_result", status: "error", error: { code: "worktree_unavailable" } };
+        throw new Error("创建工作树截图必须显式设置回包策略");
+      case "remove_worktree":
+        if (this.options.worktreeUnavailable?.remove) return { ...head, type: "remove_worktree_result", status: "error", error: { code: "worktree_unavailable" } };
+        throw new Error("删除工作树截图必须显式设置回包策略");
       case "list_slots": {
         if (primary && this.options.projects === "loading") return;
         const slots = primary ? this.slots : this.options.studioSlots ?? [];
