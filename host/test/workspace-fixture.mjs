@@ -50,10 +50,10 @@ export async function workspaceFixture(t, options) {
   };
   const decode = (packet) => packet.type === 'route' && packet.purpose === 'session' && packet.target.endpoint_id === slot.slot_id
     ? decodeServerFrameV2(Buffer.from(packet.ct, 'base64')) : null;
-  const push = async (match) => decode(await owner.next((packet) => {
+  const push = async (match, timeout = 12000) => decode(await owner.next((packet) => {
     const frame = decode(packet);
     return frame && match(frame);
-  }, 12000));
+  }, timeout));
   const transition = (status, continuation) => push((frame) => frame.type === 'workspace_switch' && frame.status === status && frame.continuation === continuation);
   const confirm = async () => {
     const before = slot.session_id;

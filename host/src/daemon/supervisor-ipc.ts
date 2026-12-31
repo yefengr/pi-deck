@@ -150,7 +150,10 @@ export const managedWorktreeRequestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('create'), name: worktreeSummarySchema.shape.name,
     mode: z.enum(['new-branch', 'existing-branch', 'detached']), branch: gitBranchSchema.optional(),
     baseRef: z.union([z.literal('HEAD'), gitBranchSchema]).optional(), task: worktreeTaskSchema.optional(),
-    sessionName: displayNameSchema.optional(), ...delegationSchema.partial().shape, setupHookBlobId: gitObjectIdSchema.optional() }),
+    moveFiles: z.array(z.string().min(1).max(1024).refine(path => Buffer.byteLength(path) <= 1024 &&
+      !/[\p{Cc}\p{Cf}\p{Cs}\\:]/u.test(path) && path.split('/').every(part => part && part !== '.' && part !== '..'))).min(1).max(32).optional(),
+    sessionName: displayNameSchema.optional(), ...delegationSchema.partial().shape, setupHookBlobId: gitObjectIdSchema.optional() })
+    .refine(req => !req.moveFiles || (req.task && req.mode === 'new-branch' && (req.baseRef ?? 'HEAD') === 'HEAD')),
   z.strictObject({ action: z.literal('remove'), worktreeId: worktreeIdSchema, confirmed: z.literal(true), deleteBranch: z.boolean().optional() }),
 ]) satisfies z.ZodType<ManagedWorktreeRequest>;
 

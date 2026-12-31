@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } fr
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { TransferGit } from '../dist/daemon/worktree-transfer-git.js';
 import { WorktreeGit, worktreeGone, worktreeIdentity } from '../dist/daemon/worktree-git.js';
 
 const signal = new AbortController().signal;
@@ -49,6 +50,39 @@ async function fixture(t) {
   const marker = (tree) => join(git(tree.root, 'rev-parse', '--absolute-git-dir'), 'pi-worktree-manager.json');
   return { api, env, project, repo, home, agentDir, managed, git, create, remove, marker };
 }
+
+test('移交预检：只接受主区授权子目录下未暂存的普通文件，拒绝越界、别名、信任入口及 Git 特殊状态', async t => {
+  const { project, repo, env, git, managed } = await fixture(t);
+  const { cwd } = project;
+  const main = { kind: 'main', root: repo, cwd };
+  const prepare = (paths, workspace = main) => TransferGit.prepare(env, signal, project, workspace, paths);
+  const write = (name, text) => writeFile(join(cwd, name), text);
+  await write('draft', 'new file');
+  await write('tracked', 'tracked original');
+  git(cwd, 'add', 'tracked');
+  git(cwd, 'commit', '-qm', 'tracked');
+  await write('.gitignore', 'ignored\n');
+  await write('ignored', 'ignored');
+  await write('.gitattributes', 'converted filter=custom\n');
+  await write('converted', 'new file');
+  await write('staged', 'local');
+  git(cwd, 'add', 'staged');
+  await symlink(join(cwd, 'draft'), join(cwd, 'link'));
+  await mkdir(join(cwd, 'nested'));
+  git(join(cwd, 'nested'), 'init', '-b', 'inner');
+  await write('nested/file', 'inside');
+  for (const paths of [['../outside'], [join(cwd, 'draft')], ['draft', 'draft'], ['draft', 'Draft'], ['a/../draft'],
+    ['.git/config'], ['.pi/worktree/setup.sh'], ['.pi/extensions/a.ts'], ['AGENTS.override.md'], ['.agents/skills/foo/SKILL.md'],
+    ['tracked'], ['ignored'], ['converted'], ['staged'], ['link'], ['nested/file'], ['nested'], ['missing']]) {
+    await assert.rejects(prepare(paths), paths.join(','));
+  }
+  await assert.rejects(prepare(['draft'], { ...main, kind: 'worktree' }));
+  await rename(join(cwd, 'tracked'), join(cwd, 'renamed'));
+  await assert.rejects(prepare(['renamed']));
+  await assert.rejects(prepare(['tracked']));
+  assert.equal((await prepare(['draft'])).selected[0].source.relative, 'subproject/draft');
+  assert.equal(existsSync(managed), false);
+});
 
 test('授权子目录只读查询不建目录；新分支工作树按真实状态复核，默认保留未合并分支', async (t) => {
   const { api, project, repo, managed, git, create, remove } = await fixture(t);

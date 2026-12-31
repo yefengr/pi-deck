@@ -39,7 +39,12 @@ async function setup(t) {
 test('无 Worker 手动创建、同一请求回查、安全检查、重建隔离和显式删除分支', async (t) => {
   const { f, git, path, project_id, call, input, remove } = await setup(t);
   const id = randomUUID();
+  writeFileSync(join(f.project, 'example'), 'local edits');
+  writeFileSync(join(f.project, 'new'), 'local new file');
   const tree = await call('create_worktree', input, id);
+  assert.equal(readFileSync(join(path, 'example'), 'utf8'), 'test');
+  assert.equal(existsSync(join(path, 'new')), false);
+  assert.equal(readFileSync(join(f.project, 'example'), 'utf8'), 'local edits');
   assert.equal(tree.status, 'idle', JSON.stringify(tree));
   assert.equal(tree.session_count, 0);
   assert.equal(tree.branch, input.worktree.branch);
