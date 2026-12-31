@@ -4,7 +4,7 @@ import { lstat, realpath, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, parse } from 'node:path';
 import { FILE_CHUNK_BYTES, FILE_MAX_BYTES, type AttachmentPreview, type ClientFrame, type FileErrorCode, type FileReference, type ServerFrame } from '@pi-air/protocol/session';
 import { inspectFile } from './content-type.js';
-import { discoverPosterTools } from './poster-tools.js';
+import { discoverPosterTools, type PosterTool } from './poster-tools.js';
 import { canonicalizeDirectory } from '../../daemon/supervisor-paths.js';
 import { assertPublicSource, type PrivateRoots } from './reference.js';
 import { FileAccessError, openSourceFile } from './safe-open.js';
@@ -31,8 +31,9 @@ type Options = {
   maxResources?: number;
   chunkBytes?: number;
 };
-export type PublicationInspection = {
-  sourcePath: string; fileName: string; mimeType: string; byteLength: number; poster?: AttachmentPreview;
+type PublicationPosterInspection = { poster?: AttachmentPreview; missingPosterTool?: PosterTool };
+export type PublicationInspection = PublicationPosterInspection & {
+  sourcePath: string; fileName: string; mimeType: string; byteLength: number;
 };
 export type PublicationInspectionOptions = {
   signal?: AbortSignal;
@@ -439,12 +440,12 @@ export class FileReaderRuntime {
       if (!fileName || fileName.length > 255 || /\p{Cc}/u.test(fileName)) throw new FileAccessError('not_available');
       const byteLength = Number(opened.stat.size);
       const inspection = await this.checked(resource, () => inspectFile(opened.handle, byteLength, fileName));
-      const poster = inspection.mimeType === 'video/mp4' && options
+      const video = inspection.mimeType === 'video/mp4' && options
         ? await this.inspectPoster(resource, path, byteLength, options) : undefined;
       await this.verify(resource);
       if (resource.publication?.extracting) await this.verifyRequestedPath(resource, path);
       await this.checked(resource, () => this.closeHandle(resource));
-      return { sourcePath: opened.path, fileName, mimeType: inspection.mimeType, byteLength, ...(poster && { poster }) };
+      return { sourcePath: opened.path, fileName, mimeType: inspection.mimeType, byteLength, ...video };
     } catch (error) {
       if (error instanceof FileAccessError && error.handle) { resource.handle = error.handle; resource.closeFailed = true; }
       this.invalidate(resource, error instanceof ReaderError ? error.code : errorCode(error));
@@ -458,7 +459,7 @@ export class FileReaderRuntime {
   }
 
   private async inspectPoster(resource: Resource, path: string, byteLength: number,
-    options: NonNullable<PublicationInspectionOptions['poster']>): Promise<AttachmentPreview | undefined> {
+    options: NonNullable<PublicationInspectionOptions['poster']>): Promise<PublicationPosterInspection | undefined> {
     const roots = await this.checked(resource, async () => {
       try {
         return { agentDir: canonicalizeDirectory(options.roots.agentDir, 'permission_denied'), dataRoot: await realpath(options.roots.dataRoot) };
@@ -478,11 +479,13 @@ export class FileReaderRuntime {
     const publication = resource.publication!;
     const signal = publication.abort.signal;
     const tools = await this.checked(resource, () => discoverPosterTools(options.workerPath, options.projectDirs, process.platform, signal));
-    if (!tools.ffmpeg) return undefined;
+    if (!tools.ffmpeg) return tools.missingTool === 'ffmpeg' ? { missingPosterTool: tools.missingTool } : undefined;
     await this.verify(resource);
     await this.verifyRequestedPath(resource, path);
     publication.extracting = true;
-    return this.checked(resource, () => extractVideoPoster(resource.handle!, byteLength, tools, signal));
+    const poster = await this.checked(resource, () => extractVideoPoster(resource.handle!, byteLength, tools, signal));
+    if (!poster) return undefined;
+    return { poster, ...(tools.missingTool === 'ffprobe' && { missingPosterTool: tools.missingTool }) };
   }
 
   async closeWhere(predicate: (scope: FileScope, source?: FileSource) => boolean): Promise<void> {

@@ -1,5 +1,6 @@
 import type { WorktreeSummary } from "@pi-air/protocol/control";
 import { ControlClientError, ControlResponseError } from "@/lib/control/control-client";
+import { messagesFor, type Locale } from "@/lib/i18n";
 
 export function refLabel(tree: WorktreeSummary, en: boolean) {
   return tree.branch ?? `${en ? "Detached HEAD" : "分离 HEAD"} · ${tree.head.slice(0, 12)}`;
@@ -20,7 +21,9 @@ export function removalBlock(tree: WorktreeSummary, en: boolean) {
 }
 
 // 只翻译已知错误码。传输中断不能解释为资源未创建或未删除。
-export function worktreeError(error: unknown, en: boolean) {
+export function worktreeError(error: unknown, locale: Locale) {
+  const en = locale === "en";
+  const checkStatus = en ? "Could not verify the operation. Check the current worktree status." : "无法确认操作完成，请核对工作树状态。";
   if (error instanceof ControlClientError && error.code === "invalid") return en ? "Check the worktree name, branch or commit." : "请检查工作树名称、分支名或提交哈希。";
   if (!(error instanceof ControlResponseError)) return en ? "Result unknown. Check the worktree list and the computer before taking further action." : "操作结果待确认，请先核对工作树列表和电脑上的实际状态，避免重复操作。";
   switch (error.code) {
@@ -33,6 +36,7 @@ export function worktreeError(error: unknown, en: boolean) {
     case "slot_active": return en ? "The worktree is in use." : "工作树正在使用中。";
     case "slot_unknown": return en ? "Instance status is unknown." : "无法确认实例占用情况。";
     case "unauthorized": return en ? "You don’t have access to this project." : "没有该项目的操作权限。";
-    default: return en ? "Could not verify the operation. Check the current worktree status." : "无法确认操作完成，请核对工作树状态。";
+    case "worktree_unavailable": return `${checkStatus}${en ? " " : ""}${messagesFor(locale).workspace.worktreeGitHelp}`;
+    default: return checkStatus;
   }
 }

@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { must } from './air-mac.mjs';
 import { CLI, cliScript, fileSummary, NODE, verifyApp } from './channel-mac-format.mjs';
 import { probeMac } from './channel-mac-probe.mjs';
-import { assertRecoveryIdle, assertStopped, inspectTarget } from './channel-mac-target.mjs';
+import { assertRecoveryIdle, assertStopped, ensureSearchTools, inspectTarget } from './channel-mac-target.mjs';
 import { HostReleaseError } from './release-host.mjs';
 
 const CHANGED = '安装归属或文件已变化，保留现场，请人工核对';
@@ -164,10 +164,13 @@ async function setup(ctx, record) {
   must((await cli('service', 'install', '--managed-manifest', join(appAt(ctx), 'manifest.json'))).installed === true,
     '未确认注册常驻服务');
   save(ctx, record, 'starting');
+  // starting 之后只向前恢复，首批自动恢复的 Worker 启动前就要能找到搜索工具。
+  const notices = ensureSearchTools(ctx);
   must((await cli('service', 'start')).loaded === true, PENDING);
+  return notices;
 }
 
-async function verify(ctx, record) {
+async function verify(ctx, record, notices) {
   const cli = cliAt(ctx, appAt(ctx));
   owned(ctx, record);
   for (let poll = 0; poll < 30; poll++) {
@@ -182,7 +185,7 @@ async function verify(ctx, record) {
         must(after.loaded && after.pid === job.pid && identity(ctx) === record.identity, PENDING);
         save(ctx, record, 'done');
         rmSync(transaction(ctx), { recursive: true });
-        return { relay: status.relay_online, supported: status.relay_supported, git: doctor.git_ok };
+        return { relay: status.relay_online, supported: status.relay_supported, git: doctor.git_ok, notices };
       }
     }
     await ctx.runtime.sleep(1_000);
@@ -202,18 +205,17 @@ export async function resumeMac(ctx, manifest) {
     owned(ctx, record);
     verifyApp(appAt(ctx), manifest);
     await assertRecoveryIdle(ctx);
-    await setup(ctx, record);
-  } else {
-    owned(ctx, record);
-    verifyApp(appAt(ctx), manifest);
-    const current = await inspectTarget(ctx);
-    must(current.kind === 'managed' && isDeepStrictEqual(current.manifest, manifest), PENDING);
-    if (!current.loaded) {
-      await assertStopped(ctx, current);
-      must((await cliAt(ctx, appAt(ctx))('service', 'start')).loaded === true, PENDING);
-    }
+    const notices = await setup(ctx, record);
+    return verify(ctx, record, notices);
   }
-  return verify(ctx, record);
+  owned(ctx, record);
+  verifyApp(appAt(ctx), manifest);
+  const current = await inspectTarget(ctx);
+  must(current.kind === 'managed' && isDeepStrictEqual(current.manifest, manifest), PENDING);
+  if (!current.loaded) await assertStopped(ctx, current);
+  const notices = ensureSearchTools(ctx);
+  if (!current.loaded) must((await cliAt(ctx, appAt(ctx))('service', 'start')).loaded === true, PENDING);
+  return verify(ctx, record, notices);
 }
 
 export async function switchMac(ctx, scratch, source, manifest, prior) {
@@ -224,14 +226,15 @@ export async function switchMac(ctx, scratch, source, manifest, prior) {
   await assertStopped(ctx, prior);
   writeFileSync(join(scratch, 'switch.json'), JSON.stringify({ ...record, phase: 'swap' }), { flag: 'wx', mode: 0o600, flush: true });
   move(scratch, transaction(ctx), ino(scratch));
+  let notices;
   try {
     swap(ctx, record);
     save(ctx, record, 'setup');
-    await setup(ctx, record);
+    notices = await setup(ctx, record);
   } catch {
     if (record.phase === 'starting' || record.kind === 'new') throw new HostReleaseError(PENDING);
     try { await restore(ctx, record); } catch { throw new HostReleaseError(PENDING); }
     throw new HostReleaseError('切换未完成，已恢复旧程序和入口，保留停机状态。核对后可用原 CLI 启动。');
   }
-  return verify(ctx, record);
+  return verify(ctx, record, notices);
 }

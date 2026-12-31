@@ -22,7 +22,8 @@ const inputProps = { className: "pwa-input pwa-field", autoComplete: "off", auto
 const MAX_BRANCH_LENGTH = 240;
 
 export function WorktreeCreateDialog({ opened, client, projectId, page, onClose, onExited, onComplete }: CreateProps) {
-  const en = useI18n().locale === "en";
+  const { locale } = useI18n();
+  const en = locale === "en";
   const [name, setName] = useState("");
   const [base, setBase] = useState("main");
   const [mode, setMode] = useState<WorktreeCreate["mode"]>("new-branch");
@@ -71,7 +72,7 @@ export function WorktreeCreateDialog({ opened, client, projectId, page, onClose,
     try {
       result = await client.createWorktree(projectId, worktree);
     } catch (cause) {
-      result = worktreeError(cause, en);
+      result = worktreeError(cause, locale);
     }
     finish();
   };

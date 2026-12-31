@@ -7,9 +7,10 @@ import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { parseSessionEntries, SessionManager } from '@earendil-works/pi-coding-agent';
-import { ATTACHMENT_PREVIEW_MAX_BYTES, decodeServerFrameV2, publishedFileFromEvent } from '@pi-air/protocol/session';
+import { ATTACHMENT_PREVIEW_MAX_BYTES, MAX_ID_CHARS, decodeServerFrameV2, publishedFileFromEvent } from '@pi-air/protocol/session';
 import { TimelineHistoryPager } from '../dist/worker/timeline/history.js';
 import { TimelineRuntime } from '../dist/worker/timeline/runtime.js';
+import { sessionToolDetails } from '../dist/worker/timeline/tool_detail_source.js';
 import { createPublishFileTool } from '../dist/worker/files/publish-tool.js';
 import { SERVICE_PATH } from '../dist/daemon/environment.js';
 import { discoverPosterTools } from '../dist/worker/files/poster-tools.js';
@@ -19,6 +20,8 @@ import { extractVideoPoster } from '../dist/worker/files/video-poster.js';
 
 const JPEG = '/9j/4AAQSkZJRgABAgAAAQABAAD//gAPTGF2YzYzLjEuMTAxAP/bAEMACAQEBAQEBQUFBQUFBgYGBgYGBgYGBgYGBgcHBwgICAcHBwYGBwcICAgICQkJCAgICAkJCgoKDAwLCw4ODhERFP/EAEwAAQEAAAAAAAAAAAAAAAAAAAAHAQEBAAAAAAAAAAAAAAAAAAAFBxABAAAAAAAAAAAAAAAAAAAAABEBAAAAAAAAAAAAAAAAAAAAAP/AABEIAAgAEAMBIgACEQADEQD/2gAMAwEAAhEDEQA/AI4Av4p//9k=';
 const EMIT_JPEG = `process.stdout.write(Buffer.from(${JSON.stringify(JPEG)}, 'base64'));`;
+const COVER_NOTICE = '未找到可用的 ffmpeg，已省略封面';
+const DURATION_NOTICE = '未找到可用的 ffprobe，已省略时长';
 
 async function fixture(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'air-video-')));
@@ -43,9 +46,18 @@ function sample(path, root, video, width, height, faststart) {
     ...(faststart ? ['-movflags', '+faststart'] : []), video]);
 }
 
+function paddedPoster(extra = 0) {
+  const original = Buffer.from(JPEG, 'base64');
+  // 合法 JPEG COM 段将真实样本补至边界。
+  const padding = Buffer.alloc(ATTACHMENT_PREVIEW_MAX_BYTES + extra - original.length);
+  padding.writeUInt16BE(0xfffe);
+  padding.writeUInt16BE(padding.length - 2, 2);
+  const jpeg = Buffer.concat([original.subarray(0, 2), padding, original.subarray(2)]);
+  return { mime_type: 'image/jpeg', width: 16, height: 8, byte_length: jpeg.length, data: jpeg.toString('base64') };
+}
+
 test('maximum JPEG survives confirmed native publication and history; oversized preview drops only the poster', async t => {
   const { project, agentDir } = await fixture(t);
-  const original = Buffer.from(JPEG, 'base64');
   const fileName = 'portrait.mp4';
   const path = join(project, fileName);
   for (const extra of [0, 1]) {
@@ -53,12 +65,7 @@ test('maximum JPEG survives confirmed native publication and history; oversized 
     const call = 'video-call';
     manager.appendMessage({ role: 'assistant', content: [{ type: 'toolCall', name: 'publish_file', id: call, arguments: { path } }],
       stopReason: 'toolUse', api: 'probe', provider: 'demo', model: 'demo', timestamp: 100 });
-    // 合法 JPEG COM 段将真实样本补至边界。
-    const padding = Buffer.alloc(ATTACHMENT_PREVIEW_MAX_BYTES + extra - original.length);
-    padding.writeUInt16BE(0xfffe);
-    padding.writeUInt16BE(padding.length - 2, 2);
-    const jpeg = Buffer.concat([original.subarray(0, 2), padding, original.subarray(2)]);
-    const poster = { mime_type: 'image/jpeg', width: 16, height: 8, duration_ms: 123, byte_length: jpeg.length, data: jpeg.toString('base64') };
+    const poster = { ...paddedPoster(extra), duration_ms: 123 };
     const publish = createPublishFileTool({ getManager: () => manager, isCurrent: () => true, getGeneration: () => 1, getGroupId: () => 'demo',
       inspect: async () => ({ sourcePath: path, fileName, mimeType: 'video/mp4', byteLength: 200000, poster }) });
     const result = await publish.execute(call, { path }, undefined, undefined, { cwd: project, sessionManager: manager });
@@ -75,6 +82,28 @@ test('maximum JPEG survives confirmed native publication and history; oversized 
     assert.deepEqual(file.poster, extra ? undefined : poster);
     assert.ok(!JSON.stringify(events).includes(project));
   }
+});
+
+test('encoded publication budget drops the cover and its missing duration notice together', async t => {
+  const { project } = await fixture(t);
+  const path = join(project, 'session.jsonl');
+  await writeFile(path, '{}\n');
+  // 用符合协议 schema 的转义字符把投影事件推过 wire 预算，封面本身仍符合大小限制。
+  const longId = '\0'.repeat(MAX_ID_CHARS);
+  let data;
+  const manager = { getSessionId: () => longId, getSessionFile: () => path, isPersisted: () => true,
+    getLeafId: () => longId, appendCustomEntry: (_type, entry) => { data = entry; return 'pub'; } };
+  const poster = paddedPoster();
+  let fileName = 'clip.mp4';
+  const publish = createPublishFileTool({ getManager: () => manager, isCurrent: () => true, getGeneration: () => 1, getGroupId: () => longId,
+    inspect: async () => ({ sourcePath: path, fileName, mimeType: 'video/mp4', byteLength: 200000, poster, missingPosterTool: 'ffprobe' }) });
+  const deliver = () => publish.execute(longId, { path }, undefined, undefined, { cwd: project, sessionManager: manager });
+  assert.ok((await deliver()).content[0].text.endsWith(DURATION_NOTICE));
+  assert.deepEqual(data.poster, poster);
+  fileName = '\ud800'.repeat(255);
+  const result = await deliver();
+  assert.equal(data.poster, undefined);
+  assert.equal(result.content[0].text, `已发布文件引用：${fileName} · video/mp4 · 200000 B`);
 });
 
 async function waitForPid(marker) {
@@ -105,13 +134,22 @@ test('discovery ignores blank, relative, project and symlinked project entries, 
   const missing = await discoverPosterTools(`:bin:${projectBin}:${join(root, 'alias')}:${tools}`, [project], 'linux');
   assert.equal(missing.ffmpeg, undefined);
   assert.equal(missing.ffprobe, undefined);
+  assert.equal(missing.missingTool, undefined);
   await rm(join(tools, 'ffmpeg'));
+  assert.deepEqual(await discoverPosterTools(tools, [project], 'linux'), { missingTool: 'ffmpeg' });
   await writeFile(join(tools, 'ffmpeg'), 'not executable', { mode: 0o600 });
-  assert.equal((await discoverPosterTools(tools, [project], 'linux')).ffmpeg, undefined);
+  assert.deepEqual(await discoverPosterTools(tools, [project], 'linux'), {});
   await rm(join(tools, 'ffmpeg'));
   const configured = await tool(tools, 'ffmpeg', EMIT_JPEG);
-  assert.equal((await discoverPosterTools(`${projectBin}:${tools}`, [project], 'linux')).ffmpeg, configured);
-  assert.equal((await discoverPosterTools('', [project], 'linux')).ffmpeg, undefined);
+  assert.deepEqual(await discoverPosterTools(`${projectBin}:${tools}`, [project], 'linux'), { ffmpeg: configured, missingTool: 'ffprobe' });
+  assert.deepEqual(await discoverPosterTools('', [project], 'linux'), { missingTool: 'ffmpeg' });
+  for (const roots of [[], ['relative'], [project, join(project, 'missing')], [configured]]) {
+    assert.equal((await discoverPosterTools(tools, roots, 'linux')).missingTool, undefined);
+  }
+  const abort = new AbortController();
+  const searching = discoverPosterTools(tools, [project], 'linux', abort.signal);
+  abort.abort();
+  assert.deepEqual(await searching, {});
   if (process.platform === 'darwin') {
     const defaults = await discoverPosterTools(SERVICE_PATH, [project]);
     if (defaults.ffmpeg) {
@@ -214,6 +252,54 @@ test('the two processes share a deadline, and timeout or abort waits for the chi
   }
 });
 
+test('confirmed missing video tools are shown once in native tool details, not in the publication record', async t => {
+  // 不受运行测试的 Mac 是否已装 Homebrew 工具影响；命令发现和执行仍走真实文件系统及子进程。
+  t.mock.property(process, 'platform', 'linux');
+  const { tools, project, agentDir, dataRoot } = await fixture(t);
+  const fileName = 'clip.mp4';
+  const path = join(project, fileName);
+  await copyFile(new URL('../../pwa/src/test/fixtures/320x180.mp4', import.meta.url), path);
+  const byteLength = (await readFile(path)).length;
+  const poster = { roots: { agentDir, dataRoot }, workerPath: tools, projectDirs: [project] };
+  const reader = new FileReaderRuntime({ isCurrent: () => false, resolve: () => null });
+  t.after(() => reader.dispose());
+  const deliver = async ({ hasCover = false, notice, options = { poster } } = {}) => {
+    const manager = SessionManager.create(project, agentDir);
+    const call = 'video-call';
+    const entry = manager.appendMessage({ role: 'assistant', content: [{ type: 'toolCall', name: 'publish_file', id: call, arguments: { path } }],
+      stopReason: 'toolUse', api: 'probe', provider: 'demo', model: 'demo', timestamp: 100 });
+    const publish = createPublishFileTool({ getManager: () => manager, isCurrent: () => true, getGeneration: () => 1, getGroupId: () => 'demo',
+      inspect: (file, signal) => reader.inspectForPublication(file, { ...options, signal }) });
+    const result = await publish.execute(call, { path }, undefined, undefined, { cwd: project, sessionManager: manager });
+    const text = `已发布文件引用：${fileName} · video/mp4 · ${byteLength} B${notice ? `\n${notice}` : ''}`;
+    assert.deepEqual(result.content, [{ type: 'text', text }]);
+    const id = result.details.publication_id;
+    assert.deepEqual(result.details, { publication_id: id });
+    manager.appendMessage({ role: 'toolResult', toolCallId: call, toolName: 'publish_file', ...result, isError: false, timestamp: 101 });
+    const reopened = SessionManager.open(manager.getSessionFile());
+    const details = sessionToolDetails(reopened, { call_entry_id: entry, tool_call_id: call }).content;
+    assert.deepEqual(details.args, {});
+    assert.deepEqual(details.result, result.content);
+    const publication = new TimelineRuntime(parseSessionEntries).recover(reopened).find(event => event.event_id === id);
+    assert.deepEqual(publication.payload.data, { file_name: fileName, mime_type: 'video/mp4', byte_length: byteLength, tool_call_id: call,
+      ...(hasCover && { poster: { mime_type: 'image/jpeg', width: 16, height: 8, byte_length: Buffer.from(JPEG, 'base64').length, data: JPEG } }) });
+  };
+  await deliver({ notice: COVER_NOTICE });
+  await deliver({ options: {} });
+  await deliver({ options: { poster: { ...poster, projectDirs: [join(project, 'unknown')] } } });
+  const decoder = await tool(tools, 'ffmpeg', EMIT_JPEG);
+  await deliver({ hasCover: true, notice: DURATION_NOTICE });
+  const probe = join(tools, 'ffprobe');
+  await writeFile(probe, 'not executable', { mode: 0o600 });
+  await deliver({ hasCover: true });
+  await rm(probe);
+  await tool(tools, 'ffprobe', 'setInterval(() => {}, 500);');
+  await deliver({ hasCover: true });
+  await Promise.all([rm(decoder), rm(probe)]);
+  await tool(tools, 'ffmpeg', 'process.exit(5);');
+  await deliver();
+});
+
 test('publication inspection excludes private aliases and rejects changed or cancelled video instead of returning a poster', async t => {
   const { root, tools, project, agentDir, dataRoot } = await fixture(t);
   const input = join(project, 'reference.mp4');
@@ -238,6 +324,7 @@ test('publication inspection excludes private aliases and rejects changed or can
     const inspected = await reader.inspectForPublication(path, { poster });
     assert.equal(inspected.mimeType, path === nonVideo ? 'text/plain' : 'video/mp4');
     assert.equal(inspected.poster, undefined);
+    assert.equal(inspected.missingPosterTool, undefined);
     await assert.rejects(readFile(marker), { code: 'ENOENT' });
   }
 

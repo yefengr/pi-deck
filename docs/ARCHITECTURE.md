@@ -41,6 +41,8 @@ Browser / iOS PWA  <-- WSS (v4 outer + v2 control / v2 session) -->  Relay (无�
 
 CLI 在加载 Pi SDK 和依赖它的扩展前绑定 Air 的 `PI_CODING_AGENT_DIR`；会话 Worker、冷查询与额度线程使用同一 agent 目录。会话目录和 SDK 装配不依赖继承的路径覆盖，`PI_AIR_DATA_ROOT` 和附件根从实际 Store 派生。本机扩展管理在打开 Store 或 socket 前分发给锁定版 SDK，只允许操作 Air 的个人资源。会话仍按授权与 Pi 原生路径加载项目资源、通用扩展和共享技能，不把第三方扩展视为受沙箱保护。
 
+Mac 离线包将 `rg`、`fd` 及许可放在 `app/runtime/search/`，跟随程序整体切换。安装事务进入只向前恢复的 `starting` 阶段后、启动服务前，才给默认 `agent/bin/` 补缺失的相对软链接；不替换已有个人文件。Worker 不额外查找、下载或改写 PATH，沿用 [Pi SDK 的搜索顺序](../host/README.md#会话内搜索)。
+
 ### 多版本站点与连接归属
 
 多版本模式使用单一同源入口。站点按代次发布 `/releases/catalog.json`，记录渠道产品版本与各组件构建的对应关系。`@pi-air/protocol/release` 负责目录校验和选路。安装包由公开源码仓库的 GitHub Releases 托管。`downloads` 将 Host 构建和渠道绑定到首次承载两架构 ZIP 的产品版本、源码提交及文件摘要和大小。PWA 按受信仓库与这些字段派生直链，不从目录接受任意 URL。站点不保存安装包、GitHub 凭据或电脑配对信息，不按渠道复制设备注册表。相同 Relay 构建复用同一个实例；不同构建之间不转发。RC.2 的根地址服务在迁移时独立保留，协议不混用。

@@ -1,6 +1,6 @@
 import type { ProjectSummary, SlotSummary, WorktreePage, WorktreeSummary } from "@pi-air/protocol/control";
 import { useState } from "react";
-import type { ControlClient } from "@/lib/control/control-client";
+import { ControlResponseError, type ControlClient } from "@/lib/control/control-client";
 
 /** 同一标签可能复用 channelId，读结果、弹窗授权和写回执仍须绑定实际控制客户端。 */
 export function useWorktreeScope(client: ControlClient | null) {
@@ -42,8 +42,14 @@ export async function readWorktrees(client: Pick<CatalogClient, "listWorktrees">
   return { items, ...(hook ? { setup_hook_blob_id: hook } : {}) };
 }
 
+export function isWorktreeUnavailable(error: unknown) {
+  return error instanceof ControlResponseError && error.code === "worktree_unavailable";
+}
+
 export type WorktreeCatalog = {
-  groups: { project: ProjectSummary; trees: WorktreeSummary[] | null }[];
+  groups: ({ project: ProjectSummary } & (
+    { trees: WorktreeSummary[] } | { trees: null; unavailable?: true }
+  ))[];
   slots: SlotSummary[] | null;
 };
 
@@ -55,9 +61,14 @@ export async function readWorktreeCatalog(client: CatalogClient, signal: AbortSi
   const groups: WorktreeCatalog["groups"] = [];
   // 授权项目可能不是 Git 仓库。逐个读取，避免耗尽控制通道并发预算。
   for (const project of projects) {
-    const page = await readWorktrees(client, project.project_id, signal).catch(() => null);
-    signal.throwIfAborted();
-    if (!page || page.items.length) groups.push({ project, trees: page?.items ?? null });
+    try {
+      const page = await readWorktrees(client, project.project_id, signal);
+      signal.throwIfAborted();
+      if (page.items.length) groups.push({ project, trees: page.items });
+    } catch (error) {
+      signal.throwIfAborted();
+      groups.push({ project, trees: null, ...(isWorktreeUnavailable(error) ? { unavailable: true } : {}) });
+    }
   }
   return { groups, slots };
 }

@@ -131,9 +131,9 @@ sceneTest("mobile", "移动端新会话可选择在线目标，离线电脑不�
   await captureScene("mobile-new-session-target", { settleSelector: ".pwa-chat-target-panel:not([inert])" });
 });
 
-async function openWorktreeScene(layout: SceneLayout) {
+async function openWorktreeScene(layout: SceneLayout, worktreeUnavailable?: RelaySceneOptions["worktreeUnavailable"]) {
   const mobile = layout === "mobile";
-  const relay = await mountApp(layout, { ...worktreeSceneOptions(mobile), dark: mobile });
+  const relay = await mountApp(layout, { ...worktreeSceneOptions(mobile), dark: mobile, worktreeUnavailable });
   const navigation = mobile ? await openMobileNavigation() : desktopNavigation();
   await navigation.getByTestId("chat-new").click();
   if (mobile) await expect.element(navigation).not.toBeInTheDocument();
@@ -142,6 +142,17 @@ async function openWorktreeScene(layout: SceneLayout) {
   await page.getByTestId("chat-computer").filter({ hasText: DEMO_MAC.nickname! }).click();
   await expectLaunchModel(relay, DEMO_PROJECT_ID);
   return relay;
+}
+
+async function openWorktreeManagement(layout: SceneLayout) {
+  const state = history.state;
+  onTestFinished(() => history.replaceState(state, ""));
+  const navigation = layout === "mobile" ? await openMobileNavigation() : desktopNavigation();
+  await navigation.getByRole("button", { name: copy.navigation.openSettings, exact: true }).click();
+  await page.getByTestId("settings-worktrees").click();
+  await expect.element(page.getByRole("heading", { name: copy.workspace.manageWorktrees })).toBeVisible();
+  await page.getByRole("combobox", { name: copy.chat.filterComputers }).selectOptions(DEMO_MAC.deviceId);
+  return page.getByRole("main", { name: copy.workspace.manageWorktrees });
 }
 
 for (const layout of ["desktop", "mobile"] as const) {
@@ -188,15 +199,8 @@ for (const layout of ["desktop", "mobile"] as const) {
 
   sceneTest(layout, `${layout} 工作树管理分组与删除确认`, async () => {
     const relay = await openWorktreeScene(layout);
-    const state = history.state;
-    onTestFinished(() => history.replaceState(state, ""));
-    const navigation = mobile ? await openMobileNavigation() : desktopNavigation();
-    await navigation.getByRole("button", { name: copy.navigation.openSettings, exact: true }).click();
-    await page.getByTestId("settings-worktrees").click();
-    await expect.element(page.getByRole("heading", { name: copy.workspace.manageWorktrees })).toBeVisible();
-    await page.getByRole("combobox", { name: copy.chat.filterComputers }).selectOptions(DEMO_MAC.deviceId);
-    await expect.element(page.getByRole("heading", { name: EXTRA_PROJECT })).toBeVisible();
-    const management = page.getByRole("main", { name: copy.workspace.manageWorktrees });
+    const management = await openWorktreeManagement(layout);
+    await expect.element(management.getByRole("heading", { name: EXTRA_PROJECT })).toBeVisible();
     await management.getByRole("button", { name: /ui-controls.*使用中/ }).click();
     await expect.element(management.getByText(RUNNING_PI, { exact: true })).toBeVisible();
     const busyRemove = management.getByRole("button", { name: "删除工作树", exact: true });
@@ -221,6 +225,64 @@ for (const layout of ["desktop", "mobile"] as const) {
     noStartOrResume(relay);
     if (mobile) await captureScene("mobile-worktree-remove", { settleSelector: ".pwa-confirm-dialog" });
     else await captureScene("desktop-worktree-remove", { settleSelector: ".pwa-confirm-dialog" });
+  });
+
+  sceneTest(layout, `${layout} 工作树读取错误的 Git 排查提示`, async () => {
+    const relay = await openWorktreeScene(layout, { list: DEMO_PROJECT_ID });
+    const picker = page.getByTestId("chat-target-worktree");
+    await picker.click();
+    const menu = page.getByRole("menu");
+    const status = menu.getByRole("status");
+    await expect.element(status).toHaveTextContent(copy.workspace.worktreeGitHelp);
+    await expect.poll(() => {
+      const title = status.element();
+      const range = document.createRange();
+      range.selectNodeContents(title);
+      return Array.from(range.getClientRects()).every(({ left, right }) => left >= 0 && right <= innerWidth);
+    }).toBe(true);
+    await expect.element(menu.getByRole("menuitem", { name: "新建工作树" })).toBeDisabled();
+    const settle = { settleSelector: ".pwa-chat-target-panel:not([inert])" };
+    if (mobile) await captureScene("mobile-worktree-picker-unavailable", settle);
+    else await captureScene("desktop-worktree-picker-unavailable", settle);
+    await menu.getByRole("menuitem", { name: "主工作区" }).click();
+    await expect.element(menu).not.toBeInTheDocument();
+
+    const management = await openWorktreeManagement(layout);
+    await expect.element(management.getByRole("status").filter({ hasText: copy.workspace.worktreeGitHelp })).toBeVisible();
+    await expect.element(management.getByRole("button", { name: /preview-docs/ })).toBeVisible();
+    if (mobile) await captureScene("mobile-worktree-management-unavailable");
+    else await captureScene("desktop-worktree-management-unavailable");
+    noStartOrResume(relay);
+  });
+
+  sceneTest(layout, `${layout} 工作树写入错误的 Git 排查提示`, async () => {
+    const relay = await openWorktreeScene(layout, { create: true, remove: true });
+    await page.getByTestId("chat-target-worktree").click();
+    await page.getByRole("menuitem", { name: "新建工作树" }).click();
+    const create = page.getByRole("dialog", { name: "新建工作树" });
+    await create.getByRole("textbox", { name: "工作树名称" }).fill("pwa-search");
+    if (mobile) await create.getByRole("checkbox").click();
+    const submit = create.getByRole("button", { name: "创建并选中" });
+    await submit.click();
+    await expect.element(create.getByRole("alert")).toHaveTextContent(copy.workspace.worktreeGitHelp);
+    await expect.element(submit).toBeDisabled();
+    const settle = { settleSelector: ".pwa-confirm-dialog" };
+    if (mobile) await captureScene("mobile-worktree-create-unavailable", settle);
+    else await captureScene("desktop-worktree-create-unavailable", settle);
+    await create.getByRole("button", { name: copy.common.cancel, exact: true }).click();
+    await expect.element(create).not.toBeInTheDocument();
+
+    const management = await openWorktreeManagement(layout);
+    await management.getByRole("button", { name: /form-layout.*空闲/ }).click();
+    await management.getByRole("button", { name: "删除工作树", exact: true }).click();
+    const remove = page.getByRole("dialog", { name: "删除工作树？" });
+    await remove.getByRole("button", { name: "删除工作树", exact: true }).click();
+    await expect.element(remove).not.toBeInTheDocument();
+    await expect.element(management.getByRole("alert")).toHaveTextContent(copy.workspace.worktreeGitHelp);
+    await expect.element(management.getByRole("button", { name: "刷新工作树", exact: true })).not.toHaveAttribute("aria-disabled", "true");
+    if (mobile) await captureScene("mobile-worktree-remove-unavailable");
+    else await captureScene("desktop-worktree-remove-unavailable");
+    noStartOrResume(relay);
   });
 }
 

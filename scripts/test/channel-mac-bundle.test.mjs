@@ -5,16 +5,22 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { wrapMacCore } from '../lib/channel-mac-bundle.mjs';
-import { CLI, cliScript, fileSummary, indexFiles, INSTALL_FILES, NODE, SITE, verifyApp, WORKER } from '../lib/channel-mac-format.mjs';
+import { CLI, cliScript, fileSummary, indexFiles, INSTALL_FILES, NODE, readManifest, SEARCH_TOOLS, SITE, verifyApp, WORKER } from '../lib/channel-mac-format.mjs';
 import { targetContext } from '../channel-install.mjs';
 
-function files(t) {
+function files(t, legacy = false) {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "mac 'zip-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const app = join(dir, 'app');
   for (const path of [NODE, CLI, WORKER, 'host/package.json', 'host/LICENSE', 'host/Pi-LICENSE', 'runtime/LICENSE']) {
     mkdirSync(dirname(join(app, path)), { recursive: true });
     writeFileSync(join(app, path), path, { mode: path === NODE ? 0o700 : 0o600 });
+  }
+  for (const { path, licenses } of SEARCH_TOOLS) {
+    const dir = join(app, dirname(path));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(app, path), path, { mode: 0o700 });
+    for (const name of licenses) writeFileSync(join(dir, name), name, { mode: 0o600 });
   }
   const installer = INSTALL_FILES.map(name => {
     const path = join(dir, name);
@@ -24,7 +30,12 @@ function files(t) {
   });
   const core = { schema: 1, data: 1, build: 18, site: SITE, arch: process.arch };
   const index = join(app, 'files.json');
-  writeFileSync(index, JSON.stringify({ core, installer, app: indexFiles(app) }));
+  let entries = indexFiles(app);
+  if (legacy) {
+    rmSync(join(app, 'runtime/search'), { recursive: true });
+    entries = entries.filter(([path]) => !path.startsWith('runtime/search/'));
+  }
+  writeFileSync(index, JSON.stringify({ core, installer, app: entries }));
   const manifest = { ...core, files: fileSummary(index).sha256, channel: 'preview' };
   return { dir, app, manifest };
 }
@@ -49,6 +60,25 @@ test('同一核心 ZIP 可确定性生成两个渠道包，拒绝错构建、摘
     execFileSync('/usr/bin/unzip', ['-qq', file, '-d', target]);
     assert.deepEqual(verifyApp(join(target, 'app'), undefined, true), { ...manifest, channel });
   }
+});
+
+test('旧核心仍可原样换渠道，但不能作为新版安装源；旧的已装清单仍可识别', t => {
+  const { dir, manifest } = files(t, true);
+  const source = join(dir, 'legacy-core.zip');
+  execFileSync('/usr/bin/zip', ['-q', '-X', '-r', source, 'app', ...INSTALL_FILES], { cwd: dir });
+  const expected = fileSummary(source);
+  const output = join(dir, 'stable.zip');
+  wrapMacCore({ source, expected, build: manifest.build, arch: manifest.arch, channel: 'stable', output });
+  assert.deepEqual(fileSummary(source), expected);
+  const list = zip => execFileSync('/usr/bin/unzip', ['-Z1', zip], { encoding: 'utf8' }).trimEnd().split('\n');
+  assert.deepEqual(list(output), [...list(source), 'app/manifest.json']);
+  const payload = zip => execFileSync('/usr/bin/unzip', ['-p', zip, ...list(source).filter(name => !name.endsWith('/'))]);
+  assert.deepEqual(payload(output), payload(source));
+  const target = join(dir, 'legacy');
+  execFileSync('/usr/bin/unzip', ['-qq', output, '-d', target]);
+  const app = join(target, 'app');
+  assert.deepEqual(readManifest(app), { ...manifest, channel: 'stable' });
+  assert.throws(() => verifyApp(app, undefined, true));
 });
 
 test('离线包不跟随链接或目录外读取，识别文件内容、权限与外层脚本篡改', t => {
@@ -81,6 +111,29 @@ test('离线包不跟随链接或目录外读取，识别文件内容、权限�
   writeFileSync(join(app, WORKER), 'edited');
   assert.throws(read);
   writeFileSync(join(app, WORKER), WORKER);
+  for (const { path, licenses } of SEARCH_TOOLS) {
+    const program = join(app, path);
+    for (const mode of [0o600, 0o755]) {
+      chmodSync(program, mode);
+      assert.throws(() => indexFiles(app));
+    }
+    chmodSync(program, 0o700);
+    writeFileSync(program, 'modified search binary');
+    assert.throws(read);
+    writeFileSync(program, path);
+    for (const name of licenses) {
+      const file = join(dirname(program), name);
+      rmSync(file);
+      assert.throws(() => indexFiles(app));
+      writeFileSync(file, 'modified license', { mode: 0o600 });
+      assert.throws(read);
+      writeFileSync(file, name);
+      chmodSync(file, 0o700);
+      assert.throws(() => indexFiles(app));
+      chmodSync(file, 0o600);
+    }
+    assert.deepEqual(read(), manifest);
+  }
   writeFileSync(join(dir, 'install.command'), 'edited');
   assert.throws(read);
   assert.deepEqual(verifyApp(app, manifest), manifest);

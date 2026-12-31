@@ -1,5 +1,7 @@
 import { en, type Messages } from "./en";
 
+const worktreeGitHelp = "请确认项目是 Git 仓库，并检查 Git 和工作树路径。";
+
 // 简体中文界面文案；结构由 Messages 类型约束，与 en.ts 保持一致。
 export const zh: Messages = {
   common: {
@@ -238,7 +240,7 @@ export const zh: Messages = {
       worktree_unsafe: "无法确认工作树可安全操作。",
       worktree_setup_required: "请先审查并批准工作树初始化脚本。",
       worktree_setup_failed: "工作树初始化失败，请检查工作树。",
-      worktree_unavailable: "工作树不可用，请重新选择。",
+      worktree_unavailable: `工作树不可用。${worktreeGitHelp}核对后请重新选择。`,
       worktree_conflict: "工作树状态已变化，请重新选择。",
       capacity: "这台电脑暂时无法接收更多操作，请稍后重试。",
       runtime_error: "这台电脑处理请求时出错；启动与恢复不会自动重发。",
@@ -279,6 +281,7 @@ export const zh: Messages = {
     switching: "正在切换工作区…",
     unavailable: "工作区目录不可用，历史记录仅供阅读。",
     manageWorktrees: "工作树管理",
+    worktreeGitHelp,
     reselectWorktree: "工作树状态已变化，草稿已保留，请重新选择工作区。",
     worktreeInUse: "工作树正在使用中，草稿已保留，请重新选择工作区。",
     worktreeBusy: "工作树正由其他会话使用，仅可查看历史记录",

@@ -40,7 +40,7 @@ function isolated(t) {
     assert.equal(readFileSync(join(cwd, '.pi', 'settings.json'), 'utf8'), projectConfig);
     return code === 0 ? result.stdout : JSON.parse(result.stderr).error;
   };
-  return { home, agent, host, root, call };
+  return { home, agent, host, root, call, env, cwd };
 }
 
 test('先维护扩展再初始化：只写 Air，配对身份可复用，旧证明域不通过', t => {
@@ -73,6 +73,44 @@ test('先维护扩展再初始化：只写 Air，配对身份可复用，旧证�
   assert.deepEqual(json(path), record);
   assert.equal(readFileSync(trustPath, 'utf8'), trust);
   assert.equal(existsSync(join(agent, 'sessions')), false);
+});
+
+test('扩展安装只要求实际使用的外部命令，原生错误指出缺失命令且不影响本地来源', t => {
+  const { home, agent, call, env, cwd } = isolated(t);
+  env.PATH = join(home, 'empty-bin');
+  mkdirSync(env.PATH);
+  call(0, 'install', './pkg');
+  for (const [source, command] of [['git:github.com/example/test', 'git'], ['npm:air-fixture', 'npm'], ['npm:air-fixture', 'pnpm']]) {
+    const settings = join(agent, 'settings.json');
+    if (command === 'pnpm') writeFileSync(settings, JSON.stringify({ ...json(settings), npmCommand: ['pnpm'] }));
+    const result = spawnSync(process.execPath, [cli, 'install', source], { cwd, env, encoding: 'utf8', timeout: 30_000 });
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(result.stderr.includes(`spawn ${command} ENOENT`), result.stderr);
+    assert.ok(!json(settings).packages.includes(source));
+  }
+});
+
+test('扩展命令已找到时保留开发工具、认证、网络或安装脚本的具体失败原因', t => {
+  const { home, agent, call, env, cwd } = isolated(t);
+  env.PATH = join(home, 'fake-bin');
+  mkdirSync(env.PATH);
+  call(0, 'install', './pkg');
+  const settings = join(agent, 'settings.json');
+  const before = json(settings);
+  for (const [command, reason] of [
+    ['git', 'xcode-select: note: No developer tools were found'],
+    ['git', 'fatal: Authentication failed'],
+    ['npm', 'npm error code ENETUNREACH'],
+    ['npm', 'npm error postinstall script failed'],
+  ]) {
+    writeFileSync(join(env.PATH, command), `#!/bin/sh\necho '${reason}' >&2\nexit 1\n`, { mode: 0o700 });
+    const source = command === 'git' ? 'git:github.com/example/test' : 'npm:air-fixture';
+    const result = spawnSync(process.execPath, [cli, 'install', source], { cwd, env, encoding: 'utf8', timeout: 30_000 });
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(result.stderr.includes(reason), result.stderr);
+    assert.doesNotMatch(result.stderr, /spawn .* ENOENT/u);
+    assert.deepEqual(json(settings), before);
+  }
 });
 
 test('扩展入口拒绝自更新、作用域和未知参数，帮助与错误不创建环境', t => {

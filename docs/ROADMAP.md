@@ -3,7 +3,7 @@
 本文是 Pi Air **已确认开发事项的唯一项目级状态来源**。候选事项见 [BACKLOG](BACKLOG.md)，详细实施步骤与验收标准见对应的活跃或归档方案，系统基线见 [ARCHITECTURE](ARCHITECTURE.md)。
 
 > 状态枚举：`待开始` · `进行中` · `阻塞` · `已完成` · `已取消`
-> 更新日期：2026-12-30 · [Preview `1.0.0-rc.8`](https://github.com/yefengr/pi-deck/releases/tag/air-v1.0.0-rc.8)（PWA #4、Relay #1、Host #6，Pi SDK `1.10.0`）
+> 更新日期：2026-12-31 · [Preview `1.0.0-rc.8`](https://github.com/yefengr/pi-deck/releases/tag/air-v1.0.0-rc.8)（PWA #4、Relay #1、Host #6，Pi SDK `1.10.0`）
 >
 > **产品定位与收敛阶段**：Pi Air 定位为**基于 Pi 的简洁、可控、跨电脑 Agent 主力图形端**（桌面支持独立应用形态，平等接入本机与远程电脑，兼容手机）。保持克制与专注，只做 Agent 交互本身，**不做** Git 管理、文本编辑、文件树浏览、内置终端或全能 IDE。当前已基本达成替代终端的目标，正式进入**收敛与长期维护期**：完成下表收口项后原则上封板，不再追平 Pi TUI 全功能或对标 Codex 持续扩张。
 >
@@ -26,7 +26,6 @@ W30 日常试用持续进行，其余事项按表内顺序推进，具体开工�
 | W9 | PWA 全场景滚动条与界面小样式统一 | P2 | 待开始 | [滚动条统一方案](plans/active/20261211-pwa-scrollbar-unification.md)，并涵括「弱化上下文压缩标识」与「统一空状态垂直对齐」 |
 | W22 | 代码与架构瘦身 | P2 | 待开始 | 梳理重复实现、复杂依赖和不必要的抽象，提升核心模块的可读性与长期可控维护性 |
 | M8 | Preview 发布提速与测试稳定性 | P2 | 待开始 | 承接 [M7 未达标的耗时目标](plans/completed/20261228-air-release-channels.md#发布耗时与重跑)。排查 Host 和真实浏览器 E2E 的间歇性失败，减少重复验证，评估隔离并行。保留必要门禁、审批、备份与回退，按提交到上线回执的总耗时、分段耗时和重跑次数验收 |
-| W48 | Host 复用 Pi SDK 的 `ensureTool` 准备搜索工具 | P2 | 待开始 | Pi Air 的 SDK Worker 不经过 Pi TUI 启动流程，系统未安装 `rg`、`fd` 时，首次使用 Bash 搜索可能提示命令不存在。复用 `ensureTool` 检测已有工具，缺失时按 SDK 规则下载到 Air 独立的 `agent/bin`，不依赖终端 Pi。验证全新安装、已有工具复用及离线或下载失败时的行为 |
 | W49 | 子代理扩展补齐 `max` 思考等级说明 | P2 | 待开始 | `@yefengr/pi-subagents` 0.6.1 已实测可向 `pm/deepseek-flash` 传递 `max`，但 `subagent` 工具的 `thinking` 参数描述和扩展 README 只列到 `xhigh`。在扩展中同步补齐 `max`，注明可用等级取决于模型；保持现有参数传递逻辑和全局协作规范不变 |
 | W50 | macOS Host 双击安装、升级与应用身份 | P2 | 待开始 | [排期方案](plans/active/20261230-mac-host-installation.md)：双击原生安装器即开始，不开终端、不等空闲、不二次确认。确认无写入风险后隔离异常会话并继续升级；失败时在安全前提下恢复原服务。实测系统授权提示、Host 与子进程权限归属，评估签名与公证 |
 
@@ -72,6 +71,7 @@ B3 提供通用宿主生命周期。Deck 内置工作树工具按 B4 使用独�
 | B3 | 阶段 B | 通用宿主生命周期接入与工作树闭环 | P1 | 已完成 | [归档方案](plans/completed/20261211-host-lifecycle-workspaces.md) |
 | B4 | 阶段 B | 工作树与独立会话：统一创建、受管独占、安全清理及移除后只读回查 | P1 | 已完成 | [归档方案](plans/completed/20261213-worktree-independent-sessions.md) · [配套切换](DEPLOYMENT.md#工作区生命周期配套切换) |
 | W52 | Host / PWA / 协议 | Agent 运行环境管理与诊断 | P0 | 已完成 | 每次启动 Worker 时按目标目录获取登录环境，提供[本机诊断与旧配置迁移说明](../host/README.md#agent-运行环境与本机诊断)。见[方案与本地验收记录](plans/completed/20261230-worker-development-environment.md#四2026-12-31-本地验收)。 |
+| W48 | Host / PWA | Mac 离线包内置搜索工具 | P2 | 已完成 | 2026-12-31 本地交付；内置 `rg`、`fd`，沿用 Pi 查找顺序，保留已有文件。Git、npm、FFmpeg、FFprobe 不随包提供，相关操作按需提示。[方案与验收](plans/completed/20261231-bundled-search-tools.md) |
 
 ## 已交付的 PWA 工作区功能
 

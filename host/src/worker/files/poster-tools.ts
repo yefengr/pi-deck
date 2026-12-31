@@ -5,8 +5,11 @@ import { isAbsolute, join, resolve, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 const MAC_TOOL_DIRS = ['/opt/homebrew/bin', '/usr/local/bin'];
-type Tool = 'ffmpeg' | 'ffprobe';
-export type PosterTools = Partial<Record<Tool, string>>;
+const TOOL_NAMES = ['ffmpeg', 'ffprobe'] as const;
+export type PosterTool = typeof TOOL_NAMES[number];
+export type PosterTools = Partial<Record<PosterTool, string>>;
+type PosterToolDiscovery = PosterTools & { missingTool?: PosterTool };
+const UNVERIFIED = Symbol('unverified');
 
 function inProject(path: string, roots: readonly string[]): boolean {
   const comparable = (value: string) => process.platform === 'darwin' ? value.toLowerCase() : value;
@@ -14,28 +17,36 @@ function inProject(path: string, roots: readonly string[]): boolean {
   return roots.some(root => candidate === root || candidate.startsWith(root.endsWith(sep) ? root : root + sep));
 }
 
-async function toolPath(dir: string, name: Tool, projectRoots: readonly string[]): Promise<string | undefined> {
+function isAbsent(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+async function toolPath(dir: string, name: PosterTool, projectRoots: readonly string[]): Promise<string | typeof UNVERIFIED | undefined> {
   try {
     const executable = await realpath(join(dir, name));
-    if (inProject(executable, projectRoots)) return undefined;
+    if (inProject(executable, projectRoots)) return UNVERIFIED;
     const info = await stat(executable);
-    if (!info.isFile() || info.mode & 0o002 || (info.uid !== 0 && info.uid !== process.getuid?.())) return undefined;
+    if (!info.isFile()) return undefined;
+    if (info.mode & 0o002 || (info.uid !== 0 && info.uid !== process.getuid?.())) return UNVERIFIED;
     await access(executable, constants.X_OK);
     return executable;
-  } catch { return undefined; }
+  } catch (error) { return isAbsent(error) ? undefined : UNVERIFIED; }
 }
 
 /** 只使用 Worker 启动时的显式目录；解析链接后仍不能落入项目。 */
 export async function discoverPosterTools(path: string | undefined, projectDirs: readonly string[],
-  platform = process.platform, signal?: AbortSignal): Promise<PosterTools> {
+  platform = process.platform, signal?: AbortSignal): Promise<PosterToolDiscovery> {
   const projects = projectDirs.filter(isAbsolute).map(dir => resolve(dir));
-  if (!projects.length || projects.length !== projectDirs.length) return {};
+  if (signal?.aborted || !projects.length || projects.length !== projectDirs.length) return {};
   let canonicalProjects: string[];
   try { canonicalProjects = await Promise.all(projects.map(dir => realpath(dir))); } catch { return {}; }
   const roots = [...projects, ...canonicalProjects].map(dir => process.platform === 'darwin' ? dir.toLowerCase() : dir);
   const directories = [...(path ?? '').split(':'), ...(platform === 'darwin' ? MAC_TOOL_DIRS : [])];
   const seen = new Set<string>();
-  const tools: PosterTools = {};
+  const tools: PosterToolDiscovery = {};
+  const unverifiedTools = new Set<PosterTool>();
+  let unverifiedDirectory = false;
   for (const entry of directories) {
     if (signal?.aborted || (tools.ffmpeg && tools.ffprobe)) break;
     if (!isAbsolute(entry) || inProject(resolve(entry), roots)) continue;
@@ -44,10 +55,27 @@ export async function discoverPosterTools(path: string | undefined, projectDirs:
       if (seen.has(canonical) || inProject(canonical, roots)) continue;
       seen.add(canonical);
       const info = await stat(canonical);
-      if (!info.isDirectory() || info.mode & 0o002 || (info.uid !== 0 && info.uid !== process.getuid?.())) continue;
-      tools.ffmpeg ??= await toolPath(canonical, 'ffmpeg', roots);
-      tools.ffprobe ??= await toolPath(canonical, 'ffprobe', roots);
-    } catch { /* 下一个可信目录仍可能提供工具。 */ }
+      if (!info.isDirectory()) continue;
+      if (info.mode & 0o002 || (info.uid !== 0 && info.uid !== process.getuid?.())) {
+        unverifiedDirectory = true;
+        continue;
+      }
+      for (const name of TOOL_NAMES) {
+        if (signal?.aborted) break;
+        if (tools[name]) continue;
+        const candidate = await toolPath(canonical, name, roots);
+        if (candidate === UNVERIFIED) unverifiedTools.add(name);
+        else if (candidate) tools[name] = candidate;
+      }
+    } catch (error) { if (!isAbsent(error)) unverifiedDirectory = true; }
+  }
+  if (signal?.aborted) return {};
+  // 保留正常查找到的命令；只有完整、可核实的搜索才能报告缺项。
+  const missingTool = TOOL_NAMES.find(name => !tools[name]);
+  if (missingTool && !unverifiedDirectory && !unverifiedTools.has(missingTool)) {
+    const verifiedProjects = await Promise.all(canonicalProjects.map(dir => stat(dir).then(info => info.isDirectory(), () => false)));
+    if (signal?.aborted) return {};
+    if (verifiedProjects.every(Boolean)) tools.missingTool = missingTool;
   }
   return tools;
 }
