@@ -63,7 +63,7 @@ export type RelaySceneOptions = {
   worktrees?: Record<string, WorktreePage>;
   slots?: readonly SlotSummary[];
   studioSlots?: readonly SlotSummary[];
-  start?: "waiting" | "rejected" | "unconfirmed";
+  start?: "waiting" | "rejected" | "unconfirmed" | "shell_init_failed" | "shell_init_timeout" | "slot_unknown";
   pin?: "waiting";
   continuation?: "loading" | "failed";
   allOffline?: boolean;
@@ -229,8 +229,11 @@ export class DeviceSceneRelay {
         return { ...ok, type: "list_slots_result", result: { items } };
       }
       case "start_slot": {
-        if (this.options.start === "waiting") return;
-        if (this.options.start === "rejected") return { ...head, type: "start_slot_result", status: "error", error: { code: "runtime_error" } };
+        const outcome = this.options.start;
+        if (outcome === "waiting") return;
+        if (outcome === "rejected" || outcome === "shell_init_failed" || outcome === "shell_init_timeout" || outcome === "slot_unknown") {
+          return { ...head, type: "start_slot_result", status: "error", error: { code: outcome === "rejected" ? "runtime_error" : outcome } };
+        }
         const slot = this.updateSlot({ slot_id: STARTED_ID, project_id: request.project_id, session_id: "dc02f351-d63b-4f07-a4b4-0521c09cee06", runtime_instance_id: "dc02f351-d63b-4f07-a4b4-0521c09cee07", state: "ready" });
         return { ...ok, type: "start_slot_result", result: { operation: request.type, slot } };
       }

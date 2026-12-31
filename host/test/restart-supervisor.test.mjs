@@ -21,7 +21,12 @@ process.on('message', msg => {
   if (msg.type === 'init') {
     init = msg;
     appendFileSync(join(init.agentDir, 'starts'), init.sessionId + '\\n');
-    process.send({ type: 'plan', sessionPath: init.sessionPath });
+    const plan = () => {
+      if (existsSync(join(init.agentDir, 'hold-login'))) return setTimeout(plan, 10);
+      process.send({ type: 'environment_ready' });
+      process.send({ type: 'plan', sessionPath: init.sessionPath });
+    };
+    plan();
   } else if (msg.type === 'grant') {
     const ready = () => {
       if (existsSync(join(init.agentDir, 'hold'))) return setTimeout(ready, 10);
@@ -79,6 +84,28 @@ async function setup(t) {
   return { store, add, boot, local, starts, close, unavailableProjects,
     hold: join(f.agentDir, 'hold'), granted: () => existsSync(join(f.agentDir, 'grants')), hangOnStop: join(f.agentDir, 'hang-on-stop') };
 }
+
+test('登录未完成时不启动规划计时，环境就绪后规划、就绪各有完整的独立预算', async t => {
+  const f = await setup(t);
+  try {
+    const a = f.add();
+    await f.boot();
+    const hold = `${f.hold}-login`;
+    writeFileSync(hold, '');
+    const scheduled = [];
+    const realSetTimeout = globalThis.setTimeout;
+    t.mock.method(globalThis, 'setTimeout', (run, ms, ...args) => {
+      if (ms === 15_000 || ms === 20_000) scheduled.push(ms);
+      return realSetTimeout(run, ms, ...args);
+    });
+    const pending = a.resume();
+    await eventually(() => f.starts().length > 0);
+    assert.deepEqual(scheduled, [15_000]);
+    rmSync(hold);
+    assert.equal((await pending).slot.state, 'ready');
+    assert.deepEqual(scheduled, [15_000, 20_000, 20_000]);
+  } finally { await f.close(); }
+});
 
 for (const cause of ['requested', 'shutdown', 'fault']) {
   test(`${cause} 停止使用独立的默认预算，超时结算只报告一次具体原因`, { timeout: 10_000 }, async t => {

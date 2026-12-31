@@ -202,6 +202,7 @@ let id;
 process.on('message', (msg) => {
   if (msg.type === 'init') {
     id = msg.sessionId;
+    process.send({ type: 'environment_ready' });
     process.send({ type: 'plan', sessionPath: join(msg.agentDir, 'sessions', id + '.jsonl') });
   } else if (msg.type === 'grant') {
     writeFileSync(msg.sessionPath, 'new native session', { flag: 'wx' });

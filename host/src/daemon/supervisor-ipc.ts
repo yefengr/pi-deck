@@ -11,6 +11,7 @@ import {
 } from '@pi-air/protocol/session';
 import type { ManagedWorktreeRequest } from '@yefengr/pi-worktree/managed';
 import { z } from 'zod';
+import { environmentResult, type EnvironmentQuery } from '../environment-ipc.js';
 
 export type TrafficClass = 'normal' | 'bulk';
 
@@ -56,7 +57,7 @@ const sessionNameSchema = z.strictObject({
 
 const failedSchema = z.strictObject({
   type: z.literal('failed'),
-  code: z.enum(['missing_credentials', 'runtime_error']),
+  code: z.enum(['missing_credentials', 'runtime_error', 'shell_init_failed', 'shell_init_timeout']),
 });
 
 const resultSchema = z.strictObject({
@@ -185,7 +186,9 @@ const workerMessageSchema = z.union([
     previousSessionId: z.string().uuid(), request: workspaceRequest }),
   z.strictObject({ type: z.literal('workspace_fault') }),
   resourceSnapshotResultSchema,
+  environmentResult,
   z.strictObject({ type: z.literal('resource_branch_changed'), sessionId: z.uuid() }),
+  z.strictObject({ type: z.literal('environment_ready') }),
   planSchema,
   readySchema,
   sessionNameSchema,
@@ -204,7 +207,7 @@ const workerMessageSchema = z.union([
 ]);
 
 export type WorkerMessage = z.infer<typeof workerMessageSchema>;
-export type WorkerFailureCode = 'missing_credentials' | 'runtime_error';
+export type WorkerFailureCode = z.infer<typeof failedSchema>['code'];
 
 /** 严格解析 Worker 入站消息；任何不合法输入返回 null。 */
 export function parseWorkerMessage(value: unknown): WorkerMessage | null {
@@ -213,10 +216,11 @@ export function parseWorkerMessage(value: unknown): WorkerMessage | null {
 }
 
 export type ParentMessage =
+  | EnvironmentQuery
   | z.infer<typeof idleLockSchema>
   | z.infer<typeof idleReleaseSchema>
   | z.infer<typeof resourceSnapshotRequestSchema>
-  | { type: 'init'; modelChoice?: import('@pi-air/protocol/control').ProjectModelChoice; providerSelection?: import('@pi-air/protocol/control').ProviderSelection; cwd: string; agentDir: string; sessionId: string; sessionPath?: string; delegation?: Delegation }
+  | { type: 'init'; dev: string; ino: string; modelChoice?: import('@pi-air/protocol/control').ProjectModelChoice; providerSelection?: import('@pi-air/protocol/control').ProviderSelection; cwd: string; agentDir: string; sessionId: string; sessionPath?: string; delegation?: Delegation }
   | { type: 'worktree_reply'; id: string; text: string; details?: Record<string, unknown> }
   | { type: 'worktree_prompt'; id: string; ownerId: string; sessionId: string; task: string; sessionName?: string }
   | { type: 'grant'; sessionPath: string }

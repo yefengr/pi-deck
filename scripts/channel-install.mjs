@@ -8,7 +8,7 @@ import { macRuntime, must, SYSTEM_PATH, withInstallLock } from './lib/air-mac.mj
 import { NODE, NODE_VERSION, verifyApp } from './lib/channel-mac-format.mjs';
 import { hasTransaction, resumeMac, switchMac } from './lib/channel-mac-switch.mjs';
 import { ensureLocalCommand, inspectTarget, unlinkLocalCommand } from './lib/channel-mac-target.mjs';
-import { hasManagedEnvironment, HostReleaseError } from './lib/release-host.mjs';
+import { hasManagedEnvironment, HostReleaseError, warnLegacyWorkerEnvironment } from './lib/release-host.mjs';
 
 const BUNDLE = dirname(fileURLToPath(import.meta.url));
 const UNSAFE = '仅支持普通用户在 Mac 独立终端中运行离线包。请勿在受管会话、sudo 或自定义 Pi / Node 环境下安装。';
@@ -92,6 +92,7 @@ export async function installMac({ args = [], runtime = macRuntime(), dir = BUND
     if (result.restored) { log('已恢复旧入口。请核对原服务状态，再决定是否重新安装。'); return; }
     const relay = result.relay ? '已连接' : result.supported === false ? '该渠道已不支持当前协议，请更新 Host' : '尚未连接，将自动重试';
     log(`本机 Host 已启动，身份与构建核验通过。Relay：${relay}；Git：${result.git ? '可用' : '未检测到，使用 Git 功能前请先安装'}。`);
+    if (runtime.noticeTTY) warnLegacyWorkerEnvironment(ctx.root, ctx.home, runtime.writeNotice);
     finishCommand(ctx, log);
   });
 }

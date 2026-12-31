@@ -75,8 +75,7 @@ async function installation(t, kind = 'managed', build = 3) {
     if (verb === 'install') {
       events.push('install');
       const route = ['--managed-manifest', join(app, 'manifest.json')];
-      assert.deepEqual(args.slice(4, 6), route);
-      assert.equal(args.includes('--worker-env'), kind === 'new');
+      assert.deepEqual(args.slice(4), route);
       if (f.failSetup === 'before') throw new Error('install');
       f.args = ['/usr/bin/env', '-i', `HOME=${ctx.home}`, `PATH=${PATH}`, file, '--no-warnings', args[1], 'run',
         '--data-dir', ctx.root, '--agent-dir', ctx.agent, ...route];
@@ -114,6 +113,7 @@ for (const kind of ['new', 'rc2', 'managed']) {
     ctx.runtime.env.PATH = path;
     f.onHealth = () => assert.equal(existsSync(dirname(link)), false);
     await f.install();
+    assert.equal(existsSync(join(ctx.root, 'worker-env.json')), false);
     assert.equal(await readlink(link), ctx.command);
     for (const dir of [dirname(link), dirname(dirname(link))]) assert.equal((await stat(dir)).mode & 0o777, 0o700);
     assert.match(f.logs.at(-1), /export PATH="\$HOME\/\.local\/bin:\$PATH"/u);
@@ -137,6 +137,42 @@ for (const kind of ['new', 'rc2', 'managed']) {
     assert.deepEqual(f.events, events);
   });
 }
+
+test('渠道迁移提示只在可见入口核验成功后发出，恢复成功后保留原件并去重', async t => {
+  const f = await installation(t);
+  const legacy = join(f.ctx.root, 'worker-env.json');
+  const marker = join(f.ctx.root, '.worker-env-notified');
+  const value = { PATH: '/fixture/custom-bin', NODE_EXTRA_CA_CERTS: '/fixture/secret.pem' };
+  const notices = [];
+  await put(legacy, value);
+  Object.assign(f.ctx.runtime, { noticeTTY: true, writeNotice: text => notices.push(text) });
+  await f.install(() => false);
+  assert.equal(existsSync(marker), false);
+  f.ambiguousStart = true;
+  await assert.rejects(f.install(), /切换尚未确认/u);
+  assert.deepEqual(notices, []);
+  assert.equal(existsSync(marker), false);
+  f.onHealth = () => assert.equal(existsSync(marker), false);
+  await f.install();
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /私有 CA.*TLS 信任/u);
+  assert.doesNotMatch(notices[0], /\/fixture/u);
+  assert.equal(await readFile(legacy, 'utf8'), JSON.stringify(value));
+  assert.equal((await stat(marker)).mode & 0o7777, 0o600);
+  await f.install(assert.fail);
+  assert.equal(notices.length, 1);
+});
+
+test('渠道安装输出被重定向时不吃掉可见的迁移提示', async t => {
+  const f = await installation(t);
+  const legacy = join(f.ctx.root, 'worker-env.json');
+  const marker = join(f.ctx.root, '.worker-env-notified');
+  await put(legacy, { PATH: '/fixture/custom-bin' });
+  Object.assign(f.ctx.runtime, { noticeTTY: false, writeNotice: assert.fail });
+  await f.install();
+  assert.equal(existsSync(marker), false);
+  assert.equal(await readFile(legacy, 'utf8'), '{"PATH":"/fixture/custom-bin"}');
+});
 
 test('install.command 原样转发参数，未知选项或多余参数不会误入安装或移除', async t => {
   const f = await installation(t);

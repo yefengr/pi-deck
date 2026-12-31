@@ -4646,6 +4646,57 @@ test.each(["automatic", "manual", "resubmitted draft"] as const)("a settled star
   } finally { vi.useRealTimers(); await screen.unmount(); }
 });
 
+test.each(["shell_init_failed", "shell_init_timeout", "slot_unknown", "unknown state"] as const)("first-message bubble handles direct %s without losing its files", async (outcome) => {
+  harness.deferStart = true;
+  harness.launchPreview = { default_model: ALPHA_LAUNCH, thinking_level: "medium", has_commands: true, branch: "shell-branch" };
+  await page.viewport(1600, 900);
+  const screen = await mountNewWorkspace();
+  const text = "Keep this message and its attachment";
+  const reason = outcome === "shell_init_failed" ? /Login shell initialization failed/
+    : outcome === "shell_init_timeout" ? /Login shell initialization timed out/ : /Tracking stopped; refresh and check on the computer/;
+  const safeToRetry = outcome.startsWith("shell_");
+  const starts = () => controlTraffic().filter(({ request }) => request.type === "start_slot");
+  const retry = screen.getByRole("button", RETRY_SEND);
+  try {
+    const status = screen.getByRole("complementary", { name: "Session status", exact: true });
+    await expect.element(status).toHaveTextContent("shell-branch");
+    await screen.getByTestId("chat-first-input").fill(text);
+    addColdFiles([new File(["one"], "shell-note.txt", { type: "text/plain" })]);
+    await expect.element(screen.getByRole("button", { name: "Remove shell-note.txt", exact: true })).toBeVisible();
+    await screen.getByTestId("chat-first-send").click();
+    const { route, request } = await waitForControl(({ request }) => request.type === "start_slot");
+    const bubble = document.querySelector(".pwa-message.user");
+    const header = { type: "start_slot_result", control_version: CONTROL_VERSION, target_channel_id: request.channel_id, in_reply_to: request.request_id } as const;
+    replyControl(harness.relays[0], route, outcome === "unknown state"
+      ? { ...header, status: "ok", result: { operation: "start_slot", slot: { ...slot, state: "unknown", runtime_instance_id: undefined } } }
+      : { ...header, status: "error", error: { code: outcome } });
+    await expect.element(screen.getByText(reason)).toBeVisible();
+    await expect.element(screen.getByText(text, { exact: true })).toBeVisible();
+    const attachment = screen.getByRole("group", { name: "shell-note.txt", exact: true });
+    await expect.element(attachment).toBeVisible();
+    await expect.element(status).toHaveTextContent("shell-branch");
+    await expect.element(status.getByText(ALPHA.name, { exact: true })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Check status", exact: true })).not.toBeInTheDocument();
+    expect(document.querySelector(".pwa-message.user")).toBe(bubble);
+    expect(harness.channels).toHaveLength(0);
+    expect(starts()).toHaveLength(1);
+    if (safeToRetry) {
+      await expect.element(retry).toBeEnabled();
+      await retry.click();
+      await expect.element(attachment).toBeVisible();
+      expect(document.querySelector(".pwa-message.user")).toBe(bubble);
+    } else {
+      await expect.element(retry).not.toBeInTheDocument();
+      await screen.getByTestId("chat-new").click();
+      await waitForNewTarget(screen);
+      await screen.getByTestId("chat-first-input").fill("A separate message for this project");
+      await screen.getByTestId("chat-first-send").click();
+    }
+    await expect.poll(() => starts().length).toBe(2);
+    expect(starts()[1].request.request_id).not.toBe(request.request_id);
+  } finally { await screen.unmount(); }
+});
+
 test.each(["retry", "new session", "settings"] as const)("a settled start failure stays in place until the user chooses %s", async (action) => {
   harness.deferStart = true;
   const screen = await mountNewWorkspace();
@@ -6539,16 +6590,73 @@ test("a direct resume timeout only checks the original request; reconciliation n
     await expect.element(unconfirmed).not.toBeInTheDocument();
     await expect.element(check).not.toBeInTheDocument();
     relay.emit("control", discovery(true));
-    const channel = await waitForHello();
-    readySession(channel, true);
     await expect.element(retry).toBeEnabled();
     await expect.element(restore).toBeEnabled();
     await expect.element(screen.getByText(text, { exact: true })).toBeVisible();
     await expect.element(input).toHaveValue("");
     expect(readStoredDrafts()[sourceKey]).toBe(text);
-    expect(harness.channels.flatMap(sentUserMessages)).toHaveLength(0);
+    expect(harness.channels).toHaveLength(0);
+    await retry.click();
+    const channel = await waitForHello();
+    readySession(channel, true);
+    await expect.poll(() => harness.channels.flatMap(sentUserMessages)).toEqual([expect.objectContaining({ text })]);
     expect(controlTraffic().filter(({ request }) => request.type === "resume_slot")).toHaveLength(1);
   } finally { vi.useRealTimers(); await screen.unmount(); }
+});
+
+test.each(["shell_init_timeout", "slot_unknown", "unknown state"] as const)("resume reconciliation shows %s in the original bubble without sending", async (outcome) => {
+  harness.deferResume = true;
+  harness.deferOperationQuery = true;
+  const stopped = { slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped" } as const;
+  harness.slots = [stopped];
+  const screen = await renderPwa(<PwaApp />);
+  const text = "Waiting for the original resume";
+  const input = screen.getByPlaceholder(LIVE_INPUT);
+  const check = screen.getByRole("button", { name: "Check status", exact: true });
+  const retry = screen.getByRole("button", RETRY_SEND);
+  const restore = screen.getByRole("button", RESTORE_SEND);
+  try {
+    await discoverDevice(false);
+    await screen.getByTestId("chat-session-row").getByRole("button", { name: "Demo", exact: true }).click();
+    await input.fill(text);
+    await screen.getByRole("button", { name: "Send message", exact: true }).click();
+    const original = await waitForControl(({ request }) => request.type === "resume_slot");
+    const relay = harness.relays[0];
+    const bubble = document.querySelector(".pwa-message.user");
+    replyControl(relay, original.route, { type: "resume_slot_result", control_version: CONTROL_VERSION, status: "ok",
+      result: { operation: "resume_slot", slot: { ...slot, state: "starting" } }, target_channel_id: original.request.channel_id, in_reply_to: original.request.request_id });
+    const auto = await waitForControl(({ request }) => request.type === "get_operation_result");
+    expect(auto.request).toMatchObject({ target_request_id: original.request.request_id });
+    replyControl(relay, auto.route, { type: "get_operation_result_result", control_version: CONTROL_VERSION, status: "ok",
+      result: { operation: "resume_slot", slot: { ...slot, state: "stopping" } }, target_channel_id: auto.request.channel_id, in_reply_to: auto.request.request_id });
+    await expect.element(check).toBeEnabled();
+    await expect.element(retry).not.toBeInTheDocument();
+    await input.fill("Next draft stays here");
+    await check.click();
+    const manual = await waitForControl(({ request }) => request.type === "get_operation_result" && request.request_id !== auto.request.request_id);
+    expect(manual.request).toMatchObject({ target_request_id: original.request.request_id });
+    const header = { type: "get_operation_result_result", control_version: CONTROL_VERSION, target_channel_id: manual.request.channel_id, in_reply_to: manual.request.request_id } as const;
+    replyControl(relay, manual.route, outcome === "unknown state"
+      ? { ...header, status: "ok", result: { operation: "resume_slot", slot: { ...stopped, state: "unknown" } } }
+      : { ...header, status: "error", error: { code: outcome } });
+    await expect.element(screen.getByText(outcome === "shell_init_timeout" ? /Login shell initialization timed out/ : /Tracking stopped; refresh and check on the computer/)).toBeVisible();
+    await expect.element(check).not.toBeInTheDocument();
+    await expect.element(input).toHaveValue("Next draft stays here");
+    expect(document.querySelector(".pwa-message.user")).toBe(bubble);
+    if (outcome === "shell_init_timeout") {
+      await expect.element(retry).toBeEnabled();
+      await expect.element(restore).toBeEnabled();
+    } else {
+      // 即便之后发现实例已上线，这条消息也不能自动接管或从原气泡重试。
+      harness.slots = [slot];
+      relay.emit("control", discovery(true));
+      await expect.element(screen.getByTestId("chat-session-row")).toHaveAttribute("data-liveness", "online");
+      await expect.element(retry).not.toBeInTheDocument();
+      await expect.element(restore).not.toBeInTheDocument();
+    }
+    expect(harness.channels).toHaveLength(0);
+    expect(controlTraffic().filter(({ request }) => request.type === "resume_slot")).toHaveLength(1);
+  } finally { await screen.unmount(); }
 });
 
 test("device pairing leaves the unpaired view for a new draft without starting or opening a worker", async () => {

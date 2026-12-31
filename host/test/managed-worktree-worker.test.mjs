@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -98,7 +98,8 @@ async function worker(t, { delegation = selection, configure, tool } = {}) {
     send({ type: 'turn_permit', id, allowed });
     return id;
   };
-  send({ type: 'init', cwd, agentDir, sessionId, ...(delegation ? { delegation } : {}) });
+  const { dev, ino } = statSync(cwd, { bigint: true });
+  send({ type: 'init', cwd, dev: String(dev), ino: String(ino), agentDir, sessionId, ...(delegation ? { delegation } : {}) });
   const { sessionPath } = await next('plan');
   send({ type: 'grant', sessionPath });
   return { next, task, permit, send, prompt, received, sessionId, sessionPath, home, cwd, agentDir, settings, inputs, closed };

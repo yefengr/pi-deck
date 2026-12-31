@@ -92,7 +92,7 @@ test('工作树请求超时后通知主机，离开回合前撤销未等待的�
 });
 
 for (const [action, budget, request] of [
-  ['create', 225_000, { action: 'create', name: 'test', mode: 'new-branch', branch: 'topic/test', task: 'test' }],
+  ['create', 250_000, { action: 'create', name: 'test', mode: 'new-branch', branch: 'topic/test', task: 'test' }],
   ['remove', 165_000, { action: 'remove', worktreeId: '1'.repeat(64), confirmed: true }],
 ]) {
   for (const reply of [true, false]) {

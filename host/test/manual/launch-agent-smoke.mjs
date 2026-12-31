@@ -9,6 +9,7 @@ import { Client, control, eventually, fixture, subscribe } from '../fixture.mjs'
 import { pairAndTalk } from './air-smoke.mjs';
 
 const expectedPath = '/bin:/usr/bin:/usr/sbin:/sbin';
+const shellSetup = `export PATH='${expectedPath}'\nexport PI_OFFLINE=1\n`;
 const listeningEvent = '{"event":"host_listening"}';
 const extension = `import { existsSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -17,7 +18,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 export default (pi) => {
   pi.on('session_start', () => {
     writeFileSync(join(process.env.PI_CODING_AGENT_DIR, 'worker-check.json'), JSON.stringify({ pid: process.pid,
-      controlledPath: process.env.PATH === ${JSON.stringify(expectedPath)}, isolatedHome: homedir() === process.env.PI_AIR_DATA_ROOT,
+      controlledPath: process.env.PATH === ${JSON.stringify(expectedPath)}, offline: process.env.PI_OFFLINE === '1',
+      isolatedHome: homedir() === process.env.PI_AIR_DATA_ROOT,
       dataRoot: process.env.PI_AIR_DATA_ROOT, agentDir: process.env.PI_CODING_AGENT_DIR, attachmentRoot: process.env.PI_AIR_ATTACHMENT_ROOT,
     }), { mode: 0o600 });
   });
@@ -59,15 +61,13 @@ test('macOS GUI LaunchAgent lifecycle, identity and Owner re-authentication', { 
   const plist = join(homedir, 'Library', 'LaunchAgents', `${label}.plist`);
   const options = ['--label', label, '--data-dir', f.root, '--agent-dir', f.agentDir];
   const service = (verb, ...args) => f.cli('service', verb, ...options, ...args);
-  const path = join(f.scratch, 'worker-input.json');
-  writeFileSync(path, JSON.stringify({ PATH: expectedPath }), { mode: 0o600 });
+  for (const file of ['.zshrc', '.bash_profile']) writeFileSync(join(f.root, file), shellSetup, { mode: 0o600 });
   assert.equal(existsSync(plist), false);
   assert.equal(spawnSync('/bin/launchctl', ['print', target], { stdio: 'ignore' }).status, 113);
   t.diagnostic(`isolated label: ${label}`);
   try {
-    await service('install', '--relay', `ws://127.0.0.1:${f.server.port}`, '--worker-env', path);
-    assert.deepEqual(JSON.parse(readFileSync(join(f.root, 'worker-env.json'), 'utf8')), { PATH: expectedPath });
-    assert.equal(statSync(join(f.root, 'worker-env.json')).mode & 0o777, 0o600);
+    await service('install', '--relay', `ws://127.0.0.1:${f.server.port}`);
+    assert.equal(existsSync(join(f.root, 'worker-env.json')), false);
     assert.equal(spawnSync('/usr/bin/plutil', ['-lint', plist], { stdio: 'ignore' }).status, 0);
     const installed = readFileSync(plist, 'utf8');
     assert.match(installed, /<key>ExitTimeOut<\/key>\s*<integer>70<\/integer>/);
@@ -76,7 +76,7 @@ test('macOS GUI LaunchAgent lifecycle, identity and Owner re-authentication', { 
     assert.ok(installed.includes(`<string>--agent-dir</string>\n    <string>${f.agentDir}</string>`));
     writeFileSync(plist, installed.replace('<integer>70</integer>', '<integer>20</integer>'));
     assert.equal((await service('status')).installed, true);
-    await service('install', '--relay', `ws://127.0.0.1:${f.server.port}`, '--worker-env', path);
+    await service('install', '--relay', `ws://127.0.0.1:${f.server.port}`);
     assert.equal(readFileSync(plist, 'utf8'), installed, '既有自有配置须能重新安装为配套期限');
     await service('start');
     const boot = await eventually(async () => {
@@ -93,6 +93,7 @@ test('macOS GUI LaunchAgent lifecycle, identity and Owner re-authentication', { 
     const worker = JSON.parse(readFileSync(join(f.agentDir, 'worker-check.json'), 'utf8'));
     assert.ok(Number.isInteger(worker.pid) && !pidGone(worker.pid));
     assert.equal(worker.controlledPath, true);
+    assert.equal(worker.offline, true);
     assert.equal(worker.isolatedHome, true);
     assert.equal(worker.dataRoot, f.root);
     assert.equal(worker.agentDir, f.agentDir);
@@ -102,7 +103,7 @@ test('macOS GUI LaunchAgent lifecycle, identity and Owner re-authentication', { 
     await stopAndCheck(service, [boot.pid, worker.pid]);
     assert.equal(readFileSync(join(f.agentDir, 'slow-stop'), 'utf8'), 'completed');
     assert.equal(f.state().slots.find(item => item.slot_id === slot.slot_id).state, 'stopped');
-    await service('install', '--relay', `ws://127.0.0.1:${f.server.port}`, '--worker-env', path);
+    await service('install', '--relay', `ws://127.0.0.1:${f.server.port}`);
     await service('start');
     const boot2 = await eventually(async () => {
       const state = await service('status');

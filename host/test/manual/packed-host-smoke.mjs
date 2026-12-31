@@ -179,8 +179,8 @@ test('packed host runs cold launch queries and a real SDK session outside the re
   assert.doesNotMatch(cli, /@pi-air\/protocol/);
   assert.doesNotMatch(worker, /@pi-air\/protocol/);
   assert.match(cli, /from "ws"/);
-  assert.doesNotMatch(cli, /(?:\bfrom\s+|\bimport\s*)["'](?:@earendil-works\/pi-coding-agent|@yefengr\/pi-provider-manager)(?:\/[^"']*)?["']/,
-    'packed CLI must not have eager SDK or provider-manager imports');
+  const eagerSdk = /(?:\bfrom\s+|\bimport\s*)["'](?:@earendil-works\/pi-coding-agent|@yefengr\/pi-provider-manager)(?:\/[^"']*)?["']/;
+  assert.ok(!eagerSdk.test(cli) && !eagerSdk.test(worker), 'packed CLI and Worker must not eagerly import the SDK or provider manager');
   assert.match(worker, /\bimport\(\s*["']@earendil-works\/pi-coding-agent["']\s*\)/);
   assert.match(worker, /from "typebox"/);
 
@@ -256,6 +256,8 @@ test('packed host runs cold launch queries and a real SDK session outside the re
     assert.equal(f.inputs.length, 0, 'cold query must not contact the model');
   } });
   assert.ok(talk.slot.runtime_instance_id, 'a real SDK Worker must start');
+  const report = await f.cli('env', '--slot', talk.slot.slot_id, 'sh', '--compare');
+  for (const entry of [report.worker, report.fresh]) assert.ok(entry.bash_path.some(candidate => candidate.executable));
   assert.match(f.inputs[2].text, /# 附件与文件/);
   const sessionPath = f.state().slots.find((slot) => slot.slot_id === talk.slot.slot_id)?.sessionPath;
   assert.ok(sessionPath?.startsWith(`${join(f.agentDir, 'sessions')}${sep}`), 'Worker writes into the selected Air profile');

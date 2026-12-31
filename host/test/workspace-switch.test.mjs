@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { decodeServerFrameV2 } from '@pi-air/protocol/session';
@@ -19,7 +19,8 @@ export default (pi) => {
     while (existsSync(mark(name)) && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 15));
   };
   pi.on('session_start', ({ reason, previousSessionFile }, ctx) => {
-    appendFileSync(mark('session-starts'), JSON.stringify({ reason, previousSessionFile }) + '\\n');
+    appendFileSync(mark('session-starts'), JSON.stringify({ reason, previousSessionFile,
+      cwd: process.cwd(), loginValue: process.env.W52_WORKSPACE_VALUE ?? null }) + '\\n');
     if (ctx.cwd === path && existsSync(mark('break-target'))) throw new Error('private fixture path ' + path);
   });
   pi.on('session_before_switch', async () => {
@@ -50,10 +51,28 @@ export default (pi) => {
   });
 };`;
 
+function replaceLoginValue(w, next) {
+  const home = w.f.world.HOME;
+  const sampled = join(home, 'w52-workspace-sampled');
+  const value = join(home, 'w52-workspace-value');
+  writeFileSync(value, next);
+  // 在首个 Worker 就绪后改动启动脚本，后续只有真正启动的 Worker 才能读到。
+  for (const rc of ['.zshrc', '.bash_profile']) {
+    appendFileSync(join(home, rc), '\nW52_WORKSPACE_VALUE=$(/bin/cat "$HOME/w52-workspace-value")\n' +
+      'export W52_WORKSPACE_VALUE\nprintf "%s\\n" "$W52_WORKSPACE_VALUE" >> "$HOME/w52-workspace-sampled"\n');
+  }
+  return { sampled, value };
+}
+
+function sessionStarts(w) {
+  return readFileSync(join(w.f.agentDir, 'session-starts'), 'utf8').trim().split('\n').map(JSON.parse);
+}
+
 test('非工作树扩展：未落盘不伪造；重载后迁移、停止恢复并返回子目录原件', async (t) => {
   const w = await workspaceFixture(t, { extension });
   const marker = w.create();
   const source = w.state();
+  const { sampled, value } = replaceLoginValue(w, 'next-worker');
   await w.send('/move');
   assert.equal((await w.transition('failed')).code, 'source_unsaved');
   assert.equal(existsSync(source.sessionPath), false);
@@ -80,22 +99,52 @@ test('非工作树扩展：未落盘不伪造；重载后迁移、停止恢复�
   await eventually(() => existsSync(file));
   assert.deepEqual(JSON.parse(readFileSync(file)), [w.target, w.target, w.target]);
   assert.equal(existsSync(join(w.f.agentDir, 'unclaimed')), false);
+  assert.equal(existsSync(sampled), false, '普通消息、重载和原 Worker 迁移不执行登录脚本');
   const targetPath = w.state().sessionPath;
   await w.restart();
+  assert.equal(readFileSync(sampled, 'utf8'), 'next-worker\n');
+  const restarted = w.state().runtime_instance_id;
+  writeFileSync(value, 'must-not-resample-on-return');
   await w.send('/restore');
   await w.confirm();
   assert.equal(w.state().sessionPath, source.sessionPath);
-  const starts = readFileSync(join(w.f.agentDir, 'session-starts'), 'utf8').trim().split('\n').map(JSON.parse);
-  assert.deepEqual(starts, [
-    { reason: 'startup' },
-    { reason: 'reload' },
-    { reason: 'resume', previousSessionFile: source.sessionPath },
-    { reason: 'startup' },
-    { reason: 'resume', previousSessionFile: targetPath },
+  assert.equal(w.state().runtime_instance_id, restarted);
+  assert.deepEqual(sessionStarts(w), [
+    { reason: 'startup', cwd: w.cwd, loginValue: null },
+    { reason: 'reload', cwd: w.cwd, loginValue: null },
+    { reason: 'resume', previousSessionFile: source.sessionPath, cwd: w.target, loginValue: null },
+    { reason: 'startup', cwd: w.target, loginValue: 'next-worker' },
+    { reason: 'resume', previousSessionFile: targetPath, cwd: w.cwd, loginValue: 'next-worker' },
   ]);
+  assert.equal(readFileSync(sampled, 'utf8'), 'next-worker\n', '回切不重取环境');
   assert.equal(w.entries()[0].cwd, w.cwd);
   assert.equal(w.f.inputs.length, 1);
   assert.equal(w.state().workspaceLease, undefined);
+});
+
+test('派生独立工作树只采集一次新环境，原 Worker 仍在线', async (t) => {
+  const create = 'w52 derive independent workspace';
+  const w = await workspaceFixture(t, { extension, modelToolCall(body) {
+    const message = body.messages.at(-1);
+    if (message.role === 'user' && JSON.stringify(message.content).includes(create)) {
+      return { name: 'worktree_create', args: {
+        name: 'checked', mode: 'new-branch', branch: 'w52/checked', baseRef: 'main', task: 'w52 isolated worktree task',
+      } };
+    }
+  } });
+  const source = w.state();
+  const { sampled } = replaceLoginValue(w, 'derived-worker');
+  await w.send(create);
+  await w.push(frame => frame.type === 'timeline_event' && frame.event.kind === 'run_end');
+  const receipt = w.entries().findLast(entry => entry.message?.toolName === 'worktree_create')?.message;
+  assert.equal(receipt?.isError, false, JSON.stringify(receipt));
+  assert.equal(receipt?.details?.accepted, true, JSON.stringify(receipt));
+  assert.equal(w.state().runtime_instance_id, source.runtime_instance_id);
+  assert.deepEqual(sessionStarts(w), [
+    { reason: 'startup', cwd: w.cwd, loginValue: null },
+    { reason: 'startup', cwd: w.target, loginValue: 'derived-worker' },
+  ]);
+  assert.equal(readFileSync(sampled, 'utf8'), 'derived-worker\n');
 });
 
 test('同名子目录：工作树摘要和切换通知使用根名，停止恢复及返回仍使用各自的 app 目录', async (t) => {

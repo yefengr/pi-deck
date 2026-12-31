@@ -8,6 +8,9 @@ import { displayNameSchema, identitySchema } from '@pi-air/protocol/outer';
 import { encodeServerFrameV2, type ServerFrame } from '@pi-air/protocol/session';
 import { delegationSchema, idleLockSchema, idleReleaseSchema, resourceSnapshotRequestSchema, SESSION_BYTES, worktreeTaskSchema,
   type ParentMessage, type WorkerMessage } from '../daemon/supervisor-ipc.js';
+import { environmentQuery, type EnvironmentQuery } from '../environment-ipc.js';
+import { environmentReport } from './environment-report.js';
+import { initializeEnvironment, ShellInitError } from './login-environment.js';
 import { idleSnapshot, pristineLeaf, SessionIdle, sessionWork } from './session-idle.js';
 import { parseSessionCreatedAt } from '../daemon/session-header.js';
 import { managers, bindRuntime, createRuntime, matchesDelegation, MissingCredentials, planSession, type Sdk, type WorkerInit } from './runtime.js';
@@ -25,8 +28,8 @@ const pathname = z.string().min(1).max(4096);
 const token = z.string().min(1).max(96);
 const ownerId = z.string().length(44);
 const ipc = z.discriminatedUnion('type', [
-  idleLockSchema, idleReleaseSchema, resourceSnapshotRequestSchema,
-  z.strictObject({ type: z.literal('init'), modelChoice: projectModelChoiceSchema.optional(), providerSelection: providerSelectionSchema.optional(), cwd: pathname, agentDir: pathname, sessionId: z.uuid(), sessionPath: pathname.optional(),
+  idleLockSchema, idleReleaseSchema, resourceSnapshotRequestSchema, environmentQuery,
+  z.strictObject({ type: z.literal('init'), dev: token, ino: token, modelChoice: projectModelChoiceSchema.optional(), providerSelection: providerSelectionSchema.optional(), cwd: pathname, agentDir: pathname, sessionId: z.uuid(), sessionPath: pathname.optional(),
     delegation: delegationSchema.optional() }),
   z.strictObject({ type: z.literal('worktree_reply'), id: z.uuid(), text: z.string().min(1).max(SESSION_BYTES),
     details: z.record(z.string(), z.unknown()).optional() }),
@@ -69,6 +72,9 @@ class Worker {
     },
     switched: (session) => this.projectSessionName(session.sessionId, readSessionName(session)),
   });
+  private readonly home = process.env.HOME!;
+  private login?: { shell: string };
+  private probe?: Promise<void>;
   private planning?: Promise<Awaited<ReturnType<typeof planSession>>>;
   private boot?: Promise<void>;
   private unbind?: () => void;
@@ -92,10 +98,24 @@ class Worker {
     if (!parsed.success) { void this.stop(); return; }
     const msg = parsed.data;
     switch (msg.type) {
+      case 'environment_query': {
+        if (msg.sessionId) void this.inspect(msg).catch(() => undefined);
+        else if (!this.init && !this.probe) {
+          this.probe = this.inspect(msg);
+          void this.probe.catch(error => this.fail(error));
+        }
+        return;
+      }
       case 'init': {
-        if (this.init) { void this.stop(); return; }
+        if (this.init || this.probe) { void this.stop(); return; }
         this.init = msg;
-        this.planning = planSession(msg);
+        this.planning = initializeEnvironment(msg, this.stoppingSignal.signal).then(async login => {
+          this.stoppingSignal.signal.throwIfAborted();
+          this.login = login;
+          await this.send({ type: 'environment_ready' });
+          this.stoppingSignal.signal.throwIfAborted();
+          return planSession(msg);
+        });
         void this.planning.then(({ planned, fresh }) => {
           if (this.stopping) return;
           const header = fresh?.getHeader();
@@ -153,6 +173,15 @@ class Worker {
         return;
       case 'stop': void this.stop();
     }
+  }
+
+  private async inspect(query: EnvironmentQuery): Promise<void> {
+    const session = this.runtime?.session;
+    if (query.sessionId && (!this.ready || session?.sessionId !== query.sessionId || this.workspace.busy)) return;
+    const login = this.login ?? await initializeEnvironment(query, this.stoppingSignal.signal, query.name);
+    const result = await environmentReport(query, login, this.home, session?.settingsManager);
+    if (this.stopping || this.runtime?.session !== session || this.workspace.busy) return;
+    await this.send({ type: 'environment_result', id: query.id, result });
   }
 
   private async start(init: WorkerInit, planning: NonNullable<Worker['planning']>, path: string): Promise<void> {
@@ -401,7 +430,8 @@ class Worker {
 
   private async fail(error: unknown): Promise<void> {
     if (this.stopping) return;
-    await this.send({ type: 'failed', code: error instanceof MissingCredentials ? 'missing_credentials' : 'runtime_error' });
+    const code = error instanceof ShellInitError ? error.code : error instanceof MissingCredentials ? 'missing_credentials' : 'runtime_error';
+    await this.send({ type: 'failed', code });
     await this.stop();
   }
 
@@ -416,6 +446,8 @@ class Worker {
     const active = this.active;
     if (active) this.cancel(active);
     try {
+      await this.probe?.catch(() => undefined);
+      await this.planning?.catch(() => undefined);
       await this.boot?.catch(() => undefined);
       await active?.run;
       this.runtime?.session.clearQueue();
@@ -424,6 +456,8 @@ class Worker {
       this.pushes.dispose();
       await this.conversation?.dispose();
       await this.runtime?.dispose();
+      // 登录脚本成功退出后也可能留下同组助手。先让 SDK 清理，趁组长仍在时再通知整组，最终由 Host 核验。
+      try { process.kill(-process.pid, 'SIGTERM'); } catch { /* 不能据此推断已清理。 */ }
       await this.send({ type: 'disposed' });
       process.exit(0);
     } catch {
@@ -450,6 +484,6 @@ if (parentPort && workerData?.kind === QUOTA_AUTH_THREAD) {
   const worker = new Worker();
   process.on('message', (msg) => worker.message(msg));
   process.once('disconnect', () => { void worker.stop(); });
-  process.once('SIGTERM', () => { void worker.stop(); });
+  process.on('SIGTERM', () => { void worker.stop(); });
   process.once('SIGINT', () => { void worker.stop(); });
 }

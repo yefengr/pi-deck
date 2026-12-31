@@ -414,6 +414,37 @@ for (const layout of [DESKTOP, MOBILE] as const) for (const resumeResult of ["re
   });
 }
 
+for (const layout of [DESKTOP, MOBILE] as const) for (const outcome of ["shell", "unknown"] as const) {
+  sceneTest(layout, `恢复环境结果留在原气泡：${outcome}`, async () => {
+    const resumeResult = outcome === "unknown" ? "slot_unknown" : layout === DESKTOP ? "shell_init_timeout" : "shell_init_failed";
+    const { relay, channel } = await openLogin(layout, { offlineSlot: "stopped", resumeResult, dark: layout === MOBILE });
+    await selectStoppedSession(layout);
+    await expect.element(page.getByText(STOPPED_REPLY, { exact: true })).toBeVisible();
+    const draft = "请继续检查并发请求的锁释放路径。";
+    await input().fill(draft);
+    await sendButton().click();
+    const { controlErrors, timeline, queued } = getMessages();
+    await expect.element(page.getByText(controlErrors[resumeResult], { exact: true })).toBeVisible();
+    await expect.element(page.getByText(draft, { exact: true })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: timeline.deliveryCheck, exact: true })).not.toBeInTheDocument();
+    expect(sessionStarts(relay)).toHaveLength(1);
+    expect(channel.frames.some(({ type }) => type === "user_message")).toBe(false);
+    const retry = page.getByRole("button", { name: timeline.deliveryRetry, exact: true });
+    const restore = page.getByRole("button", { name: queued.restore, exact: true });
+    if (outcome === "shell") {
+      await expect.element(retry).toBeEnabled();
+      await expect.element(restore).toBeEnabled();
+      if (layout === DESKTOP) await captureScene("desktop-resume-shell-timeout");
+      else await captureScene("mobile-resume-shell-failed");
+    } else {
+      await expect.element(retry).not.toBeInTheDocument();
+      await expect.element(restore).not.toBeInTheDocument();
+      if (layout === DESKTOP) await captureScene("desktop-resume-slot-unknown");
+      else await captureScene("mobile-resume-slot-unknown");
+    }
+  });
+}
+
 sceneTest(DESKTOP, "desktop conversation and sidebar history", async () => {
   await openLogin();
   await expect.element(historyEntry()).toBeVisible();

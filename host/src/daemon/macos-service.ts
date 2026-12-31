@@ -13,13 +13,11 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HOST_EXIT_TIMEOUT_MS } from '../lifecycle-timeouts.js';
 import { assertServiceAirPaths } from './air-paths.js';
-import {
-  SERVICE_PATH, readInstalledWorkerEnvironment, readRelayProxy, readWorkerEnvironmentFile,
-} from './environment.js';
+import { SERVICE_PATH, readRelayProxy } from './environment.js';
 import { managedPaths, readManagedManifest } from './managed-manifest.js';
 import { relayUrl } from './relay.js';
 import { AirError, Store } from './store.js';
-import { fsyncDirectory, writePrivateFileAtomic } from './store-files.js';
+import { fsyncDirectory } from './store-files.js';
 
 export const DEFAULT_LABEL = 'com.pi-air.host';
 const TEST_LABEL_PREFIX = 'com.pi-air.host.test-';
@@ -59,7 +57,7 @@ export type ServiceTarget = {
 };
 
 type ServiceRoute = { relay: string; managedManifest?: never } | { relay?: never; managedManifest: string };
-export type ServiceInstallOptions = ServiceTarget & ServiceRoute & { workerEnvPath?: string };
+export type ServiceInstallOptions = ServiceTarget & ServiceRoute;
 
 export type ServiceScope = { root: string; agentDir: string; label: string; home: string; isolated: boolean };
 export type ServiceStatus = { installed: boolean; loaded: boolean; pid?: number };
@@ -388,17 +386,6 @@ function writePlistAtomically(directory: string, target: string, bytes: Buffer, 
   }
 }
 
-function installWorkerEnvironment(scope: ServiceScope, workerEnvPath: string | undefined): void {
-  if (workerEnvPath !== undefined) {
-    if (!isAbsolute(workerEnvPath) || workerEnvPath.includes('\0')) throw new AirError('invalid_worker_env');
-    const config = readWorkerEnvironmentFile(workerEnvPath);
-    writePrivateFileAtomic(scope.root, 'worker-env.json', Buffer.from(JSON.stringify(config)), 'invalid_worker_env');
-    return;
-  }
-  if (readInstalledWorkerEnvironment(scope.root) !== undefined) return;
-  writePrivateFileAtomic(scope.root, 'worker-env.json', Buffer.from(JSON.stringify({ PATH: SERVICE_PATH })), 'invalid_worker_env');
-}
-
 export function installService(options: ServiceInstallOptions): { installed: true } {
   const { scope, deps } = prepareTarget(options, options.deps);
   const { relay, managedManifest } = options;
@@ -417,7 +404,6 @@ export function installService(options: ServiceInstallOptions): { installed: tru
     if (readOwnedPlist(target, scope, logs, deps.uid) === undefined) assertNoOrphan(deps, scope);
     else if (probeJob(deps, scope, target).loaded) throw new AirError('service_already_loaded');
 
-    installWorkerEnvironment(scope, options.workerEnvPath);
     ensureDirectory(dirname(logs.out), deps.uid, true, 'invalid_service_path');
     prepareLogFile(logs.out, deps.uid);
     prepareLogFile(logs.err, deps.uid);

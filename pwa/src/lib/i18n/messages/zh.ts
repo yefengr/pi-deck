@@ -228,6 +228,8 @@ export const zh: Messages = {
       unauthorized: "这台电脑不再授权此浏览器；重新配对后再操作。",
       invalid_cursor: "列表位置已失效，请刷新后重试。",
       stale: "设备状态已变化，请刷新后按最新状态操作。",
+      shell_init_failed: "登录 Shell 初始化失败。请在电脑端检查 Shell 配置后重试。",
+      shell_init_timeout: "登录 Shell 初始化超时。请在电脑端检查 Shell 配置后重试。",
       slot_unknown: "无法确认这个实例的实际状态；已停止跟踪这次操作，请刷新并在电脑端核查。",
       slot_active: "实例仍在运行或变化中；请查看结果或等待状态完成。",
       project_unavailable: "项目当前不可用，请刷新项目列表。",

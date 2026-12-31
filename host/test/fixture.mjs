@@ -70,7 +70,7 @@ export default (pi) => {
   });
 };`;
 
-export async function fixture(t, { extension, relay = true, hostname = 'air-fixture.local', bin, modelToolCall, modelReply, onHostLog } = {}) {
+export async function fixture(t, { extension, relay = true, hostname = 'air-fixture.local', bin, modelToolCall, modelReply, onHostLog, stubWorkerTools = false } = {}) {
   const base = mkdtempSync(join(realpathSync(process.platform === 'darwin' ? '/tmp' : tmpdir()), 'air-'));
   const scratch = join(base, 'profile');
   const root = join(scratch, 'host');
@@ -149,10 +149,18 @@ export async function fixture(t, { extension, relay = true, hostname = 'air-fixt
   writeFileSync(join(agentDir, 'auth.json'), JSON.stringify({ fixture: { type: 'api_key', key: 'isolated-fixture-only' } }), { mode: 0o600 });
   writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ defaultProvider: 'fixture', defaultModel: 'synthetic-1', enabledModels: ['fixture/synthetic-1', 'fixture/synthetic-2', 'fixture/synthetic-thinking'], retry: { enabled: false } }));
   if (extension) writeFileSync(join(agentDir, 'extensions', 'test-fixture.ts'), extension);
-  const hostnameStub = join(scratch, 'hostname.mjs');
-  writeFileSync(hostnameStub, `import os from 'node:os';
+  const hostStub = join(scratch, 'host-stub.mjs');
+  // 前台 PATH 不再控制产品工具。仅在指定故障用例的临时 Host 中替换 fork 时的工具目录。
+  writeFileSync(hostStub, `import os from 'node:os';
+import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 os.hostname = () => ${JSON.stringify(hostname)};
+if (${stubWorkerTools}) {
+  const fork = childProcess.fork;
+  childProcess.fork = (entry, args, options) => fork(entry, args, {
+    ...options, env: { ...options.env, PATH: ${JSON.stringify(scratch)} + ':' + options.env.PATH },
+  });
+}
 syncBuiltinESMExports();
 `);
   t.after(async () => {
@@ -177,7 +185,7 @@ syncBuiltinESMExports();
   const rejected = async (error, ...args) => assert.rejects(cli(...args), (failure) => failure.stderr?.includes(`"error":"${error}"`));
   const host = async (relayTarget = server?.port) => {
     const args = ['run', '--relay', typeof relayTarget === 'string' ? relayTarget : `ws://127.0.0.1:${relayTarget}`];
-    const child = spawn(bin ?? process.execPath, bin ? args : ['--import', hostnameStub, CLI, ...args], {
+    const child = spawn(bin ?? process.execPath, bin ? args : ['--import', hostStub, CLI, ...args], {
       env: runEnv, cwd: scratch, stdio: ['ignore', 'ignore', 'pipe'],
     });
     const closed = once(child, 'exit');

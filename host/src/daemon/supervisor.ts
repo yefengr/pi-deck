@@ -4,7 +4,8 @@ import { join } from 'node:path';
 
 import { CONTROL_VERSION, type OperationResult, type SlotSummary } from '@pi-air/protocol/control';
 
-import { NORMAL_STOP_TIMEOUT_MS, WORKER_START_PHASE_TIMEOUT_MS } from '../lifecycle-timeouts.js';
+import { ENVIRONMENT_READY_MS, NORMAL_STOP_TIMEOUT_MS, WORKER_START_PHASE_TIMEOUT_MS } from '../lifecycle-timeouts.js';
+import { diagnose, type DiagnosisTarget } from './environment-diagnosis.js';
 import { PersistentIdentities, samePersistentIdentity } from './filesystem-identity.js';
 import { readSlotCreationTime, type SlotCreationTime } from './slot-creation.js';
 import { readSlotSessionName } from './slot-session-name.js';
@@ -22,6 +23,7 @@ import {
   canonicalizeDirectory,
   canonicalizeSessionFile,
   fileIdentityOf,
+  readDirectoryIdentity,
   type SessionFile,
 } from './supervisor-paths.js';
 import {
@@ -104,6 +106,7 @@ type Runtime = {
   disposedSeen: boolean;
   failedCode?: WorkerFailureCode;
   abortReason?: Error;
+  environment: Deferred<void>;
   plan: Deferred<PlanMessage>;
   ready: Deferred<ReadyMessage>;
   session: { id: string; path: string | undefined; pendingCreatedAt?: number };
@@ -125,10 +128,15 @@ function operationParams(request: StartRequest): string {
 }
 
 function persistableError(code: string): Operation['error'] {
-  if (code === 'missing_credentials' || code === 'runtime_error' || code === 'slot_unknown') {
+  if (code === 'shell_init_failed' || code === 'shell_init_timeout' || code === 'missing_credentials' || code === 'runtime_error' || code === 'slot_unknown') {
     return code;
   }
   return 'runtime_error';
+}
+
+// APFS 重新挂载可改变 dev。授权已由 Journal 按持久身份核验，子进程只比对本次挂载。
+function environmentDirectory(target: DiagnosisTarget): DiagnosisTarget {
+  return { cwd: target.cwd, dev: readDirectoryIdentity(target.cwd, 'stale').dev, ino: target.ino };
 }
 
 function cloneSlot(slot: Slot): Slot {
@@ -147,6 +155,7 @@ export class Supervisor {
     | undefined;
   private readonly onError: SupervisorOptions['onError'];
   private readonly validateStart: ((slots: Slot[]) => void) | undefined;
+  private readonly diagnostics = new AbortController();
   private readonly childEnv: NodeJS.ProcessEnv;
   private readonly workerEntry: string;
   private readonly normalStopTimeoutMs: number;
@@ -323,8 +332,9 @@ export class Supervisor {
     else runtime.completions?.stop();
     runtime.phase = 'stopping';
     this.resources.clear(runtime.child);
-    // 启动期间被停止：挂起的 start 以 slot_unknown 结束，而不是伪装成运行失败。
-    runtime.abortReason = runtime.abortReason ?? new AirError('slot_unknown');
+    // 启动请求等待本次停止的组空核验和台账结算。
+    runtime.abortReason ??= new AirError('runtime_error');
+    runtime.environment.reject(runtime.abortReason);
     runtime.plan.reject(runtime.abortReason);
     runtime.ready.reject(runtime.abortReason);
     this.store.update((draft) => {
@@ -351,6 +361,13 @@ export class Supervisor {
       if (!target) return undefined;
       target.state = clean ? 'stopped' : 'unknown';
       if (clean) delete target.workspaceLease;
+      if (clean && !runtime.started) {
+        const pending = draft.operations.find((item): item is Operation => 'slotId' in item && item.slotId === slotId && item.status === 'intent');
+        if (pending) {
+          pending.status = 'failed';
+          pending.error = runtime.failedCode ?? 'runtime_error';
+        }
+      }
       if (clean && runtime.started && target.sessionPath) {
         try { this.journal.captureSessionIdentity(target, target.sessionPath, 'stale'); }
         catch { target.state = 'unknown'; }
@@ -367,6 +384,33 @@ export class Supervisor {
       throw new WorkerStopError(reason);
     }
     return slotSummary(updated);
+  }
+
+  async inspectEnvironment(request: { name: string; slot?: string; project?: string; compare: boolean }, unavailable: ReadonlySet<string>) {
+    const runtime = request.slot ? this.runtimes.get(request.slot) : undefined;
+    if (request.slot && !runtime) throw new AirError('worker_unavailable');
+    const sessionId = runtime?.session.id;
+    const current = (): DiagnosisTarget => {
+      if (this.shuttingDown) throw new AirError('shutting_down');
+      if (unavailable.has(runtime?.projectId ?? request.project!)) throw new AirError('project_unavailable');
+      if (!runtime) return this.journal.checkProject(request.project!);
+      const slot = this.currentRuntimeSlot(runtime);
+      if (!slot || slot.session_id !== sessionId) throw new AirError('worker_unavailable');
+      const project = this.journal.checkExecutionLease(slot);
+      return slot.workspace ?? project;
+    };
+    const target = environmentDirectory(current());
+    const check = () => {
+      const next = environmentDirectory(current());
+      if (next.cwd !== target.cwd || next.dev !== target.dev || next.ino !== target.ino) throw new AirError('stale');
+    };
+    const signal = this.diagnostics.signal;
+    const worker = runtime && await diagnose(target, request.name, signal, { child: runtime.child, sessionId: sessionId! });
+    check();
+    const fresh = (!runtime || request.compare) ? await diagnose(target, request.name, signal,
+      { entry: this.workerEntry, env: this.childEnv }) : undefined;
+    check();
+    return { worker, fresh };
   }
 
   async resourceSnapshot(slotId: string, runtimeId: string, sessionId: string, tool?: ResourceTool) {
@@ -450,6 +494,7 @@ export class Supervisor {
   async shutdown(): Promise<void> {
     if (this.shuttingDown) return;
     this.shuttingDown = true;
+    this.diagnostics.abort();
     this.worktrees.cancel();
     const slotIds = [...this.runtimes.keys()];
     await Promise.all(
@@ -545,6 +590,7 @@ export class Supervisor {
     // 远程启动撤权走 stop，父轮停止则只打断尚未上线的派生启动。
     const signal = source.kind === 'delegated' ? source.signal : undefined;
     const cancel = () => {
+      runtime?.environment.reject(new AirError('stale'));
       runtime?.plan.reject(new AirError('stale'));
       runtime?.ready.reject(new AirError('stale'));
     };
@@ -557,6 +603,9 @@ export class Supervisor {
       if (runtime?.stopPromise) await runtime.stopPromise.catch(() => undefined);
       else if (runtime) await this.abortStart(runtime, plan, requestId, error);
       else this.markUnknown(plan.slotId, runtimeId);
+      // 直接回包与重放、查账都以落盘的结果为准。派生启动不能把 unknown 当成可投递目标。
+      if (source.kind === 'remote' && requestId) return this.getOperation(source.ownerId, requestId);
+      if (this.journal.requireSlot(plan.slotId).state === 'unknown') throw new AirError('slot_unknown');
       throw error instanceof AirError ? error : new AirError('runtime_error');
     } finally { signal?.removeEventListener('abort', cancel); }
   }
@@ -583,6 +632,7 @@ export class Supervisor {
       phase: 'starting',
       started: false,
       disposedSeen: false,
+      environment: deferred(),
       plan: deferred(),
       ready: deferred(),
       session: { id: plan.sessionId, path: undefined },
@@ -606,6 +656,7 @@ export class Supervisor {
     child.on('error', () => {
       this.safeOnError();
       if (!runtime.started) {
+        runtime.environment.reject(new AirError('runtime_error'));
         runtime.plan.reject(new AirError('runtime_error'));
         runtime.ready.reject(new AirError('runtime_error'));
       }
@@ -666,13 +717,15 @@ export class Supervisor {
   private async establishSession(runtime: Runtime, plan: StartPlan, selection: LaunchSelection, source: StartSource): Promise<SessionFile> {
     const init: ParentMessage = {
       type: 'init', ...selection,
-      cwd: plan.workspace?.cwd ?? plan.project.cwd,
+      ...environmentDirectory(plan.workspace ?? plan.project),
       agentDir: this.agentDir,
       sessionId: plan.sessionId,
       ...(plan.delegation ? { delegation: plan.delegation } : {}),
       ...(plan.sessionPath !== undefined ? { sessionPath: plan.sessionPath } : {}),
     };
     if (!sendToWorker(runtime.child, init)) throw new AirError('runtime_error');
+    await withTimeout(runtime.environment.promise, ENVIRONMENT_READY_MS);
+    this.checkStartStage(source, plan, runtime.runtimeId);
     const planned = await withTimeout(runtime.plan.promise, this.startupTimeoutMs);
     this.checkStartStage(source, plan, runtime.runtimeId);
     const claim = this.claimSessionFile(plan, planned.sessionPath, runtime);
@@ -825,6 +878,10 @@ export class Supervisor {
         }
         break;
       }
+      case 'environment_result': break; // 本机诊断按请求 ID 单独接收。
+      case 'environment_ready':
+        runtime.environment.resolve();
+        break;
       case 'plan':
         runtime.plan.resolve(message);
         break;
@@ -844,6 +901,7 @@ export class Supervisor {
         break;
       case 'failed':
         runtime.failedCode = message.code;
+        runtime.environment.reject(new AirError(message.code));
         runtime.plan.reject(new AirError(message.code));
         runtime.ready.reject(new AirError(message.code));
         break;
@@ -1151,6 +1209,7 @@ export class Supervisor {
     runtime.queue.clear();
     if (!runtime.started) {
       const reason = runtime.abortReason ?? new AirError('runtime_error');
+      runtime.environment.reject(reason);
       runtime.plan.reject(reason);
       runtime.ready.reject(reason);
     }

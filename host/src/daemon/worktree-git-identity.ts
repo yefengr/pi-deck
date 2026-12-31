@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import { worktreeIdSchema } from '@pi-air/protocol/control';
 import { OWNERSHIP_MARKER_FILENAME, parseWorktreePorcelain } from '@yefengr/pi-worktree/core';
 import { AirError, type Project, type Workspace } from './store-types.js';
+import { PRODUCT_PATH } from './environment.js';
 import { gitEnvironment } from './worktree-git-runner.js';
 
 const GIT_TIMEOUT_MS = 1000;
@@ -73,7 +74,7 @@ export function linkedDirectory(root: string, common: string, output: string): s
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL',
-    maxBuffer: MAX_GIT_BYTES, stdio: ['ignore', 'pipe', 'ignore'], env: gitEnvironment({ PATH: process.env.PATH }) });
+    maxBuffer: MAX_GIT_BYTES, stdio: ['ignore', 'pipe', 'ignore'], env: gitEnvironment({ PATH: PRODUCT_PATH }) });
 }
 
 /** 只核验已关联但不可用的目标。单次列表缺项、挂载点丢失或标记变化都不能证明移除。 */

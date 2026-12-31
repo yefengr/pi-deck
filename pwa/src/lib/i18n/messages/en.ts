@@ -237,6 +237,8 @@ export const en = {
       worktree_conflict: "The worktree changed. Select a workspace again.",
       capacity: "This computer cannot accept more operations right now. Try again later.",
       runtime_error: "This computer failed to process the request. Start and resume are not resent automatically.",
+      shell_init_failed: "Login shell initialization failed. Check the shell configuration on the computer, then retry.",
+      shell_init_timeout: "Login shell initialization timed out. Check the shell configuration on the computer, then retry.",
       missing_credentials: "This computer is missing required credentials. Sign in on the computer first; start and resume are not resent automatically.",
       shutting_down: "This computer is shutting down. Try again later.",
       notification_storage: "Notification storage is unavailable on this computer. Ask your administrator to check it, then try again.",

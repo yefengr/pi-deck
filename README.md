@@ -134,7 +134,7 @@ pi-air service uninstall
 ```
 
 - `install` 只写 plist，不立即启动。常驻进程固定当前 Node 和 CLI 的绝对路径；移动或重装后，用新入口重新 `stop → install → start`。隔离测试须同时显式指定 `--data-dir`、`--agent-dir` 和 `--label com.pi-air.host.test-<name>`；这两个目录及派生工作树不得与正式 Air、旧 Pi Deck 或终端 Pi 目录重叠。
-- 启动 Node 前清空继承环境，不读取 `.zshrc`。Relay 代理与 Pi 模型代理独立读取本机配置，详见 [Host 代理配置](host/README.md#代理配置)。`service install --worker-env` 只用于 Worker 的 `PATH` 和 `NODE_EXTRA_CA_CERTS`。
+- LaunchAgent 启动 Host 时仍清空继承环境。每次启动 Worker 才运行账户登录 Shell，进入目标目录取得导出变量。产品 Node 不加入命令 PATH。升级前请核对[环境与本机诊断](host/README.md#agent-运行环境与本机诊断)和[代理配置](host/README.md#代理配置)，尤其是旧 `worker-env.json` 与私有 CA。
 - `logs/` 是私有 `0700` 目录，常驻日志为 `0600`，仅记录受控事件。`service status` 看作业状态，`pi-air status` 看 Relay 在线与 Worker 数量。若操作受并发锁保护，等另一条 service 命令完成再重试。只有确认没有运行中的安装／启停命令、且先前命令被强制中断时，才应手动移除 `~/Library/LaunchAgents/.<label>.lock` 这个空目录，不要清理其他 label。
 
 ## 发布与部署

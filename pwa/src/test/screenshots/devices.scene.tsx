@@ -328,6 +328,26 @@ sceneTest("mobile", "首发启动结果未知时，在原气泡下只提供核�
   await captureScene("mobile-first-message-unconfirmed");
 });
 
+for (const layout of ["desktop", "mobile"] as const) for (const outcome of ["shell", "unknown"] as const) {
+  sceneTest(layout, `首发环境结果留在原气泡：${outcome}`, async () => {
+    const code = outcome === "unknown" ? "slot_unknown" : layout === "desktop" ? "shell_init_failed" : "shell_init_timeout";
+    const main = await sendDemoFirstMessage(layout, code, true);
+    await expect.element(main.getByText(copy.controlErrors[code], { exact: true })).toBeVisible();
+    await expect.element(main.getByRole("group", { name: "任务.md", exact: true })).toBeVisible();
+    await expect.element(main.getByRole("button", { name: copy.timeline.deliveryCheck, exact: true })).not.toBeInTheDocument();
+    const retry = main.getByRole("button", { name: copy.timeline.deliveryRetry, exact: true });
+    if (outcome === "shell") {
+      await expect.element(retry).toBeEnabled();
+      if (layout === "desktop") await captureScene("desktop-first-message-shell-failed");
+      else await captureScene("mobile-first-message-shell-timeout");
+    } else {
+      await expect.element(retry).not.toBeInTheDocument();
+      if (layout === "desktop") await captureScene("desktop-first-message-slot-unknown");
+      else await captureScene("mobile-first-message-slot-unknown");
+    }
+  });
+}
+
 sceneTest("desktop", "新会话的模型面板从所选项目读取模型并内嵌在输入卡顶部", async () => {
   const relay = await mountApp("desktop");
   relay.publishDiscovery();

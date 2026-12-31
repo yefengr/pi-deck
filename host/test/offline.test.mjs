@@ -30,7 +30,7 @@ test('离线诊断和查询不要求 Pi profile，也不碰状态文件', async 
   assert.equal(existsSync(f.agentDir), false);
 });
 
-test('doctor 使用 launchd 等价环境，显式 worker-env 覆盖终端 PATH，auth 必须是私有文件', async (t) => {
+test('doctor 使用受控工具环境，忽略旧 worker-env，auth 必须是私有文件', async (t) => {
   const f = await fixture(t, { relay: false });
   const normal = await f.cli('doctor');
   assert.equal(normal.identity_ok, true);
@@ -41,19 +41,20 @@ test('doctor 使用 launchd 等价环境，显式 worker-env 覆盖终端 PATH�
 
   writeFileSync(join(f.root, 'worker-env.json'), JSON.stringify({ PATH: '/nonexistent' }), { mode: 0o600 });
   const configured = await f.cli('doctor');
-  assert.equal(configured.git_ok, false);
-  assert.equal(configured.sh_ok, false);
+  assert.equal(configured.git_ok, true);
+  assert.equal(configured.sh_ok, true);
 
   chmodSync(join(f.agentDir, 'auth.json'), 0o644);
   const unsafe = await f.cli('doctor');
   assert.equal(unsafe.auth_file_configured, false);
 });
 
-test('doctor 等待启动较慢但可以正常执行的 Git', async (t) => {
+test('doctor 不调用旧 PATH 或前台 PATH 中的 Git', async (t) => {
   const f = await fixture(t, { relay: false });
   const bin = join(f.scratch, 'slow-bin');
   mkdirSync(bin, { mode: 0o700 });
-  writeFileSync(join(bin, 'git'), '#!/bin/sh\n[ "$1" = --version ] || exit 1\n/bin/sleep 2.25\n', { mode: 0o700 });
+  writeFileSync(join(bin, 'git'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  f.world.PATH = `${bin}:${f.world.PATH}`;
   writeFileSync(join(f.root, 'worker-env.json'), JSON.stringify({ PATH: `${bin}:${f.world.PATH}` }), { mode: 0o600 });
   assert.equal((await f.cli('doctor')).git_ok, true);
 });

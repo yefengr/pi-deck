@@ -1,5 +1,8 @@
 import { describe, expect, test, vi } from "vitest";
 import {
+  SHELL_INIT_TIMEOUT_MS, WORKER_START_PHASE_TIMEOUT_MS, WORKTREE_CREATE_REPLY_TIMEOUT_MS,
+} from "../../../../host/src/lifecycle-timeouts";
+import {
   CONTROL_VERSION,
   decodeControlRequest,
   encodeControlEvent,
@@ -1201,7 +1204,11 @@ describe("ControlClient", () => {
       const other = expect(client.listProjects()).rejects.toMatchObject({ code: "timeout" });
       await vi.advanceTimersByTimeAsync(DEFAULT_CONTROL_TIMEOUT_MS);
       await other;
-      expect(SLOT_LAUNCH_TIMEOUT_MS).toBe(205_000);
+      // 派生工作树比直接启动多等一次投递回执，不得借用规划或就绪的预算。
+      expect(SHELL_INIT_TIMEOUT_MS).toBe(10_000);
+      expect(WORKER_START_PHASE_TIMEOUT_MS).toBe(20_000);
+      expect(SLOT_LAUNCH_TIMEOUT_MS).toBe(230_000);
+      expect(WORKTREE_CREATE_REPLY_TIMEOUT_MS).toBe(SLOT_LAUNCH_TIMEOUT_MS + WORKER_START_PHASE_TIMEOUT_MS);
       await vi.advanceTimersByTimeAsync(SLOT_LAUNCH_TIMEOUT_MS - DEFAULT_CONTROL_TIMEOUT_MS - 1);
       transport.emitRoute(routeFor(encodeControlResponse(operationResponse(request, "start_slot"))));
       await expect(start).resolves.toMatchObject({ operation: "start_slot" });

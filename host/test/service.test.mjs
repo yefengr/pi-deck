@@ -129,8 +129,8 @@ test('install 写入自有 plist、日志和最小登录环境，且不读取终
   assert.equal(modeOf(join(w.root, 'logs')), 0o700);
   assert.equal(modeOf(join(w.root, 'logs', 'host.out.log')), 0o600);
   assert.equal(modeOf(join(w.root, 'logs', 'host.err.log')), 0o600);
-  assert.equal(modeOf(join(w.root, 'worker-env.json')), 0o600);
-  assert.deepEqual(JSON.parse(readFileSync(join(w.root, 'worker-env.json'), 'utf8')), { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' });
+  assert.equal(existsSync(join(w.root, 'worker-env.json')), false);
+  assert.equal(existsSync(join(w.root, '.worker-env-notified')), false);
   assert.deepEqual(w.launchctl.calls.map(([action]) => action), ['print']);
 });
 
@@ -189,10 +189,12 @@ test('service 生命周期幂等，stop/uninstall 不删除身份、配置和日
   assert.equal(w.launchctl.calls.filter((args) => args[0] === 'bootout').length, bootouts);
 
   const identity = readFileSync(join(w.root, 'identity.json'));
+  const legacy = join(w.root, 'worker-env.json');
+  writeFileSync(legacy, 'legacy settings', { mode: 0o600 });
   assert.deepEqual(uninstallService(target), { installed: false });
   assert.equal(existsSync(plist), false);
   assert.deepEqual(readFileSync(join(w.root, 'identity.json')), identity);
-  assert.ok(existsSync(join(w.root, 'worker-env.json')));
+  assert.equal(readFileSync(legacy, 'utf8'), 'legacy settings');
   assert.ok(existsSync(join(w.root, 'logs', 'host.out.log')));
   const calls = w.launchctl.calls.length;
   assert.deepEqual(uninstallService(target), { installed: false });
@@ -201,48 +203,35 @@ test('service 生命周期幂等，stop/uninstall 不删除身份、配置和日
 
 test('常驻安装独立读取 Relay 代理，plist 仍只有 PATH/HOME', (t) => {
   const w = world(t);
-  const source = join(w.scratch, 'manual-env.json');
-  const workerEnv = { PATH: '/opt/custom/bin:/usr/bin:/bin', NODE_EXTRA_CA_CERTS: '/opt/custom/fixture.pem' };
-  writeFileSync(source, JSON.stringify(workerEnv), { mode: 0o600 });
+  const legacy = join(w.root, 'worker-env.json');
+  const workerEnv = JSON.stringify({ PATH: '/opt/custom/bin:/usr/bin:/bin', NODE_EXTRA_CA_CERTS: '/opt/custom/fixture.pem' });
+  writeFileSync(legacy, workerEnv, { mode: 0o600 });
   const settings = join(w.root, 'settings.json');
   const config = JSON.stringify({ relay: { httpProxy: 'http://fixture:dummy-only@127.0.0.1:9' } });
   writeFileSync(settings, config, { mode: 0o600 });
   const target = w.target();
-  installService({ ...target, relay: 'ws://127.0.0.1:3000', workerEnvPath: source });
+  installService({ ...target, relay: 'ws://127.0.0.1:3000' });
 
-  assert.deepEqual(JSON.parse(readFileSync(join(w.root, 'worker-env.json'), 'utf8')), workerEnv);
+  assert.equal(readFileSync(legacy, 'utf8'), workerEnv);
   assert.equal(readFileSync(settings, 'utf8'), config);
   const text = readFileSync(join(w.home, 'Library', 'LaunchAgents', `${target.label}.plist`), 'utf8');
   assert.equal(programArgs(text)[3], 'PATH=/usr/bin:/bin:/usr/sbin:/sbin');
   assert.doesNotMatch(text, /PROXY|dummy-only|\/opt\/custom/);
 
-  const existing = join(w.root, 'worker-env.json');
-  const before = readFileSync(existing);
   installService({ ...target, relay: 'ws://127.0.0.1:3000' });
-  assert.deepEqual(readFileSync(existing), before);
+  assert.equal(readFileSync(legacy, 'utf8'), workerEnv);
 });
 
-test('worker-env 拒绝非 0600、未知键和符号链接', (t) => {
+test('常驻服务注册忽略旧文件及其权限，不读取、不改写、不留提示标记', (t) => {
   const w = world(t);
   const source = join(w.scratch, 'manual-env.json');
-  writeFileSync(source, JSON.stringify({ PATH: '/usr/bin:/bin' }), { mode: 0o600 });
-  chmodSync(source, 0o644);
-  assert.throws(() => installService({ ...w.target(), relay: 'ws://127.0.0.1:3000', workerEnvPath: source }),
-    (error) => error.code === 'invalid_worker_env');
-
-  for (const unsupported of [{ SECRET: 'nope' }, { HTTPS_PROXY: 'http://127.0.0.1:9' }]) {
-    writeFileSync(source, JSON.stringify(unsupported), { mode: 0o600 });
-    chmodSync(source, 0o600);
-    assert.throws(() => installService({ ...w.target(), relay: 'ws://127.0.0.1:3000', workerEnvPath: source }),
-      (error) => error.code === 'invalid_worker_env');
-  }
-
-  const installed = join(w.root, 'worker-env.json');
-  writeFileSync(source, JSON.stringify({ PATH: '/usr/bin:/bin' }), { mode: 0o600 });
-  symlinkSync(source, installed);
-  assert.throws(() => installService({ ...w.target(), relay: 'ws://127.0.0.1:3000' }),
-    (error) => error.code === 'invalid_worker_env');
-  assert.equal(existsSync(join(w.home, 'Library', 'LaunchAgents', `${w.target().label}.plist`)), false);
+  writeFileSync(source, 'not JSON', { mode: 0o644 });
+  const legacy = join(w.root, 'worker-env.json');
+  symlinkSync(source, legacy);
+  assert.deepEqual(installService({ ...w.target(), relay: 'ws://127.0.0.1:3000' }), { installed: true });
+  assert.equal(lstatSync(legacy).isSymbolicLink(), true);
+  assert.equal(readFileSync(source, 'utf8'), 'not JSON');
+  assert.equal(existsSync(join(w.root, '.worker-env-notified')), false);
 });
 
 test('自定义 root 需要显式 data/agent/label，且拒绝正式目录树和路径别名', (t) => {

@@ -128,7 +128,7 @@ class ResumeSends {
 
   retry = (send: ResumeSend) => {
     const options = this.current;
-    if (!options || send.phase !== 'failed') return;
+    if (!options || send.phase !== 'failed' || send.error === 'slot_unknown') return;
     const row = options.rows.find(row => row.key === send.row.key);
     const slot = row?.slot;
     const client = options.getClient(send.deviceId);

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -72,7 +72,8 @@ async function startWorker(t) {
     }
   };
   const sessionId = randomUUID();
-  send({ type: 'init', cwd, agentDir, sessionId });
+  const { dev, ino } = statSync(cwd, { bigint: true });
+  send({ type: 'init', cwd, dev: String(dev), ino: String(ino), agentDir, sessionId });
   const { sessionPath } = await next('plan');
   send({ type: 'grant', sessionPath });
   await next('ready');

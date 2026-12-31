@@ -7,6 +7,7 @@ import remarkGfm from 'remark-gfm';
 import remarkParse from 'remark-parse';
 import remarkRehype from 'remark-rehype';
 import { unified } from 'unified';
+import { LEGACY_WORKER_ENV, LEGACY_WORKER_ENV_MARKER } from '../../daemon/worker-env-notice.js';
 import type { TimelineRuntime } from '../timeline/runtime.js';
 import type { ResolvedFile } from './reader.js';
 import { FileAccessError } from './safe-open.js';
@@ -38,7 +39,7 @@ export function assertPublicSource(path: string, roots: PrivateRoots): void {
   const name = basename(path).toLowerCase();
   if (basename(parent) === '.ssh' && /^id_/u.test(name) && !name.endsWith('.pub')) throw new FileAccessError('permission_denied');
   const userFile = ['auth.json', 'models.json', 'provider-manager.json', 'settings.json'].includes(name);
-  const hostFile = ['identity.json', 'state.json', 'settings.json', 'worker-env.json'].includes(name) ||
+  const hostFile = ['identity.json', 'state.json', 'settings.json', LEGACY_WORKER_ENV, LEGACY_WORKER_ENV_MARKER].includes(name) ||
     /^state\.(?:before-apfs-|rebind-).+\.json$/u.test(name);
   if (!userFile && !hostFile) return;
   // 只比较路径，不打开其他产品的配置。隔离 HOME 也不能使账户目录中的凭据变成可交付文件。

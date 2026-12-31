@@ -1,6 +1,6 @@
 import { setGlobalProxyFromEnv } from 'node:http';
 import type { MessagePort } from 'node:worker_threads';
-import { quotaCredentials } from '@yefengr/pi-provider-manager/managed';
+import type { quotaCredentials } from '@yefengr/pi-provider-manager/managed';
 import { QuotaRequestError, quotaFailureReason } from '../daemon/provider-quota-errors.js';
 import { readQuotaProxy } from '../daemon/provider-quota-network.js';
 
@@ -25,6 +25,8 @@ export async function runQuotaAuthThread(input: QuotaAuthInput, port: MessagePor
   let failure: QuotaRequestError | undefined;
   let result: QuotaAuthResult;
   try {
+    // 供应商管理会加载 SDK；只在独立额度线程内导入，普通 Worker 先初始化登录环境。
+    const { quotaCredentials } = await import('@yefengr/pi-provider-manager/managed');
     const proxy = await readQuotaProxy(input.agentDir, signal);
     if (proxy) restoreProxy = setGlobalProxyFromEnv({ HTTP_PROXY: proxy.href, HTTPS_PROXY: proxy.href });
     // SDK 可能将上游异常收敛成无凭据，只在本线程观察固定失败分类；不自行请求或解析 OAuth。

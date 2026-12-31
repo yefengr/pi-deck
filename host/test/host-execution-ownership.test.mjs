@@ -25,6 +25,7 @@ const turn = ownerId => send({ type: 'turn_start', id: 'turn', ownerId });
 process.on('message', msg => {
   if (msg.type === 'init') {
     init = msg;
+    send({ type: 'environment_ready' });
     send({ type: 'plan', sessionPath: join(init.agentDir, 'sessions', init.sessionId + '.jsonl') });
   } else if (msg.type === 'grant') {
     const ready = () => send({ type: 'ready', sessionId: init.sessionId, sessionPath: msg.sessionPath });

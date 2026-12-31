@@ -13,7 +13,7 @@ import { useSessionWindow } from "@/lib/pwa/use-session-window";
 import { useUnifiedSessions } from "@/lib/pwa/use-unified-sessions";
 import { workspaceSessionKey } from "@/lib/pwa/active-selection-keys";
 import { submitInBackground, useResumeSends, type ResumeSend } from "@/lib/pwa/use-resume-sends";
-import { useSessionLauncher } from "@/lib/pwa/use-session-launcher";
+import { useSessionLauncher, type SessionControlErrorCode } from "@/lib/pwa/use-session-launcher";
 import { previewKey, storePreview, useProjectLaunchCatalog } from "@/lib/pwa/use-project-launch-catalog";
 import { draftChoice, modelInGroup, savedPreview, switchLevel, type DraftPreset } from '@/lib/pwa/project-model-choice';
 import { workspaceReadOnly, type UnifiedSession } from "@/lib/pwa/unified-sessions";
@@ -318,6 +318,7 @@ function PwaAppContent({ operationNotifications, standalone = false, startupClic
 
   const [offlineKey, setOfflineKey] = useState<string | null>(null);
   const [offlineFallback, setOfflineFallback] = useState<UnifiedSession | null>(null);
+  const commandResumeSelection = useRef<string | null>(null);
   const [startupSessionKey, setStartupSessionKey] = useState<string | null>(null);
   const startupSelectionPending = useRef(true);
   const [pendingClick, setPendingClick] = useState(startupClick ?? null);
@@ -343,7 +344,7 @@ function PwaAppContent({ operationNotifications, standalone = false, startupClic
     rollbackLaunchRef.current(attempt);
     if (attempt.cold && attempt.slot) closeUncommittedLaunchRef.current();
   }, [storeLaunch]);
-  const failLaunch = useCallback(({ settled = false }: { settled?: boolean } = {}) => {
+  const failLaunch = useCallback(({ settled = false, error }: { settled?: boolean; error?: SessionControlErrorCode } = {}) => {
     const attempt = launchRef.current;
     if (!attempt) return;
     const cold = attempt.cold;
@@ -360,14 +361,15 @@ function PwaAppContent({ operationNotifications, standalone = false, startupClic
       return;
     }
     const unsettledRequest = settled ? undefined : cold.unsettledRequest;
+    const failure = error === "shell_init_failed" || error === "shell_init_timeout" || error === "slot_unknown" ? error : undefined;
     storeLaunch({ ...attempt, slot: undefined, handoff: undefined, configExchange: undefined,
-      cold: { ...cold, unsettledRequest, phase: unsettledRequest?.id ? "unconfirmed" : "failed" } });
+      cold: { ...cold, unsettledRequest, failure, phase: unsettledRequest?.id ? "unconfirmed" : "failed" } });
   }, [cancelLaunch, storeLaunch]);
-  const handleSettledLaunchFailure = useCallback((deviceId: string, requestId: string) => {
+  const handleSettledLaunchFailure = useCallback((deviceId: string, requestId: string, error: SessionControlErrorCode) => {
     const attempt = launchRef.current;
     if (attempt?.deviceId !== deviceId || attempt.cold?.unsettledRequest?.id !== requestId) return;
     // 若查账比 executeLaunch 先返回，替换 attempt 也会让尚未收口的启动退出。
-    failLaunch({ settled: true });
+    failLaunch({ settled: true, error });
   }, [failLaunch]);
   const interruptLaunch = useCallback(() => {
     const attempt = launchRef.current;
@@ -651,6 +653,7 @@ function PwaAppContent({ operationNotifications, standalone = false, startupClic
     if (!keepTimeline) setOwnedLaunch(null);
     setOfflineKey(null);
     setOfflineFallback(null);
+    commandResumeSelection.current = null;
     setLiveSession(null);
     operationNotifications.clearSession();
     setOnlineConfig(undefined);
@@ -2079,7 +2082,7 @@ function PwaAppContent({ operationNotifications, standalone = false, startupClic
     }
     const attempt: LaunchAttempt = { deviceId, text, files, draftKey, draftVersion, coldVersion,
       controlClient: intent.worktree && client ? client : undefined,
-      cold: { ...intent, phase: "launching", unsettledRequest }, configExchange: launchReadback(intent) };
+      cold: { ...intent, phase: "launching", failure: undefined, unsettledRequest }, configExchange: launchReadback(intent) };
     void executeLaunch(attempt, () => launcher.start(deviceId, intent.projectId, (requestId, rejection) => {
       unsettledRequest.id = requestId;
       if (!rejection || launchRef.current !== attempt) return;
@@ -2091,16 +2094,19 @@ function PwaAppContent({ operationNotifications, standalone = false, startupClic
         operationNotifications.notify(t.controlErrors[rejection]);
         return;
       }
-      if (!worktreeChoice) return;
-      // 明确拒绝发生在实例启动前，回到同一份草稿让用户重选；未知结果仍留在原气泡查账。
-      selectWorktree({ ...worktreeChoice, rejection: rejection === "slot_active" ? "busy" : "stale" });
-      cancelLaunch();
+      if (worktreeChoice && (rejection === "slot_active" || rejection.startsWith("worktree_"))) {
+        // 明确的工作树预检拒绝回到同一份草稿；已经进入启动的失败留在原气泡。
+        selectWorktree({ ...worktreeChoice, rejection: rejection === "slot_active" ? "busy" : "stale" });
+        cancelLaunch();
+        return;
+      }
+      failLaunch({ settled: true, error: rejection });
     }, intent.worktree?.id, intent.selection));
   };
   const retryMessage = (requestId: string) => {
     const attempt = launchRef.current;
     if (!attempt?.cold) { retryFailed(requestId); return; }
-    if (attempt.cold.key !== requestId || attempt.cold.phase !== "failed") return;
+    if (attempt.cold.key !== requestId || attempt.cold.phase !== "failed" || attempt.cold.failure === "slot_unknown") return;
     if (attempt.slot) {
       const { slot, cold } = attempt;
       const observedRuntime = deviceReads.get(attempt.deviceId)?.slots.find((row) => row.slot_id === slot.slot_id)?.runtime_instance_id;
@@ -2515,7 +2521,11 @@ function PwaAppContent({ operationNotifications, standalone = false, startupClic
     attachmentComposer.selectLocal({ deviceId: target.deviceId, endpointId: target.slotId, sessionId: target.sessionId });
   }, [attachmentComposer, resumable, launchAttempt, preparingMessage, offlineKey]);
   useEffect(() => {
-    if (!offlineKey || switching || launchRef.current || waitForResume && preparingMessage.phase !== "ready") return;
+    // 查账没有接管资格。已收到直接回包后握手失败或发现另一端抢先恢复，仍沿用原实时阅读行为。
+    const reconnectAfterDirectReply = preparingMessage?.phase === "failed"
+      && (preparingMessage.slot.runtime_instance_id || preparingMessage.error === "slot_active");
+    if (!offlineKey || switching || launchRef.current || commandResumeSelection.current === offlineKey
+      || preparingMessage && preparingMessage.phase !== "ready" && !reconnectAfterDirectReply) return;
     const live = onlineSessions.find(row => row.key === offlineKey && row.endpoint);
     let cancelled = false;
     if (live?.endpoint) queueMicrotask(() => {
@@ -2531,7 +2541,7 @@ function PwaAppContent({ operationNotifications, standalone = false, startupClic
       } else openLiveEndpoint(live.deviceId, live.endpoint!.endpoint_id);
     });
     return () => { cancelled = true; };
-  }, [offlineKey, switching, launchAttempt, onlineSessions, openLiveEndpoint, preparingMessage, waitForResume, isSwitchPending, modelPresentations, selectedHistory]);
+  }, [offlineKey, switching, launchAttempt, onlineSessions, openLiveEndpoint, preparingMessage, isSwitchPending, modelPresentations, selectedHistory]);
   const leaveLaunch = () => { startupSelectionPending.current = false; cancelLaunch(); };
   const freshSelection = !coldLaunch && !liveTarget && !offlineKey && !selectedHistory;
   const newWorkspace = () => {
@@ -2583,7 +2593,9 @@ function PwaAppContent({ operationNotifications, standalone = false, startupClic
     selectionRef.current?.select(row);
   };
   const beginSelection = (row: UnifiedSession) => {
-    if (selectedViewKey === row.key || row.endpoint && findRuntimeRow(row) && !exitedEndpoint) { restoreSwitchOut(); return; }
+    const openConfirmedLiveRow = offlineKey === row.key && row.liveReady && (commandResumeSelection.current === row.key
+      || preparingMessage?.phase === "failed" || preparingMessage?.phase === "unknown");
+    if (!openConfirmedLiveRow && (selectedViewKey === row.key || row.endpoint && findRuntimeRow(row) && !exitedEndpoint)) { restoreSwitchOut(); return; }
     leaveLaunch();
     // 移动端在抽屉退场开始时已预读；桌面改选只保留最后一行。
     if (!coldLaunch && !attachmentComposer.snapshot().active && !fileController.snapshot().active
@@ -2712,6 +2724,7 @@ function PwaAppContent({ operationNotifications, standalone = false, startupClic
     }
     const attempt = { deviceId, draftKey, text: draft, files: [], draftVersion: draftVersionsRef.current.get(draftKey) ?? 0,
       controlClient: client, intent, anchor };
+    commandResumeSelection.current = resumable.key;
     void executeLaunch(attempt, async () => {
       const result = await launcher.resume(deviceId, slot);
       if (!result && launchRef.current === attempt && getControlClient(deviceId) === client) {
@@ -3231,17 +3244,18 @@ function PwaAppContent({ operationNotifications, standalone = false, startupClic
     kind: "pending", id: `pending:${preparingMessage.id}`, clientRequestId: preparingMessage.id, requestId: preparingMessage.id,
     text: preparingMessage.text.trim(), localCommand: preparingMessage.localCommand, createdAt: preparingMessage.createdAt,
     delivery: waitForResume ? "pending" : preparingMessage.phase === "unknown" ? "unknown_delivery" : "failed",
-    deliveryFailure: preparingMessage.phase === "failed" ? { code: "unavailable", retryable: true } : undefined,
+    deliveryFailure: preparingMessage.phase === "failed" ? { code: "unavailable", retryable: preparingMessage.error !== "slot_unknown" } : undefined,
   };
   if (waitingItem) liveItems.push(waitingItem);
   const recoveryMessage = preparingMessage ? {
     clientRequestId: preparingMessage.id, tiles: attachments.items.filter(item => preparingMessage.files.includes(item.id)),
     unconfirmed: preparingMessage.phase === "unknown", recovery: {
       reason: preparingMessage.error ? t.controlErrors[preparingMessage.error] : undefined,
-      retry: resumable || currentLiveSessionOnline ? () => sends.retry(preparingMessage) : undefined,
+      retry: resumable || currentLiveSessionOnline || sessions.some(row => row.key === preparingMessage.row.key && row.liveReady)
+        ? () => sends.retry(preparingMessage) : undefined,
       check: preparingMessage.requestId && getControlClient(preparingMessage.deviceId)
         ? () => { void launcher.checkResume(preparingMessage.deviceId, preparingMessage.requestId!); } : undefined,
-      restore: () => {
+      restore: preparingMessage.error === "slot_unknown" ? undefined : () => {
         if (isSwitchPending() || draftKeyRef.current !== preparingMessage.context.draftKey || preparingMessage.phase !== "failed") return;
         const { deviceId, slot, files } = preparingMessage;
         if (draftsRef.current[draftKey] || attachmentComposer.hasOtherFiles({ deviceId, endpointId: slot.slot_id, sessionId: slot.session_id }, files)) {
@@ -3286,7 +3300,8 @@ function PwaAppContent({ operationNotifications, standalone = false, startupClic
         const index = launchSource.findIndex(item => item.id === id);
         const item = attachments.snapshot.items[index];
         if (item && launchAttempt === launchRef.current) retrySessionFile(item.id);
-      } : undefined, unconfirmed: projectedLaunch.phase === "unconfirmed" } : undefined)}
+      } : undefined, unconfirmed: projectedLaunch.phase === "unconfirmed",
+      failureReason: projectedLaunch.failure ? t.controlErrors[projectedLaunch.failure] : undefined } : undefined)}
     initialBudget={initialBudget} cachedPreview={cachedPreview}
     hasEarlier={!coldLaunch && hasEarlier} catchupLoading={!coldLaunch && catchupLoading}
     loadingEarlier={!coldLaunch && loadingEarlier} onLoadEarlier={loadEarlier}
