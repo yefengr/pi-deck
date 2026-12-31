@@ -110,6 +110,13 @@ test('严格校验工作树请求、取消和投递回执，不接受目录、�
   const request = { action: 'create', name: 'test', mode: 'new-branch', branch: 'topic/a', baseRef: 'HEAD', task: 'test' };
   const message = { type: 'worktree_request', id, turnId: randomUUID(), sessionId: randomUUID(), model: selection, request };
   assert.deepEqual(parseWorkerMessage(message), message);
+  const move = { ...request, moveFiles: ['docs/方案.md', 'image.png'] };
+  assert.deepEqual(parseWorkerMessage({ ...message, request: move }).request, move);
+  for (const invalid of [{ task: undefined }, { mode: 'existing-branch' }, { baseRef: 'main' }, { moveFiles: [] },
+    { moveFiles: Array(33).fill('a') }, { moveFiles: ['../a'] }, { moveFiles: ['/a'] }, { moveFiles: ['图'.repeat(342)] },
+    { moveFiles: [null] }, { moveFiles: 'a' }]) {
+    assert.equal(parseWorkerMessage({ ...message, request: { ...move, ...invalid } }), null);
+  }
   for (const fields of [{ ownerId }, { id: 'invalid' }, { model: { ...selection, cwd: '/' } },
     { request: { ...request, path: '/' } }, { request: { ...request, branch: '../escape' } }, { request: { ...request, task: ' ' } },
     { request: { action: 'remove', confirmed: false, worktreeId: '1'.repeat(64) } }, { request: { action: 'list', repo: '.' } }]) {
@@ -165,7 +172,7 @@ test('隔离全局、项目、本地和自动发现的原生入口，重载仍�
 });
 
 test('普通会话重载后仍能发起创建，工具目标模型与真实来源分开，拒绝向来源反向委派', async (t) => {
-  const args = { name: 'demo', mode: 'new-branch', branch: 'topic/demo', baseRef: 'HEAD', task: 'independent', ...selection };
+  const args = { name: 'demo', mode: 'new-branch', branch: 'topic/demo', baseRef: 'HEAD', task: 'independent', sessionName: '验收', moveFiles: ['draft'], ...selection };
   const w = await worker(t, { delegation: null, tool: { name: 'worktree_create', args } });
   await w.next('ready');
   w.prompt('must not run');

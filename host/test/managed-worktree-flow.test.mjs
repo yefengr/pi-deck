@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +14,7 @@ const remove = 'remove this worktree, keep the branch';
 const task = 'fixture-hold: check app/entry.txt in the independent session';
 const branch = 'feature/checked';
 
-async function world(t, options) {
+async function world(t, options, onPrompt) {
   const requests = [];
   let listedId;
   const w = await workspaceFixture(t, {
@@ -24,6 +24,7 @@ async function world(t, options) {
       const last = body.messages.at(-1);
       if (last.role !== 'user') return;
       const text = JSON.stringify(last.content);
+      onPrompt?.(text);
       if (text.includes(create)) return { name: 'worktree_create', args: {
         name: 'checked', mode: 'new-branch', branch, baseRef: 'main', ...options,
       } };
@@ -34,7 +35,9 @@ async function world(t, options) {
   const sourceTool = async (prompt, name) => {
     const start = requests.length;
     await w.send(prompt);
-    const result = await w.push(frame => frame.type === 'timeline_event' && frame.event.kind === 'tool' && frame.event.tool === name);
+    // 移交回执在子会话明确接收、两端逐项复核和私有备份落盘之后才发送。
+    const result = await w.push(frame => frame.type === 'timeline_event' && frame.event.kind === 'tool' && frame.event.tool === name,
+      name === 'worktree_create' && options?.moveFiles ? 45_000 : undefined);
     await w.push(frame => frame.type === 'timeline_event' && frame.event.kind === 'run_end');
     await w.hello();
     assert.ok(requests[start]?.tools, `模型未收到工具列表：${name}`);
@@ -81,6 +84,83 @@ async function world(t, options) {
   };
   return { ...w, requests, createChild, listTrees, sourceTool };
 }
+
+test('子目录项目：子会话首轮即读到完整新稿，主区只恢复移交项，保留调度和无关暂存', async t => {
+  const paths = ['entry.txt', '专属/验收说明.md', '专属/图.png'];
+  const drafts = [Buffer.from('实施方案 v3'), Buffer.from('验收要求'), Buffer.from([137, 80, 0, 255])];
+  const prompt = '独立验收 app/entry.txt 和 app/专属；调度文档由主区维护';
+  const firstReads = [];
+  const w = await world(t, { baseRef: 'HEAD', task: prompt, moveFiles: paths }, text => {
+    if (text.includes(prompt)) firstReads.push(paths.map(path => {
+      const file = join(w.target, 'app', path);
+      return existsSync(file) && readFileSync(file);
+    }));
+  });
+  const schedules = ['BACKLOG.md', 'ROADMAP.md'];
+  for (const name of schedules) writeFileSync(join(w.cwd, name), '初版');
+  w.git(w.cwd, 'add', ...schedules);
+  w.git(w.cwd, '-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'schedules');
+  for (const name of schedules) writeFileSync(join(w.cwd, name), `${name} 主区变更`);
+  writeFileSync(join(w.cwd, 'other'), '无关暂存');
+  w.git(w.cwd, 'add', 'other');
+  const index = w.git(w.cwd, 'ls-files', '-s');
+  mkdirSync(join(w.cwd, '专属'));
+  paths.forEach((path, i) => writeFileSync(join(w.cwd, path), drafts[i]));
+  const { receipt } = await w.createChild();
+  assert.partialDeepStrictEqual(receipt.details, { accepted: true, transfer: { written: true, cleaned: true } });
+  await eventually(() => firstReads.length);
+  assert.deepEqual(firstReads, [drafts]);
+  assert.equal(w.git(w.cwd, 'ls-files', '-s'), index);
+  assert.equal(readFileSync(join(w.cwd, 'other'), 'utf8'), '无关暂存');
+  for (const name of schedules) {
+    assert.equal(readFileSync(join(w.cwd, name), 'utf8'), `${name} 主区变更`);
+    assert.equal(readFileSync(join(w.target, 'app', name), 'utf8'), '初版');
+  }
+  assert.equal(readFileSync(join(w.cwd, 'entry.txt'), 'utf8'), 'source');
+  assert.deepEqual(readdirSync(join(w.cwd, '专属')), []);
+  assert.deepEqual(readdirSync(join(w.f.root, 'worktree-transfers')), []);
+});
+
+test('真实 Host 清理首项后强制终止：重启后首个受管列表可对账，不会继续移交', { timeout: 90_000 }, async t => {
+  const w = await world(t, { baseRef: 'HEAD', task: '独立检查资料 app/entry.txt', moveFiles: ['entry.txt', 'draft'] });
+  await w.seed();
+  assert.deepEqual(await w.host.stop(), [0, null]);
+  const path = join(w.cwd, 'entry.txt');
+  writeFileSync(path, 'v3');
+  writeFileSync(join(w.cwd, 'draft'), 'second');
+  const fault = join(w.f.scratch, 'interrupt.mjs');
+  writeFileSync(fault, `import { Replacement } from ${JSON.stringify(new URL('../dist/daemon/worktree-transfer-files.js', import.meta.url))};
+    const apply = Replacement.prototype.apply;
+    Replacement.prototype.apply = function () {
+      apply.call(this);
+      if (this.site.path === ${JSON.stringify(path)}) process.kill(process.pid, 'SIGKILL');
+    };`);
+  const restart = async () => {
+    const host = await w.f.host();
+    await eventually(() => w.state().state === 'ready', 20_000);
+    w.slot.runtime_instance_id = w.state().runtime_instance_id;
+    await w.hello();
+    return host;
+  };
+  w.f.world.NODE_OPTIONS = `--import=${fault}`;
+  const host = await restart();
+  delete w.f.world.NODE_OPTIONS;
+  await w.send(create);
+  assert.deepEqual(await host.closed, [null, 'SIGKILL']);
+  await restart();
+  const [batch] = readdirSync(join(w.f.root, 'worktree-transfers'));
+  const dir = join(w.f.root, 'worktree-transfers', batch);
+  assert.equal(readFileSync(join(dir, '0.bin'), 'utf8'), 'v3');
+  assert.equal(readFileSync(join(dir, '1.bin'), 'utf8'), 'second');
+  await w.send(list);
+  const entry = await eventually(() => w.entries().find(item => item.message?.toolName === 'worktree_list'), 20_000);
+  const reports = JSON.parse(entry.message.content[0].text).pending_transfers;
+  assert.partialDeepStrictEqual(reports[0], { batch, path: 'entry.txt', phase: 'cleaning', backup: '备份已核验' });
+  assert.equal(reports[1].path, 'draft');
+  assert.equal(readFileSync(path, 'utf8'), 'source');
+  assert.equal(readFileSync(join(w.cwd, 'draft'), 'utf8'), 'second');
+  assert.equal(w.f.inputs.filter(input => input.text.includes('独立检查资料 app/entry.txt')).length, 1);
+});
 
 test('仅内置工具：独立任务只投递一次，来源同时在线，按列表 ID 清理自身后可回读历史', async (t) => {
   const w = await world(t, { task, sessionName: '独立检查入口', provider: 'fixture', model: 'synthetic-2' });
@@ -208,7 +288,10 @@ test('用户全局也安装原生包：启动和重载保持内置工具，仅�
   await w.push(frame => frame.type === 'session_reloaded');
   await w.hello();
   const before = w.f.inputs.length;
+  writeFileSync(join(w.cwd, 'entry.txt'), 'local only');
   const { child, state, hello, receipt } = await w.createChild();
+  assert.equal(readFileSync(join(w.target, 'app', 'entry.txt'), 'utf8'), 'source');
+  assert.equal(readFileSync(join(w.cwd, 'entry.txt'), 'utf8'), 'local only');
   assert.equal(child.session_name, undefined);
   assert.match(receipt.content[0].text, /未投递任务.*等待用户输入.*不要在来源会话代为实施/);
   assert.equal(child.state, 'ready');

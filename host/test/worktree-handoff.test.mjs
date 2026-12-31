@@ -6,6 +6,8 @@ import test from 'node:test';
 import { decodeServerFrameV2, encodeClientFrameV2 } from '@pi-air/protocol/session';
 import { Store } from '../dist/daemon/store.js';
 import { Supervisor } from '../dist/daemon/supervisor.js';
+import { WorktreeTransfer } from '../dist/daemon/worktree-transfer.js';
+import { fixture as transferFixture, open } from './worktree-transfer-fixture.mjs';
 import { WORKER_IDLE_MS } from '../dist/daemon/worker-idle.js';
 import { eventually, fixture, sessionFrame, slowShutdownExtension, SLOW_SHUTDOWN_MARKER } from './fixture.mjs';
 
@@ -70,6 +72,26 @@ async function world(t, fixtureExtension = extension, supervisorOptions = {}) {
   const close = async () => { await supervisor.shutdown(); store.close(); assert.deepEqual(errors, []); };
   return { f, options, supervisor, store, slot, pushed, tick, deadlines, hello, state, send, request, message, ready, busy, close };
 }
+
+test('移交写入期间排斥启动、清理及切换，派生启动前归还交接锁', async t => {
+  const w = open(transferFixture(t), t);
+  const install = WorktreeTransfer.prototype.install;
+  let guarded = false;
+  t.mock.method(WorktreeTransfer.prototype, 'install', async function (tree, workspace) {
+    await assert.rejects(w.service.handoff.run(tree.id, async () => {}), { code: 'slot_active' });
+    assert.throws(() => w.journal.prepareStart(w.source.slot.project_id, workspace), { code: 'request_conflict' });
+    assert.equal(w.journal.removing.has(tree.root), true);
+    guarded = true;
+    return install.call(this, tree, workspace);
+  });
+  w.source.start = tree => w.service.handoff.run(tree.worktree_id, async () => {
+    assert.equal(w.journal.removing.size, 0);
+    return { session_id: randomUUID() };
+  });
+  const result = await w.call();
+  assert.ok(guarded);
+  assert.equal(result.details.accepted, true, result.text);
+});
 
 for (const reclaim of ['自动回收', '工作树交接']) {
   test(`真实 Worker：${reclaim}与并发停止共用一次清理，等慢扩展完整退出`, { timeout: 25_000 }, async t => {
