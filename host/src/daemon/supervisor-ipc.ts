@@ -11,6 +11,7 @@ import {
 } from '@pi-air/protocol/session';
 import type { ManagedWorktreeRequest } from '@yefengr/pi-worktree/managed';
 import { z } from 'zod';
+import { isNotification, type Notification } from '../notification-text.js';
 import { environmentResult, type EnvironmentQuery } from '../environment-ipc.js';
 
 export type TrafficClass = 'normal' | 'bulk';
@@ -159,12 +160,11 @@ export const managedWorktreeRequestSchema = z.discriminatedUnion('action', [
 ]) satisfies z.ZodType<ManagedWorktreeRequest>;
 
 export const MAX_RETAINED_RESULTS = 128;
-export const MAX_NOTIFICATION_PREVIEW = 500;
 const completionCandidate = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('run'), resultId: idSchema, groupId: idSchema,
     status: z.enum(['complete', 'interrupted', 'error']), empty: z.boolean(),
-    preview: z.string().regex(/^[^\p{Cc}\p{Cs}\p{Bidi_Control}\p{Zl}\p{Zp}]+$/u)
-      .refine(text => text.length <= MAX_NOTIFICATION_PREVIEW).optional() }),
+    notification: z.custom<Notification>(isNotification).optional() })
+    .refine(run => run.status === 'complete' || run.notification === undefined),
   z.strictObject({ kind: z.literal('fault'), resultId: z.uuid(), reason: z.literal('startup') }),
 ]);
 export const completionBatchSchema = z.strictObject({
