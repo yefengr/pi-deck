@@ -51,7 +51,7 @@ pnpm verify
 pnpm --filter pwa test:e2e
 ```
 
-根验证包含所有包的类型检查、lint、Node 单／集成测试、PWA 工作区浏览器组件测试、路由脚本检查及生产构建。`test:e2e` 依次运行桌面／窄屏生产预览回归和真实本机 Relay／Host／SDK Worker 集成，覆盖零 Worker 配对、跨端会话共享和私有结果隔离。测试使用临时 HOME、Pi profile、项目及 loopback 模型替身，完成后清理自有进程，不需要现有 Pi 凭据。`pnpm --filter @pi-air/relay start` 默认只监听 `127.0.0.1:3000`。
+根验证包含所有包的类型检查、lint、Node 单／集成测试、PWA 工作区浏览器组件测试、路由脚本检查及生产构建。macOS arm64 上，Host 的 Node 测试在日常验证和渠道取证时最多并发 6 个测试文件，降低多个 SDK Worker 同时启动时的资源争用；这与[真实 Host 浏览器测试](pwa/README.md)的并发设置相互独立。`test:e2e` 依次运行桌面／窄屏生产预览回归和真实本机 Relay／Host／SDK Worker 集成，覆盖零 Worker 配对、跨端会话共享和私有结果隔离。测试使用临时 HOME、Pi profile、项目及 loopback 模型替身，完成后清理自有进程，不需要现有 Pi 凭据。`pnpm --filter @pi-air/relay start` 默认只监听 `127.0.0.1:3000`。
 
 ## PWA 生产预览
 

@@ -54,6 +54,19 @@ for (const form of ['test', 'entry']) {
   });
 }
 
+test('Host 日常测试入口透传用例路径与退出码，不漏报失败', t => {
+  const f = fixture(t);
+  const entry = fileURLToPath(new URL('../lib/verify-host-tests.mjs', import.meta.url));
+  for (const [name, body, code] of [['pass', '', 0], ['fail', "throw Error('expected failure');", 1]]) {
+    const file = f.write(`${name}.test.mjs`, `import test from 'node:test';test('host-${name}', () => { ${body} });`);
+    const run = spawnSync(process.execPath, [entry, file], { cwd: f.root, env: { HOME: f.root }, encoding: 'utf8', timeout: 10_000 });
+    assert.ifError(run.error);
+    assert.equal(run.status, code, run.stderr);
+    assert.ok(run.stdout.includes(`host-${name}`), run.stdout);
+    assert.ok(!run.stdout.includes(`host-${name === 'pass' ? 'fail' : 'pass'}`), run.stdout);
+  }
+});
+
 test('Node 即使已有文件通过，仍拒绝另一个文件加载失败', t => {
   const f = fixture(t);
   const pass = f.write('pass.mjs', "import test from 'node:test'; test('pass', () => {});");

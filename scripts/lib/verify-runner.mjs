@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, lstatSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { hostTestFlags } from './verify-host-tests.mjs';
 import { readReport } from './verify-reports.mjs';
 import { guards } from './verify-steps.mjs';
 
@@ -22,7 +23,9 @@ export function invocation(step, dir) {
   const env = { ...step.env };
   if (step.kind === 'playwright') env.PLAYWRIGHT_JSON_OUTPUT_FILE = report;
   if (step.kind === 'vitest') env.PI_AIR_VITEST_SCREENSHOTS = output;
-  const command = step.command.map(arg => {
+  const command = step.command.flatMap(arg => {
+    // 本机调度参数随实际命令留证，不让远端按自己的平台和核数推算 Mac 并发。
+    if (step.id === 'host' && arg === '--test') return [arg, ...hostTestFlags()];
     if (arg === '--output=output') return `--output=${output}`;
     if (arg === '--outputFile.json=report.json') return `--outputFile.json=${report}`;
     if (arg === '--test-reporter=./scripts/lib/verify-node-reporter.mjs') return `--test-reporter=${reporter}`;

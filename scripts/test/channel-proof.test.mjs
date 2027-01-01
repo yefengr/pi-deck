@@ -8,6 +8,8 @@ import { proofBinding, proofScope, readProof, recordProof } from '../lib/channel
 import { verifyPreviewProof } from '../lib/channel-remote.mjs';
 import { guards, quickSteps, scopes, verificationStages } from '../lib/verify-steps.mjs';
 import { runQuick } from '../lib/verify-quick.mjs';
+import { hostTestFlags } from '../lib/verify-host-tests.mjs';
+import { invocation } from '../lib/verify-runner.mjs';
 
 const sha = '1'.repeat(40);
 const head = '2'.repeat(40);
@@ -162,6 +164,42 @@ test('任一组失败仍收齐其他已启动组，先保留首轮失败报告�
   const result = JSON.parse(readFileSync(path(input.root, '.json')));
   assert.equal(result.status, 'failed');
   assert.ok(readFileSync(join(input.root, result.attempt, 'app/report.json')).length > 0);
+});
+
+test('Host 文件并发只限制高核数 macOS arm64，两档取证保留相同本机参数，不污染远端投影和其他套件', () => {
+  for (const cores of [8, 10]) assert.deepEqual(hostTestFlags('darwin', 'arm64', cores), ['--test-concurrency=6']);
+  for (const args of [['darwin', 'arm64', 4], ['darwin', 'arm64', 7], ['darwin', 'x64', 10], ['linux', 'arm64', 10]]) {
+    assert.deepEqual(hostTestFlags(...args), []);
+  }
+  for (const profile of ['scoped', 'full-macos']) {
+    const steps = verificationStages(['host', 'relay'], profile).flat(2);
+    const host = steps.find(step => step.id === 'host');
+    const { command } = invocation(host, tmpdir());
+    assert.deepEqual(command.slice(0, command.indexOf('--test-reporter=spec')), ['node', '--test', ...hostTestFlags()]);
+    assert.equal(command.at(-1), 'test/*.test.mjs');
+    assert.ok(!host.command.some(arg => arg.startsWith('--test-concurrency')));
+    for (const step of steps.filter(step => step.kind === 'node' && step !== host)) {
+      assert.ok(!invocation(step, tmpdir()).command.some(arg => arg.startsWith('--test-concurrency')));
+    }
+  }
+});
+
+test('Host 取证绑定实际并发参数，远端只核对跨平台命令', async t => {
+  const input = fixture(t);
+  const scoped = { ...binding, requiredScope: ['host'] };
+  const proof = await recordProof({ ...input, binding: scoped });
+  verifyPreviewProof(proof, gate);
+  assert.ok(!proof.binding.commands.flat().some(arg => arg.startsWith('--test-concurrency')));
+  const file = path(input.root, '.json');
+  const record = JSON.parse(readFileSync(file));
+  const { command } = record.results.host.action;
+  const flags = hostTestFlags();
+  assert.deepEqual(command.filter(arg => arg.startsWith('--test-concurrency')), flags);
+  // 有上限时删掉，没有上限时伪造一项，两种平台都必须拒绝篡改。
+  if (flags.length) command.splice(command.indexOf(flags[0]), 1);
+  else command.splice(command.indexOf('--test') + 1, 0, '--test-concurrency=6');
+  writeFileSync(file, json(record));
+  assert.throws(() => readProof(input.root, scoped, gate), /缺失或失效/);
 });
 
 test('CI Quick 真实命令顺序、零重试与守卫；实际参数、日志或原始报告变化失效', async t => {
