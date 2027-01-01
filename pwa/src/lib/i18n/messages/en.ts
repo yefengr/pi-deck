@@ -367,7 +367,7 @@ export const en = {
     enterSendsHint: "Turn off to use Enter for new lines. Ctrl / ⌘ + Enter still sends. Mobile input is unchanged.",
     notifications: "Notifications",
     notificationEnabled: "Receive system notifications",
-    notificationHint: "Get session completion notifications from paired computers when no Pi Air page is active. The lock screen may show computer, project and session names and a reply preview. Turning this off does not affect in-app blue dots.",
+    notificationHint: "When no Pi Air page is active, receive notifications the model considers worth sending, as well as alerts about execution failures. The lock screen may show computer and project names and notification content. Turning this off does not affect in-app blue dots.",
     notificationUnsupported: "System notifications aren't available here. On iPhone or iPad, open Pi Air from the Home Screen.",
     notificationDenied: "Notification permission is blocked. Allow Pi Air notifications in your browser or system settings.",
     notificationSaving: "Saving notification settings…",

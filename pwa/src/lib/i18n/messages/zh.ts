@@ -370,7 +370,7 @@ export const zh: Messages = {
     enterSendsHint: "关闭后 Enter 换行，Ctrl / ⌘ + Enter 仍可发送。手机输入方式不变。",
     notifications: "通知",
     notificationEnabled: "接收系统通知",
-    notificationHint: "没有活跃的 Pi Air 页面时，接收已配对电脑的会话完成通知。锁屏可能显示电脑名、项目名、会话名和回复片段。关闭后不影响应用内蓝点。",
+    notificationHint: "没有活跃的 Pi Air 页面时，接收模型认为有必要发送的通知及执行异常提醒。锁屏可能显示电脑名、项目名和通知内容。关闭后不影响应用内蓝点。",
     notificationUnsupported: "当前环境不支持系统通知。在 iPhone 或 iPad 上，请从主屏幕打开 Pi Air。",
     notificationDenied: "通知权限已被拒绝。请在浏览器或系统的通知设置中允许 Pi Air 通知。",
     notificationSaving: "正在保存通知设置…",

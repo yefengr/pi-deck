@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { createECDH, randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
 import { CONTROL_VERSION, MAX_CONTROL_PAGE_ITEMS, notificationPayloadSchema } from '@pi-air/protocol/control';
 import { ActivityLeases, Notifications } from '../dist/daemon/notifications.js';
 import { Store } from '../dist/daemon/store.js';
+import { notificationText } from '../dist/notification-text.js';
 
 const SITE = 'https://push-fixture.example';
 const OWNERS = [1, 2].map(byte => Buffer.alloc(32, byte).toString('base64'));
@@ -17,6 +18,8 @@ const request = (type, fields = {}, channel_id = 'main') => ({
 const run = (fields = {}) => ({
   kind: 'run', groupId: randomUUID(), resultId: randomUUID(), status: 'complete', empty: false, ...fields,
 });
+const DRAWN_UP = { title: '请确认交付方式', message: '1. 保留旧数据  并检查 Array<string>。' };
+const requestedRun = (fields = {}) => run({ notification: DRAWN_UP, ...fields });
 const read = (slot, { result_id, revision }) => request('completion_read', {
   slot_id: slot.slot_id, session_id: slot.session_id, result_id, revision,
 });
@@ -73,7 +76,7 @@ function activity(sequence, active, idle_ms, pairing_id, channel) {
 test('完成记录按槽位和会话换代，过期或重复已读不能清除新结果', async t => {
   const h = harness(t);
   const [slot] = h.slots;
-  const first = run({ preview: '仅用于推送的预览' });
+  const first = requestedRun();
   const stateBefore = readFileSync(join(h.root, 'state.json'));
   h.service.complete({ ...slot, session_id: randomUUID() }, first);
   assert.deepEqual(h.page(), { revision: 0, items: [] });
@@ -181,20 +184,20 @@ test('关闭推送的活跃端仍免打扰；切后台不补发，出站前重�
   const [subscriber, activePage] = OWNERS;
   const configured = binding(h, subscriber, put(binding(h, subscriber), 'only-subscriber'));
   assert.equal(binding(h, activePage).binding_id, undefined);
-  const update = (...args) => h.service.control(activePage, activity(...args)).result;
+  const update = (seq, active, idle, pairing) => h.service.control(activePage, activity(seq, active, idle, pairing, 'other-session')).result;
   const { pairing_id } = update(1, false, 300_000);
   update(2, true, 0, pairing_id);
-  h.service.complete(slot, run());
+  h.service.complete(slot, requestedRun());
   update(3, false, 2, pairing_id);
   await flush();
   assert.equal(h.page().items[0].unread, true);
   assert.equal(h.calls.length, 0);
 
-  h.service.complete(slot, run());
+  h.service.complete(slot, requestedRun());
   h.page(read(slot, h.page().items[0]));
   await flush();
   assert.equal(h.calls.length, 0);
-  h.service.complete(slot, run());
+  h.service.complete(slot, requestedRun());
   update(4, true, 0, pairing_id); // 决策后、实际出站前恢复活跃。
   await flush();
   assert.equal(h.calls.length, 0);
@@ -204,7 +207,7 @@ test('关闭推送的活跃端仍免打扰；切后台不补发，出站前重�
   assert.equal(h.page().items[0].status, 'interrupted');
   assert.equal(h.calls.length, 0);
 
-  const next = run({ preview: '完成 [检查](https://hidden.example/path)。' });
+  const next = requestedRun();
   h.service.complete(slot, next, '/private/path');
   await flush();
   assert.equal(h.calls.length, 1);
@@ -216,14 +219,159 @@ test('关闭推送的活跃端仍免打扰；切后台不补发，出站前重�
   assert.equal(signal.aborted, false);
   const decoded = notificationPayloadSchema.parse(JSON.parse(payload));
   assert.partialDeepStrictEqual(decoded, { ...slot, device_id: h.store.state.deviceId, result_id: next.resultId,
-    pairing_id: configured.pairing_id, binding_id: configured.binding_id, title: 'Pi Air 会话 · 已完成' });
-  assert.match(decoded.body, /示例项目\n完成 检查。$/);
-  assert.doesNotMatch(payload, /hidden\.example|\/private\/path|p256dh|auth|only-subscriber/);
+    pairing_id: configured.pairing_id, binding_id: configured.binding_id, title: DRAWN_UP.title });
+  assert.match(decoded.body, /^[^\n]+ \/ 示例项目\n1\. 保留旧数据  并检查 Array<string>。$/);
+  assert.doesNotMatch(payload, /\/private\/path|p256dh|auth|only-subscriber/);
   h.restart();
   assert.equal(binding(h, subscriber).binding_id, configured.binding_id);
   assert.equal(h.page().items[0].result_id, next.resultId);
   await flush();
   assert.equal(h.calls.length, 1);
+});
+
+test('同样的正常结果有蓝点；仅显式申请向两个订阅各发一份，不保存文案', async t => {
+  const h = harness(t);
+  const [slot] = h.slots;
+  const subscriptions = new Map(OWNERS.map((owner, i) => {
+    const endpoint = `recipient-${i}`;
+    return [endpoint, binding(h, owner, put(binding(h, owner), endpoint))];
+  }));
+  const silent = run();
+  h.service.complete(slot, silent, '不应显示的会话名');
+  const [old] = h.page().items;
+  assert.partialDeepStrictEqual(old, { result_id: silent.resultId, unread: true });
+  await flush();
+  assert.equal(h.calls.length, 0);
+
+  const next = requestedRun({ groupId: silent.groupId });
+  h.service.complete(slot, next, '不应显示的会话名');
+  h.service.complete(slot, next);
+  const [current] = h.page().items;
+  assert.deepEqual(current, { ...old, revision: old.revision + 1, result_id: next.resultId, completed_at: current.completed_at });
+  assert.deepEqual(JSON.parse(readFileSync(join(h.root, 'completions.json'))).items, [current]);
+  await flush();
+  assert.equal(h.calls.length, 2);
+  for (const [sub, , , payload] of h.calls) {
+    const endpoint = sub.endpoint.split('/').at(-1);
+    const expected = subscriptions.get(endpoint);
+    assert.ok(expected);
+    subscriptions.delete(endpoint);
+    const decoded = notificationPayloadSchema.parse(JSON.parse(payload));
+    assert.partialDeepStrictEqual(decoded, { ...slot, result_id: next.resultId, title: DRAWN_UP.title,
+      pairing_id: expected.pairing_id, binding_id: expected.binding_id });
+    assert.equal(decoded.body, `${notificationText(hostname(), 64) ?? 'Pi Air'} / 示例项目\n${DRAWN_UP.message}`);
+  }
+  assert.equal(subscriptions.size, 0);
+
+  h.service.complete(slot, requestedRun());
+  const latest = run();
+  h.service.complete(slot, latest); // 静默结果也作废同槽位尚未出站的上一条推送。
+  await flush();
+  assert.equal(h.calls.length, 2);
+  h.restart();
+  assert.partialDeepStrictEqual(h.page().items[0], { result_id: latest.resultId, unread: true });
+  await flush();
+  assert.equal(h.calls.length, 2);
+});
+
+test('Host 拒绝不规范申请但记蓝点，完整的 110/500 码元文案才可出站', async t => {
+  const h = harness(t);
+  const [slot] = h.slots;
+  const [owner] = OWNERS;
+  binding(h, owner, put(binding(h, owner), 'validation'));
+  const rejected = [
+    { title: '缺少正文' },
+    { ...DRAWN_UP, extra: '多余字段' },
+    { ...DRAWN_UP, title: 12 },
+    { ...DRAWN_UP, message: ' 尾首空白未规范化 ' },
+    { ...DRAWN_UP, message: '私有路径 /tmp/private-fixture' },
+    { ...DRAWN_UP, message: '内部凭据' },
+    { ...DRAWN_UP, message: '带有\u202e方向控制' },
+    { ...DRAWN_UP, message: '\n首部换行' },
+    { ...DRAWN_UP, message: '长'.repeat(501) },
+  ];
+  for (const notification of rejected) {
+    const next = requestedRun({ notification });
+    h.service.complete(slot, next);
+    const [record] = h.page().items;
+    assert.partialDeepStrictEqual(record, { result_id: next.resultId, unread: true });
+    assert.equal('notification' in record, false);
+    assert.deepEqual(JSON.parse(readFileSync(join(h.root, 'completions.json'))).items, [record]);
+    await flush();
+    assert.equal(h.calls.length, 0);
+  }
+  const notification = { title: '验'.repeat(108) + '🎉', message: '收'.repeat(498) + '🎉' };
+  const valid = requestedRun({ notification });
+  h.service.complete(slot, valid);
+  await flush();
+  assert.equal(h.calls.length, 1);
+  const decoded = notificationPayloadSchema.parse(JSON.parse(h.calls[0][3]));
+  assert.equal(decoded.result_id, valid.resultId);
+  assert.equal(decoded.title, notification.title);
+  const [source, message] = decoded.body.split('\n');
+  assert.equal(message, notification.message);
+
+  // 用可编码但 JSON 转义成本大的结果 ID 构造超预算载荷，不假设合法文案本身必然超限。
+  const oversized = requestedRun({ notification, resultId: '\0'.repeat(256) });
+  const full = { ...decoded, result_id: oversized.resultId };
+  assert.equal(notificationPayloadSchema.safeParse(full).success, false);
+  assert.equal(notificationPayloadSchema.safeParse({ ...full, body: source }).success, true);
+  h.service.complete(slot, oversized);
+  assert.partialDeepStrictEqual(h.page().items[0], { result_id: oversized.resultId, unread: true });
+  await flush();
+  assert.equal(h.calls.length, 1); // 不发仅含来源的半条通知。
+});
+
+test('正常申请不用于取消和中断，程序继续发送既有安全故障提示', async t => {
+  const h = harness(t);
+  const [slot] = h.slots;
+  const [owner] = OWNERS;
+  binding(h, owner, put(binding(h, owner), 'faults'));
+  h.service.complete(slot, requestedRun(), undefined, true);
+  await flush();
+  assert.equal(h.calls.length, 0);
+  h.service.complete(slot, run({ status: 'interrupted' }));
+  await flush();
+  assert.equal(h.calls.length, 0);
+
+  const faults = [
+    [run({ status: 'error' }), '本轮执行未能完成'],
+    [{ kind: 'fault', reason: 'startup', resultId: randomUUID() }, '未能启动本轮执行'],
+    [{ kind: 'fault', reason: 'blocked', resultId: randomUUID() }, '会话执行意外中断'],
+  ];
+  for (const [outcome, message] of faults) {
+    h.service.complete(slot, outcome, '/tmp/private-session');
+    await flush();
+    assert.partialDeepStrictEqual(h.page().items[0], { result_id: outcome.resultId, unread: true });
+    const decoded = notificationPayloadSchema.parse(JSON.parse(h.calls.at(-1)[3]));
+    assert.equal(decoded.result_id, outcome.resultId);
+    assert.equal(decoded.title, 'Pi Air 会话 · 执行异常');
+    assert.equal(decoded.body.split('\n')[1], message);
+  }
+  assert.equal(h.calls.length, faults.length);
+});
+
+test('出站前撤权及订阅换代丢弃旧任务，换代后的订阅只收到新结果', async t => {
+  const h = harness(t);
+  const [slot] = h.slots;
+  const [removed, changed] = OWNERS;
+  binding(h, removed, put(binding(h, removed), 'revoked'));
+  const old = binding(h, changed, put(binding(h, changed), 'old-generation'));
+  h.service.complete(slot, requestedRun());
+  const priorRevision = h.store.state.aclRevision;
+  h.store.update(draft => { draft.owners = draft.owners.filter(owner => owner.publicKey !== removed); draft.aclRevision++; });
+  h.service.forget(removed);
+  h.service.bindings.aclChanged(removed, priorRevision);
+  const replacement = binding(h, changed, put(old, 'new-generation'));
+  await flush();
+  assert.equal(h.calls.length, 0);
+  const next = requestedRun();
+  h.service.complete(slot, next);
+  await flush();
+  assert.equal(h.calls.length, 1);
+  assert.match(h.calls[0][0].endpoint, /new-generation$/);
+  assert.partialDeepStrictEqual(notificationPayloadSchema.parse(JSON.parse(h.calls[0][3])),
+    { result_id: next.resultId, binding_id: replacement.binding_id });
 });
 
 test('订阅条件更新按 Owner 隔离，迟到 410 不撤新版本，当前 404 才失效', async t => {
@@ -242,7 +390,7 @@ test('订阅条件更新按 Owner 隔离，迟到 410 不撤新版本，当前 4
   assert.throws(() => binding(h, second, { ...put(b, 'bad-key-id'), key_id: randomUUID() }), { code: 'stale' });
   const peer = binding(h, second, put(b, 'original-b'));
   assert.equal(statSync(join(h.root, 'notification-bindings.json')).mode & 0o777, 0o600);
-  h.service.complete(slot, run());
+  h.service.complete(slot, requestedRun());
   await flush();
   assert.equal(pending.length, 2);
   const reply = name => pending[h.calls.findIndex(([sub]) => sub.endpoint.endsWith(name))];
@@ -257,6 +405,12 @@ test('订阅条件更新按 Owner 隔离，迟到 410 不撤新版本，当前 4
   assert.deepEqual(binding(h, first), replacement);
   assert.deepEqual(binding(h, second), { pairing_id: peer.pairing_id, public_key: peer.public_key,
     key_id: peer.key_id, version: peer.version + 1, configured: true });
+  h.restart();
+  assert.deepEqual(binding(h, first), replacement);
+  assert.equal(binding(h, second).binding_id, undefined);
+  assert.equal(h.page().items[0].unread, true);
+  await flush();
+  assert.equal(h.calls.length, 2);
 });
 
 test('退避按服务端等待时间和 TTL，重试前重核活跃，超时结果未知不盲重发', async t => {
@@ -267,7 +421,7 @@ test('退避按服务端等待时间和 TTL，重试前重核活跃，超时结�
   const [slot] = h.slots;
   const [owner] = OWNERS;
   binding(h, owner, put(binding(h, owner), 'retry'));
-  h.service.complete(slot, run());
+  h.service.complete(slot, requestedRun());
   await flush();
   assert.equal(h.calls.length, 1);
   t.mock.timers.tick(3_999);
@@ -279,7 +433,7 @@ test('退避按服务端等待时间和 TTL，重试前重核活跃，超时结�
   assert.equal(h.calls[1][4], h.calls[0][4] - 4);
   assert.equal(h.calls[1][3], h.calls[0][3]);
 
-  h.service.complete(slot, run());
+  h.service.complete(slot, requestedRun());
   await flush();
   assert.equal(h.calls.length, 3);
   const update = (...args) => h.service.control(owner, activity(...args)).result;
@@ -291,13 +445,13 @@ test('退避按服务端等待时间和 TTL，重试前重核活跃，超时结�
   assert.equal(h.page().items[0].unread, true);
   update(3, false, 4_000, pairing_id);
 
-  h.service.complete(slot, run());
+  h.service.complete(slot, requestedRun());
   await flush();
   assert.equal(h.calls.length, 4);
   t.mock.timers.tick(10_000);
   await flush();
   assert.equal(h.calls.length, 4);
-  h.service.complete(slot, run());
+  h.service.complete(slot, requestedRun());
   await flush();
   assert.equal(h.calls.length, 5);
   t.mock.timers.tick(300_000);
@@ -317,10 +471,10 @@ test('慢发送占满全局并发预算时账本仍可提交，已读取消排�
     draft.aclRevision++;
   });
   owners.forEach((owner, i) => binding(h, owner, put(binding(h, owner), `limited-${i}`)));
-  h.service.complete(slow, run());
+  h.service.complete(slow, requestedRun());
   await flush();
   assert.equal(h.calls.length, 8);
-  h.service.complete(ready, run());
+  h.service.complete(ready, requestedRun());
   const records = h.page().items;
   const a = records.find(r => r.slot_id === slow.slot_id), b = records.find(r => r.slot_id === ready.slot_id);
   assert.equal(a.unread, true);
@@ -370,7 +524,7 @@ test('通知表不可写时隔离故障，活跃、蓝点和主 ACL 独立；账
   const { pairing_id } = h.service.control(owner, activity(1, false, 300_000)).result;
   h.service.control(owner, activity(2, true, 0, pairing_id));
   assert.equal(h.service.activity.active(), true);
-  h.service.complete(slot, run());
+  h.service.complete(slot, requestedRun());
   assert.equal(h.page().items[0].unread, true);
   await flush();
   assert.equal(h.calls.length, 0);
@@ -382,7 +536,7 @@ test('通知表不可写时隔离故障，活跃、蓝点和主 ACL 独立；账
   const ledgerPath = join(h.root, 'completions.json');
   rmSync(ledgerPath);
   mkdirSync(ledgerPath, { mode: 0o700 }); // 账本已载入，仅替换写失败，不依赖执行用户的 chmod 权限。
-  assert.throws(() => h.service.complete(slot, run()), { code: 'notification_storage' });
+  assert.throws(() => h.service.complete(slot, requestedRun()), { code: 'notification_storage' });
   assert.throws(() => h.page(), { code: 'notification_storage' });
   await flush();
   assert.deepEqual(h.revisions, [1]);

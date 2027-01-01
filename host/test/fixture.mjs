@@ -70,7 +70,7 @@ export default (pi) => {
   });
 };`;
 
-export async function fixture(t, { extension, relay = true, hostname = 'air-fixture.local', bin, modelToolCall, modelReply, onHostLog, stubWorkerTools = false, defaultProfile = false } = {}) {
+export async function fixture(t, { extension, relay = true, hostname = 'air-fixture.local', bin, modelToolCall, modelReply, overflowAt, onHostLog, stubWorkerTools = false, defaultProfile = false } = {}) {
   const base = mkdtempSync(join(realpathSync(process.platform === 'darwin' ? '/tmp' : tmpdir()), 'air-'));
   const home = join(base, 'home');
   const scratch = defaultProfile ? join(home, '.pi-air') : join(base, 'profile');
@@ -109,7 +109,7 @@ export async function fixture(t, { extension, relay = true, hostname = 'air-fixt
       return;
     }
     // 只让带合成标记的第一轮触发 SDK 上下文溢出；压缩后的同一用户轮可以重试成功。
-    if (text.includes('fixture-overflow') && inputs.filter((entry) => entry.text.includes('fixture-overflow')).length === 1) {
+    if (inputs.length === overflowAt || (text.includes('fixture-overflow') && inputs.filter((entry) => entry.text.includes('fixture-overflow')).length === 1)) {
       res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: {
         message: 'Request exceeds the model context window (context_length_exceeded)',
         type: 'invalid_request_error', code: 'context_length_exceeded',
@@ -126,8 +126,10 @@ export async function fixture(t, { extension, relay = true, hostname = 'air-fixt
       const publish = text.includes('fixture-publish') && body.messages?.at(-1)?.role === 'user' &&
         body.tools?.some((tool) => tool.function?.name === 'publish_file');
       const call = modelToolCall?.(body, inputs.length);
-      if (call) sse({ role: 'assistant', tool_calls: [{ index: 0, id: `call_${inputs.length}`, type: 'function',
-        function: { name: call.name, arguments: JSON.stringify(call.args) } }] }, null);
+      if (call) sse({ role: 'assistant', tool_calls: [call].flat().map(({ name, args }, index) => ({
+        index, id: `call_${inputs.length}${index ? `_${index}` : ''}`, type: 'function',
+        function: { name, arguments: JSON.stringify(args) },
+      })) }, null);
       else if (publish) sse({ role: 'assistant', tool_calls: [{ index: 0, id: 'call_fixture_publication', type: 'function',
         function: { name: 'publish_file', arguments: JSON.stringify({ path: 'phase3-sample.txt' }) } }] }, null);
       else {

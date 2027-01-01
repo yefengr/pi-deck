@@ -8,6 +8,7 @@ import { configureSdkHttp } from './sdk-http.js';
 import { worktreeLoader } from './managed-worktree-loader.js';
 import { AIR_DELIVERY, airEnvironmentPrompt } from './system-prompt.js';
 import { mcpCommandFactory } from './commands.js';
+import { notifyTool } from './notify-tool.js';
 import { createPublishFileTool, type PublishFileToolOptions } from './files/publish-tool.js';
 import { createHeadlessTheme } from './headless-theme.js';
 import type { WorkspaceLifecycle } from './workspace-lifecycle.js';
@@ -85,6 +86,7 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
           { name: 'pi-provider-manager', builtin: true, replaceable: false, factory: manager.extension },
           { name: 'pi-air-delivery', builtin: true, replaceable: false, factory: (pi) => {
             pi.on('input', (event) => { hooks.input?.(event.source); });
+            pi.registerTool(notifyTool);
             if (hooks.publication) pi.registerTool(createPublishFileTool(hooks.publication));
             pi.events.on('pi-air:status', (payload) => hooks.status?.(payload));
           } },
