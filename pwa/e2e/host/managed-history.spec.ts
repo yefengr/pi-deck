@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { relative } from "node:path";
-import { expect, test, type Browser, type Page } from "playwright/test";
+import { expect, type Browser, type Page } from "playwright/test";
 import { MAX_CONTROL_PAGE_ITEMS, type SessionHistoryPage } from "@pi-air/protocol/control";
 import { fillLocalHistory, leaveAndExpectReclaim, localHistoryCounts } from "./history-pressure";
-import { composer, desktopNavigation, inner, observeWire, pairPage, prepareContext, selectSession, sessionRows, startLiveSession, startWorld, stopFixtureSlot, type World } from "./fixture";
+import { composer, desktopNavigation, inner, observeWire, pairPage, prepareContext, selectSession, sessionRows, startLiveSession, startWorld, stopFixtureSlot, test, type World } from "./fixture";
 
 const DESKTOP = { viewport: { width: 1280, height: 840 }, serviceWorkers: "block" as const, reducedMotion: "no-preference" as const };
 const COUNT = 180;

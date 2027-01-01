@@ -6,9 +6,9 @@ import { createServer as createHttpServer, request as httpRequest } from "node:h
 import { createServer as createHttpsServer } from "node:https";
 import { connect, type Socket } from "node:net";
 import { join } from "node:path";
-import { expect, test } from "playwright/test";
+import { expect } from "playwright/test";
 import { providerOperationSchema, providerQuotaEventSchema } from "@pi-air/protocol/control";
-import { composer, inner, observeWire, pairPage, prepareContext, startLiveSession, startWorld, type World } from "./fixture";
+import { composer, inner, observeWire, pairPage, prepareContext, startLiveSession, startWorld, test, type World } from "./fixture";
 
 const LOOPBACK = "127.0.0.1";
 // 公网字面地址只用于校验和 CONNECT；回环代理永远把它转发到本测试的 TLS 服务。

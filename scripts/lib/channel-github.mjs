@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path';
-import { compareProductVersions, downloadName, downloadUrl, releaseTag } from '../../packages/protocol/dist/release/index.js';
+import { isDeepStrictEqual } from 'node:util';
+import { compareProductVersions, downloadName, downloadUrl, parseProductVersion, releaseTag } from '../../packages/protocol/dist/release/index.js';
 import { isId, requireThat } from './channel-gate-ci.mjs';
 import { checkGitHubRepository, githubApi } from './channel-github-api.mjs';
 import { fileSummary, SITE } from './channel-mac-format.mjs';
@@ -56,15 +57,21 @@ function checkRelease(row, { tag, sha, prerelease, body }, { id = row?.id, draft
   return row;
 }
 
-async function snapshot(api, intent) {
+async function snapshot(api, intent, { requireAbsent = false } = {}) {
   const [refs, releases] = await parallel([api.refs(intent.version), api.releases()]);
   requireThat(refs.every(row => typeof row?.ref === 'string'), TAG_ERROR);
   const matches = refs.filter(row => row.ref === `refs/tags/${intent.tag}`);
-  requireThat(matches.length === 0 || (matches.length === 1 && matches[0].object?.type === 'commit' &&
-    matches[0].object.sha === intent.sha), TAG_ERROR);
+  if (!requireAbsent) {
+    requireThat(matches.length === 0 || (matches.length === 1 && matches[0].object?.type === 'commit' &&
+      matches[0].object.sha === intent.sha), TAG_ERROR);
+  }
   requireThat(releases.every(row => isId(row?.id) && typeof row.tag_name === 'string' &&
     (typeof row.name === 'string' || row.name === null)) && new Set(releases.map(row => row.id)).size === releases.length, RELEASE_ERROR);
   const named = releases.filter(row => row.tag_name === intent.tag || row.name === intent.tag);
+  if (requireAbsent) {
+    requireThat(matches.length === 0 && named.length === 0, 'GitHub 已存在同名正式 Tag 或 Release，请先核账');
+    return;
+  }
   requireThat(named.length <= 1, RELEASE_ERROR);
   if (named.length === 0) return undefined;
   const row = checkRelease(named[0], intent);
@@ -87,15 +94,17 @@ function checkAsset(row, expected, draft, repo) {
 async function checkAssets(api, row, expected, repo, allowMissing = false) {
   const remaining = new Map(expected.map(entry => [entry.name, entry]));
   const seen = new Set();
+  const assets = {};
   for (const asset of await api.assets(row.id)) {
     const entry = remaining.get(asset?.name);
     requireThat(entry && !seen.has(asset.id), ASSET_ERROR);
     checkAsset(asset, entry, row.draft, repo);
     seen.add(asset.id);
+    assets[entry.arch] = asset.id;
     remaining.delete(asset.name);
   }
   requireThat(allowMissing || remaining.size === 0, ASSET_ERROR);
-  return [...remaining.values()];
+  return { missing: [...remaining.values()], assets };
 }
 
 async function readSource(api, repo, download, expected) {
@@ -103,7 +112,8 @@ async function readSource(api, repo, download, expected) {
   // 改名前的公开正文可能仍指向旧仓；核对当前仓库、实际 Tag 和附件，不用新仓名重算旧正文。
   const intent = { tag, version: download.version, sha: download.sha, prerelease: download.channel === 'preview' };
   const row = checkRelease(await snapshot(api, intent), intent, { draft: false });
-  await checkAssets(api, row, expected, repo);
+  const { assets } = await checkAssets(api, row, expected, repo);
+  return { releaseId: row.id, assets };
 }
 
 export async function verifyAttachmentSource({ repo, download }, deps) {
@@ -111,14 +121,26 @@ export async function verifyAttachmentSource({ repo, download }, deps) {
   const expected = describeDownload(repo, download);
   const api = githubApi(repo, deps);
   await api.checkRepository();
-  await readSource(api, repo, download, expected);
+  return readSource(api, repo, download, expected);
+}
+
+// 新晋升在预约前查重；显式续办须按原意图对账，不调用此预查。
+export async function checkPromotionTag({ repo, plan }, deps) {
+  const { channel, mode, changed, sha, version } = plan ?? {};
+  requireThat(channel === 'stable' && mode === 'promote' && changed === true && validSha(sha) &&
+    parseProductVersion(version).rc === undefined, '只能预查新晋升的 Stable Tag 和 Release');
+  checkGitHubRepository(repo, channel);
+  const api = githubApi(repo, deps);
+  await api.checkRepository();
+  await snapshot(api, { version, tag: releaseTag(version) }, { requireAbsent: true });
 }
 
 async function verifyStep(callback, message) {
   try { await callback(); } catch { throw new Error(message); }
 }
 
-export async function publishGitHub({ repo, plan, download, files, beforePublish, verifyLinks }, deps) {
+export async function publishGitHub({ repo, plan, download, files, verifiedSource, beforePublish, verifyLinks,
+  step = (_, task) => task() }, deps) {
   const { version, sha, channel, wrapHost } = plan ?? {};
   checkGitHubRepository(repo, channel);
   const expected = describeDownload(repo, download);
@@ -127,40 +149,53 @@ export async function publishGitHub({ repo, plan, download, files, beforePublish
     typeof beforePublish === 'function' && typeof verifyLinks === 'function' &&
     (wrapHost === true ? order === 0 && download.sha === sha : wrapHost === false && files === undefined && order < 0),
   'GitHub 发布意图与安装包记录不一致');
+  const rangeRecheck = verifiedSource !== undefined;
+  requireThat(!rangeRecheck || (channel === 'stable' && wrapHost === false), '本轮附件核验仅用于复用 Stable 安装包');
   if (wrapHost) checkLocalFiles(files, expected);
 
   const tag = releaseTag(version);
   const intent = { tag, version, sha, prerelease: channel === 'preview', body: releaseBody(plan, download, expected) };
   const api = githubApi(repo, deps);
-  const links = () => verifyStep(verifyLinks, 'GitHub 安装包匿名访问复核失败');
-  await api.checkRepository();
+  const links = (check = verifyLinks) => step('github-links', () => verifyStep(check, 'GitHub 安装包匿名访问复核失败'));
+  await step('github-reconcile-repository', () => api.checkRepository());
   if (!wrapHost) {
-    await readSource(api, repo, download, expected);
-    await links();
+    await step('github-reconcile-source', async () => {
+      const source = await readSource(api, repo, download, expected);
+      // 调用方本轮已做整包核验，也必须核对重读的 Release、附件 ID 和元数据。
+      requireThat(!rangeRecheck || isDeepStrictEqual(source, verifiedSource), 'GitHub 承载 Release 或附件身份已变化，请人工核对');
+    });
+    await links(rangeRecheck ? () => verifyLinks({ range: true }) : undefined);
   }
 
   const attachments = wrapHost ? expected : [];
-  let row = await snapshot(api, intent);
+  let row = await step('github-reconcile-existing', () => snapshot(api, intent));
   if (!row) {
     const created = checkRelease(await api.create(intent), intent, { draft: true });
-    row = checkRelease(await snapshot(api, intent), intent, { id: created.id, draft: true });
+    row = await step('github-reconcile-created', async () =>
+      checkRelease(await snapshot(api, intent), intent, { id: created.id, draft: true }));
   }
   const { id, draft } = row;
-  const missing = await checkAssets(api, row, attachments, repo, draft);
+  const { missing } = await step('github-reconcile-assets', () => checkAssets(api, row, attachments, repo, draft));
   for (const entry of missing) {
-    const uploaded = await api.upload(id, download, entry.arch, files[entry.arch], entry.bytes);
-    checkAsset(uploaded, entry, true, repo);
+    await step(`github-upload-${entry.arch}`, async () => {
+      const uploaded = await api.upload(id, download, entry.arch, files[entry.arch], entry.bytes);
+      checkAsset(uploaded, entry, true, repo);
+    });
   }
 
   // 草稿可在中断后续传；公开和已公开的续办都必须重新经过控制端门禁与预约。
-  await verifyStep(beforePublish, 'GitHub 公开前门禁或预约复核失败');
+  await step('github-reconcile-before-publish', () => verifyStep(beforePublish, 'GitHub 公开前门禁或预约复核失败'));
   if (draft) {
-    row = checkRelease(await snapshot(api, intent), intent, { id, draft: true });
-    await checkAssets(api, row, attachments, repo);
+    await step('github-reconcile-draft', async () => {
+      row = checkRelease(await snapshot(api, intent), intent, { id, draft: true });
+      await checkAssets(api, row, attachments, repo);
+    });
     checkRelease(await api.publish(id), intent, { id, draft: false });
   }
-  row = checkRelease(await snapshot(api, intent), intent, { id, draft: false });
-  await checkAssets(api, row, attachments, repo);
+  await step('github-reconcile-public', async () => {
+    row = checkRelease(await snapshot(api, intent), intent, { id, draft: false });
+    await checkAssets(api, row, attachments, repo);
+  });
   if (wrapHost) await links();
   return { repo, tag, sha, id, prerelease: intent.prerelease, download };
 }

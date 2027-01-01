@@ -1,9 +1,9 @@
 import type { SlotSummary } from "@pi-air/protocol/control";
 import { readFileSync } from "node:fs";
-import { expect, test, type Page } from "playwright/test";
+import { expect, type Page } from "playwright/test";
 import {
   composer, desktopNavigation, firstMessageInput, inner, observeWire, pairPage, prepareContext,
-  reply, selectSession, sessionRows, startLiveSession, startWorld, type Wire,
+  reply, selectSession, sessionRows, startLiveSession, startWorld, test, type Wire,
 } from "./fixture";
 
 const FIRST = "重启前已完成的消息";

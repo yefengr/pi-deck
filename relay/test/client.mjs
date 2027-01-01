@@ -58,7 +58,9 @@ export class Client {
         this.waiters.delete(request);
         if (error) reject(error); else resolve(frame);
       };
-      const timer = setTimeout(() => finish(new Error('frame timeout')), timeout);
+      // 在登记等待时保留调用栈，否则超时只会指向定时器，无法定位具体的等待步骤。
+      const timedOut = new Error('frame timeout');
+      const timer = setTimeout(() => finish(timedOut), timeout);
       const request = { match, finish };
       this.waiters.add(request);
     });

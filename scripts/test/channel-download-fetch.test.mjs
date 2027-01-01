@@ -11,6 +11,9 @@ const bytes = Buffer.from([0x50, 0x4b, 3, 4, 5, 6, 7]);
 const proof = { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
 const input = { repo, arch: 'arm64', download: { host: 8, version: '1.0.0-rc.3', channel: 'preview', arm64: proof } };
 const href = 'https://github.com/yefengr/pi-deck/releases/download/air-v1.0.0-rc.3/pi-air-host-8-preview-darwin-arm64.zip';
+const renamed = 'yefengr/pi-air';
+const canonical = href.replace(repo, renamed);
+const legacyInput = { ...input, repo: renamed, legacyLink: true, range: true };
 const cdn = 'https://release-assets.githubusercontent.com/asset?sig=private';
 const alternate = 'https://objects.githubusercontent.com/asset?sig=other';
 
@@ -76,6 +79,56 @@ test('拒绝不允许的跳转、非默认端口、认证信息、降级和过�
     return response(null, 307, { location: cdn });
   } }), /跳转过多/u);
   assert.deepEqual(calls, [href, cdn, cdn, cdn, cdn]);
+});
+
+test('显式旧链允许首跳到精确新仓 URL 或直接去允许的 CDN，仍为匿名 Range', async () => {
+  for (const viaRename of [true, false]) {
+    const calls = [];
+    await fetchReleaseAsset(legacyInput, { fetch: async (url, options) => {
+      calls.push(url);
+      assert.equal(options.credentials, 'omit');
+      assert.equal(options.headers.range, 'bytes=0-3');
+      if (url === href) return response(null, 301, { location: viaRename ? canonical : cdn });
+      if (url === canonical) return response(null, 302, { location: cdn });
+      assert.equal(url, cdn);
+      return response(bytes.subarray(0, 4), 206, { 'Content-Range': `bytes 0-3/${bytes.length}` });
+    } });
+    assert.deepEqual(calls, viaRename ? [href, canonical, cdn] : [href, cdn]);
+  }
+});
+
+test('默认不准旧仓改名跳转，显式模式拒绝非首跳、变体、错路径和超预算', async () => {
+  await assert.rejects(fetchReleaseAsset({ ...input, legacyLink: true }, { fetch: () => assert.fail() }), /仅改名后的仓库/u);
+  const rejectsFirst = async (args, entry, location) => {
+    const calls = [];
+    await assert.rejects(fetchReleaseAsset(args, { fetch: async url => {
+      calls.push(url);
+      return response(null, 301, { location });
+    } }), /跳转/u);
+    assert.deepEqual(calls, [entry], location);
+  };
+  await rejectsFirst(input, href, canonical);
+  await rejectsFirst({ ...input, repo: renamed }, canonical, href);
+  for (const location of [canonical.replace('github.com', 'user:pass@github.com'), canonical.replace('github.com', 'github.com:444'),
+    canonical.replace('https:', 'http:'), `${canonical}?other=1`, `${canonical}#other`, `${canonical}?`, `${canonical}#`,
+    canonical.replace('rc.3', 'rc.4'), canonical.replace('arm64', 'x64'), canonical.replace('pi-air/', 'other/'),
+    canonical.replace('pi-air-host-8', 'pi-air-host-9'), href]) {
+    await rejectsFirst(legacyInput, href, location);
+  }
+  for (const first of [cdn, canonical]) {
+    const calls = [];
+    await assert.rejects(fetchReleaseAsset(legacyInput, { fetch: async url => {
+      calls.push(url);
+      return response(null, 302, { location: url === href ? first : canonical });
+    } }), /跳转/u);
+    assert.deepEqual(calls, [href, first]);
+  }
+  const calls = [];
+  await assert.rejects(fetchReleaseAsset(legacyInput, { fetch: async url => {
+    calls.push(url);
+    return response(null, 302, { location: url === href ? canonical : cdn });
+  } }), /跳转过多/u);
+  assert.deepEqual(calls, [href, canonical, cdn, cdn, cdn]);
 });
 
 test('Range 核对 206、总长、实际四字节及 ZIP 魔数，200 回退必须校验完整摘要', async () => {

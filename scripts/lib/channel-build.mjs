@@ -184,7 +184,8 @@ async function publishCandidate(stage, scratch, builds) {
 }
 
 export async function buildCandidate({ cwd, stage, plan, state, floor, platform, runtimeDir, legacyHtml, home }, deps = {}) {
-  requireBuild(plan?.changed === true && typeof plan.sha === 'string' && SHA.test(plan.sha), '候选缺少实际变化或完整来源提交');
+  requireBuild(plan?.channel === 'preview' && plan.mode === 'fast', '正式晋升不得进入构建入口');
+  requireBuild(plan.changed === true && typeof plan.sha === 'string' && SHA.test(plan.sha), '候选缺少实际变化或完整来源提交');
   validateChannelFloor(floor);
   await Promise.all([directory(cwd), directory(stage, true), directory(home, true)]);
   requireBuild(cwd !== CONTROL_ROOT && !inside(cwd, stage) && !inside(stage, cwd) && !inside(cwd, home) &&

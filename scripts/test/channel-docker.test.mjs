@@ -7,7 +7,8 @@ import { test } from 'node:test';
 import { dockerAdapter } from '../lib/channel-docker.mjs';
 import { chmod } from 'node:fs/promises';
 import { planChannel } from '../lib/channel-plan.mjs';
-import { activateJob, deploymentInfo, findPreview, reserveJob } from '../lib/channel-remote.mjs';
+import { previewEvidence, stableEvidence } from './channel-evidence-fixture.mjs';
+import { activateJob, deploymentInfo, findPreview, inspectPromotion, reserveJob } from '../lib/channel-remote.mjs';
 import { channelReceipt } from '../lib/channel-transaction.mjs';
 import { fileSummary } from '../lib/channel-mac-format.mjs';
 
@@ -200,6 +201,10 @@ async function fixture(t) {
   }
 
   const probes = {
+    async relays(origin, builds) {
+      assert.equal(origin, 'http://127.0.0.1:13201');
+      trace.push(`promotion-relays:${builds.map(build => build.id).join(',')}`);
+    },
     async site(origin, value, legacyFiles) {
       if (value.initialize) assert.equal(legacyFiles.length, 2);
       trace.push(`probe:${origin}`);
@@ -245,20 +250,31 @@ test('远端只接收下载记录，贯穿预约、原子站点、模拟 Compose
   const builds = { pwa: { ...peer, cache: 1, indexSha256: fileSummary(join(dir, 'index.json')).sha256 },
     relay: { ...component, imageSha256: relayImage(1).slice(7) }, host: { ...peer, data: 1, payloads } };
   const options = { state: null, inputs, sha: REVISION, channel: 'preview' };
-  const proof = { binding: { mode: 'fast', tree: REVISION, commands: [['pnpm', 'test']] }, status: 'passed' };
   async function run(stage, options, compiled, promoteGeneration) {
     const job = `job-${randomUUID()}`;
     await mkdir(join(root, job), { mode: 0o700 });
+    if (promoteGeneration) {
+      stage = join(root, job, 'stage');
+      await mkdir(stage, { mode: 0o700 });
+    }
     const { channel, sha } = options;
     const repo = channel === 'preview' ? 'yefengr/pi-deck' : 'yefengr/pi-air';
     const plan = planChannel(options);
-    const { generation, version, mode } = plan;
+    const { generation, version } = plan;
     const download = { host: 1, channel, sha, version, arm64: asset(`${channel}-arm64`), x64: asset(`${channel}-x64`) };
+    const binding = promoteGeneration ? stableEvidence(root, options, plan, download, promoteGeneration) : previewEvidence(sha);
     const spec = { job, options, initialize: !options.state, builds: compiled, plan, promoteGeneration, download,
-      evidence: { ...evidence, githubAuthorized: true, proof: { ...proof, binding: { ...proof.binding, mode } },
-        tree: REVISION, platform: deploymentInfo(root).platform, gate: { repo, mode: 'full', tree: REVISION, sha, channel } } };
+      evidence: { ...evidence, githubAuthorized: true, ...binding, platform: deploymentInfo(root).platform } };
+    const preflight = promoteGeneration && await inspectPromotion(root, promoteGeneration, undefined, undefined, adapter);
     assert.equal(reserveJob(root, stage, spec).status, 'reserved');
     assert.equal(channelReceipt(root, generation).job, job);
+    if (promoteGeneration) {
+      await assert.rejects(inspectPromotion(root, promoteGeneration, undefined, undefined, adapter), /预约/);
+      const other = structuredClone(spec);
+      other.download.arm64.sha256 = '1'.repeat(64);
+      await assert.rejects(inspectPromotion(root, promoteGeneration, undefined, other, adapter));
+      assert.deepEqual(await inspectPromotion(root, promoteGeneration, undefined, spec, adapter), preflight);
+    }
     const github = { id: generation, sha, repo, tag: `air-v${version}`, prerelease: channel === 'preview', download };
     spec.evidence.github = github;
     let accepted = false;
@@ -274,8 +290,8 @@ test('远端只接收下载记录，贯穿预约、原子站点、模拟 Compose
   assert.equal(first.status, 'success', JSON.stringify(first));
   const sourceRecord = findPreview(root, 1);
   const { state, floor } = deploymentInfo(root);
-  const stable = { ...options, state, floor, channel: 'stable', sourceRecord, promote: sourceRecord.version };
-  const second = await run(await mkdtemp(join(root, 'stable-')), stable, {}, 1);
+  const stable = { sha: REVISION, state, floor, channel: 'stable', promote: sourceRecord.version };
+  const second = await run(undefined, stable, {}, 1);
   assert.equal(second.status, 'success', JSON.stringify(second));
   assert.equal(await readFile(join(root, 'web/current/shell/air-push.js'), 'utf8'), 'air-push.js');
   assert.equal(deploymentInfo(root).state.catalog.downloads.length, 2);
@@ -385,6 +401,47 @@ test('后续发布先挂并集，回收按路由、容器、镜像、pin 顺序�
   const before = f.trace.length;
   await f.adapter.collect(retire);
   assert.deepEqual(f.trace.slice(before), ['retired:1']);
+});
+
+test('晋升 Docker 预检只读，非目标 Relay 的 pin、镜像、运行态、归属也不能缺', async t => {
+  const f = await fixture(t);
+  await f.publish(f.initialize);
+  const value = await f.stage(f.ctx(2, f.initialize.catalog));
+  value.catalog.builds.relay.unshift(f.initialize.catalog.builds.relay[0]);
+  await f.publish(value);
+  const { siteImage, legacyHtmlSha256 } = value.evidence;
+  const preflight = () => f.adapter.preflightPromotion({ root: f.root, catalog: value.catalog, siteImage, legacyHtmlSha256 });
+  f.trace.length = 0;
+  await preflight();
+  assert.deepEqual(f.trace, ['promotion-relays:1,2']);
+
+  f.trace.length = 0;
+  const old = f.containers.get(relayName(1));
+  setRunning(old, false);
+  await assert.rejects(preflight(), /保留 Relay 未在本站受管网络运行/);
+  setRunning(old, true);
+  const pin = relayPin(f.root, 1);
+  await writeFile(pin, relayImage(2));
+  await assert.rejects(preflight(), /受管 Relay 镜像与构建记录不符/);
+  await writeFile(pin, relayImage(1));
+  const image = f.images.get(relayImage(1));
+  f.images.delete(relayImage(1));
+  await assert.rejects(preflight(), /保留构建镜像缺失/);
+  f.images.set(relayImage(1), image);
+  old.Config.Labels[rootLabel] = '/other-root';
+  await assert.rejects(preflight(), /运行容器与本站受管镜像/);
+  old.Config.Labels[rootLabel] = f.root;
+
+  f.inject.foreignNetwork = true;
+  await assert.rejects(preflight(), /本站网络存在其他项目/);
+  f.inject.foreignNetwork = false;
+  const oldPwa = f.containers.get('pi-air-pwa');
+  setRunning(oldPwa, true);
+  await assert.rejects(preflight(), /无法确认 RC.2 前序容器/);
+  setRunning(oldPwa, false);
+  f.containers.set(TRIAL_NAME, { ...f.containers.get(SITE_NAME), Id: 'f'.repeat(64), Name: `/${TRIAL_NAME}` });
+  await assert.rejects(preflight(), /未对账的临时网站容器/);
+  assert.deepEqual(f.trace, []);
 });
 
 async function retirement(t) {

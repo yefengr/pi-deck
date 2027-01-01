@@ -1,19 +1,21 @@
 import { isAbsolute } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { parseProductVersion } from '../../packages/protocol/dist/release/version.js';
+import { parseProductVersion, releaseTag } from '../../packages/protocol/dist/release/index.js';
 import { isId, isRepo, readAttempt, readLatest, readWorkflow, requireThat, timestamp } from './channel-gate-ci.mjs';
+import { REPO_ID } from './channel-repository.mjs';
 import { parallel, run } from './release-pr.mjs';
-import { isMarkdownDocument } from './verify-changes.mjs';
+import { classifyDiff } from './verify-changes.mjs';
+import { sceneIndexPath } from './verify-ordinary.mjs';
 import { isSha } from './verify-source.mjs';
 
 const mainRef = 'refs/heads/main';
+const originalRepo = 'yefengr/pi-deck';
+const renamedRepo = 'yefengr/pi-air';
 const allowedRepos = new Map([
-  ['yefengr/pi-deck', ['preview']],
-  ['yefengr/pi-air', ['preview', 'stable']],
+  [originalRepo, ['preview']],
+  [renamedRepo, ['preview', 'stable']],
 ]);
 const originPrefixes = ['https://github.com/', 'git@github.com:', 'ssh://git@github.com/'];
-const rawChange = /^:([0-7]{6} [0-7]{6}) [0-9a-f]{40} [0-9a-f]{40} ([ADMT])$/;
-const docModes = { A: '000000 100644', D: '100644 000000', M: '100644 100644' };
 const isRawId = value => typeof value === 'string' && isId(Number(value)) && String(Number(value)) === value;
 
 function isPreviewVersion(version) {
@@ -21,17 +23,42 @@ function isPreviewVersion(version) {
   catch { return false; }
 }
 
-function checkInputs({ cwd, repo, sha, main, channel, pr, head, base, runId, attempt, promote, sourceRecord }) {
+function checkCheckout(cwd, repo, channel) {
   requireThat(typeof cwd === 'string' && isAbsolute(cwd) && !cwd.includes('\0') &&
-    allowedRepos.get(repo)?.includes(channel) && [sha, main, head, base].every(isSha) &&
-    new Set([sha, head, base]).size === 3 && [pr, runId, attempt].every(isRawId),
-  '发布门禁需要指定仓库、渠道、绝对路径、完整的来源与 PR SHA，以及正整数 PR、运行和轮次。');
-  if (promote === undefined) {
-    requireThat(sha === main, '直接发布只接受当前 main；历史来源须提供预发晋升记录。');
-    return;
+    (channel === undefined ? allowedRepos.has(repo) : allowedRepos.get(repo)?.includes(channel)),
+  '发布门禁需要指定可信仓库、渠道与绝对路径。');
+}
+
+function validPull({ sha, pr, head, base }) {
+  return [sha, head, base].every(isSha) && new Set([sha, head, base]).size === 3 && isRawId(pr);
+}
+
+function checkPreview(input) {
+  const { sha, main, runId, attempt, mainRunId, mainAttempt, promote, sourceRecord } = input;
+  requireThat(validPull(input) && [runId, attempt].every(isRawId),
+    '发布门禁需要完整的来源与 PR SHA，以及正整数 PR、运行和轮次。');
+  requireThat(promote === undefined && sourceRecord === undefined && sha === main,
+    'Preview 只接受当前 main，不接受晋升来源。');
+  if (mainRunId !== undefined || mainAttempt !== undefined) {
+    requireThat([mainRunId, mainAttempt].every(isRawId),
+      '只有 Preview 末次 docs 补验可同时指定正整数 --main-run 和 --main-attempt。');
   }
-  requireThat(channel === 'stable' && isPreviewVersion(promote) && sourceRecord?.version === promote && sourceRecord.sha === sha,
-    '历史晋升须提供与来源 SHA 匹配的私有预发版本记录。');
+}
+
+function promotionInput({ repo, sha, promote, sourceRecord, pr, head, base, runId, attempt, mainRunId, mainAttempt }) {
+  requireThat([pr, head, base, runId, attempt, mainRunId, mainAttempt].every(value => value === undefined),
+    'Stable 晋升使用原 Preview 的 PR 证据，不接受新的 PR 或 CI 参数。');
+  requireThat(isPreviewVersion(promote) && sourceRecord?.version === promote && sourceRecord.sha === sha && isId(sourceRecord.generation),
+    'Stable 晋升须提供与来源 SHA 匹配的成功 Preview 版本和代次。');
+  const { gate, github } = sourceRecord;
+  const tag = releaseTag(promote);
+  requireThat(gate?.channel === 'preview' && ['fast', 'quick', 'full'].includes(gate.mode) && gate.sha === sha &&
+    (gate.repo === repo || gate.repo === originalRepo && repo === renamedRepo) &&
+    (!Object.hasOwn(gate, 'repoId') || gate.repoId === REPO_ID) && isSha(gate.tree) && validPull(gate) &&
+    github?.repo === gate.repo && github.sha === sha && github.tag === tag && github.prerelease === true && isId(github.id),
+  '原 Preview 的仓库、PR、树或 GitHub 发布记录不符。');
+  return { tag, releaseId: github.id, repo: gate.repo, pr: gate.pr, head: gate.head, base: gate.base, tree: gate.tree,
+    promoteGeneration: sourceRecord.generation };
 }
 
 function readers({ cwd, repo }, execute) {
@@ -44,9 +71,9 @@ function readers({ cwd, repo }, execute) {
       try { return await execute('git', ['--no-replace-objects', '-C', cwd, ...args], { env: gitEnv }); }
       catch { throw new Error(args[0] === 'merge-base' ? '来源不是当前 main 的祖先，或本地历史不完整。' : '无法核对本地发布来源。'); }
     },
-    api: async path => {
+    api: async (path = '') => {
       try {
-        return JSON.parse(await execute('gh', ['api', '--hostname', 'github.com', '--method', 'GET', `repos/${repo}/${path}`], { cwd }));
+        return JSON.parse(await execute('gh', ['api', '--hostname', 'github.com', '--method', 'GET', `repos/${repo}${path ? `/${path}` : ''}`], { cwd }));
       } catch { throw new Error('无法读取指定 GitHub 仓库的发布门禁记录。'); }
     },
   };
@@ -65,24 +92,28 @@ async function checkOrigin(git, repo) {
   'origin 必须只有指向指定 GitHub 仓库的读取和推送地址。');
 }
 
-async function checkMain(api, main) {
+async function checkMain(api, repo, main) {
+  const repository = await api();
+  requireThat(isRepo(repository, repo, REPO_ID), 'GitHub 当前仓库名称或数字 ID 与可信原仓不符。');
   const ref = await api('git/ref/heads/main');
   requireThat(ref?.ref === mainRef && ref.object?.type === 'commit' && ref.object.sha === main,
     '指定 main 与 GitHub 仓库当前 main 不一致。');
 }
 
-async function readPull(api, git, { repo, pr, sha, head, base }) {
+async function readPull(api, git, { repo, pr, sha, head, base }, sourceRepo = repo) {
   const row = await api(`pulls/${pr}`);
   const created = timestamp(row?.created_at);
   const mergedAt = timestamp(row?.merged_at);
   const branch = row?.head?.ref;
+  // 历史 PR 的两侧可能各自返回当前或旧仓名，但两侧都必须是同一个固定 ID。
+  const sameRepo = entry => isRepo(entry, repo, REPO_ID) || isRepo(entry, sourceRepo, REPO_ID);
   requireThat(row?.number === Number(pr) && row.state === 'closed' && row.merged === true && row.draft === false &&
     row.merge_commit_sha === sha && Number.isFinite(created) && mergedAt >= created &&
     row.head?.sha === head && typeof branch === 'string' && branch !== 'main' && branch.length > 0 &&
-    row.base?.ref === 'main' && row.base.sha === base && isRepo(row.head.repo, repo) && isRepo(row.base.repo, repo, row.head.repo.id),
+    row.base?.ref === 'main' && row.base.sha === base && sameRepo(row.head.repo) && sameRepo(row.base.repo),
   '来源必须是指定同仓已合入 main 的非草稿 PR，且批准 head、基线及合入 SHA 一致。');
   await git('check-ref-format', `refs/heads/${branch}`);
-  return { repoId: row.head.repo.id, branch, created, mergedAt, ownerPull: row.user?.login === repo.split('/')[0] };
+  return { repoId: REPO_ID, branch, created, mergedAt, ownerPull: row.user?.login === repo.split('/')[0] };
 }
 
 async function checkTree(api, git, { sha, main, base, head }) {
@@ -96,28 +127,23 @@ async function checkTree(api, git, { sha, main, base, head }) {
   requireThat(isSha(tree) && merged.tree?.sha === tree && approved?.sha === head && approved.tree?.sha === tree,
     '本地与 GitHub 合入树或已批准的 PR head 树不一致。');
   await git('merge-base', '--is-ancestor', sha, main);
-  return tree;
+  return { tree, headAt: timestamp(approved.committer?.date) };
 }
 
-async function checkFast(git, input, pull, latest) {
-  const { base, sha, head, repo, channel, promote } = input;
-  requireThat(channel === 'preview' && promote === undefined && latest.event === 'pull_request' && latest.run_attempt === 1 &&
-    pull.branch === `release/fast-${head}` && pull.ownerPull && latest.actor?.login === repo.split('/')[0],
-  '只有同仓维护者显式 Fast 分支的首轮代码验证可以发布 Preview；其他发布需要完整 Verify。');
-  // 使用与 Verify plan 相同的路径及模式规则；只有 plan/required 成功也可能是 docs，不可当作 Fast。
-  const diff = await git('diff', '--raw', '--no-abbrev', '--no-renames', '-z', '--no-ext-diff', '--no-textconv',
-    '--ignore-submodules=none', '--no-relative', base, sha, '--');
-  const fields = diff.split('\0');
-  requireThat(fields.pop() === '' && fields.length > 0 && fields.length % 2 === 0 && !diff.includes('\ufffd'),
-    'Fast 发布无法核实代码变更范围。');
-  let code = false;
-  for (let i = 0; i < fields.length; i += 2) {
-    const match = rawChange.exec(fields[i]);
-    const path = fields[i + 1];
-    requireThat(match && path, 'Fast 发布无法核实代码变更范围。');
-    if (!isMarkdownDocument(path) || match[1] !== docModes[match[2]]) code = true;
-  }
-  requireThat(code, '仅 Markdown 的 Verify 不能作为 Fast 发布门禁。');
+async function checkLightScope(git, { base, sha, repo }, pull, latest, mode) {
+  requireThat(mode !== 'quick' || (pull.ownerPull && latest.actor?.login === repo.split('/')[0]),
+    '只有同仓维护者创建并触发的普通 PR 可以使用 Quick 发布 Preview。');
+  const [diff, entry] = await parallel([
+    git('diff', '--raw', '--no-abbrev', '--no-renames', '-z', '--no-ext-diff', '--no-textconv',
+      '--ignore-submodules=none', '--no-relative', base, sha, '--'),
+    git('ls-tree', '-z', '--full-tree', base, '--', sceneIndexPath),
+  ]);
+  // 只参考 squash 父树中的普通索引文件，不信任候选树新增的登记。
+  const [header, path] = entry.split('\t');
+  const blob = path === `${sceneIndexPath}\0` && /^100644 blob ([0-9a-f]{40})$/.exec(header)?.[1];
+  const sceneIndex = blob ? await git('cat-file', 'blob', blob) : '';
+  requireThat(!diff.includes('\ufffd') && !sceneIndex.includes('\ufffd') && classifyDiff(diff, sceneIndex) === mode,
+    'PR 的 Verify 步骤与 squash 差异的 Quick/docs 范围不一致，需要补齐实际验证。');
 }
 
 function sameRun(first, next) {
@@ -125,44 +151,97 @@ function sameRun(first, next) {
     first.head_sha === next.head_sha && first.workflow_id === next.workflow_id && first.event === next.event;
 }
 
-// 弃发不再依赖旧 PR 能通过最新门禁，但仍只能由当前可信 main 执行。
+async function readBoundRun(api, input, pull, workflow, selected, docsSupplement = false) {
+  const run = await readLatest(api, input, pull, workflow, selected?.event, { docsSupplement });
+  requireThat(sameRun(selected, run), '批准的运行已变化，必须选用最新成功的 Verify 运行及轮次。');
+  const evidence = await readAttempt(api, input.repo, run, { allowLight: input.channel === 'preview' && !docsSupplement });
+  return { input, run, ...evidence };
+}
+
+async function recheckRun(api, pull, workflow, { input, run, mode }, docsSupplement = false) {
+  const current = await readLatest(api, input, pull, workflow, run.event, { docsSupplement });
+  requireThat(sameRun(run, current) && (mode !== 'quick' || current.actor?.login === run.actor?.login) &&
+    (run.event !== 'workflow_dispatch' || current.display_title === run.display_title),
+  '门禁核对期间 PR、工作流或最新运行已变化。');
+}
+
+function runSummary({ input: { runId, attempt }, run, mode, checks }) {
+  return {
+    mode, runId, attempt, event: run.event, runHeadSha: run.head_sha,
+    ...(run.event === 'workflow_dispatch' ? { workflowSha: run.head_sha } : {}),
+    checkSuiteId: run.check_suite_id, checks,
+  };
+}
+
+async function checkOriginalRelease(api, { tag, releaseId, sha }) {
+  const [ref, release] = await parallel([api(`git/ref/tags/${tag}`), api(`releases/${releaseId}`)]);
+  requireThat(ref?.ref === `refs/tags/${tag}` && ref.object?.type === 'commit' && ref.object.sha === sha,
+    '原 Preview Tag 缺失或未直指原合入提交。');
+  requireThat(release?.id === releaseId && release.tag_name === tag && release.name === tag &&
+    release.target_commitish === sha && release.prerelease === true && release.draft === false,
+  '原 Preview Release 的 ID、Tag、提交或公开类型不符。');
+}
+
+async function verifyPromotion(input, source, { api, git }) {
+  const { repo, sha, main, channel, promote } = input;
+  const { repo: sourceRepo, pr, base, head, tree, promoteGeneration } = source;
+  const binding = { ...source, repo, sha, main };
+  const originalPull = () => readPull(api, git, binding, sourceRepo);
+  const originalRelease = () => checkOriginalRelease(api, binding);
+  const [pull, actual] = await parallel([originalPull(), checkTree(api, git, binding), originalRelease()]);
+  requireThat(actual.tree === tree, '原 Preview 记录的树与已核实的合入树不一致。');
+  const [currentPull] = await parallel([originalPull(), checkOrigin(git, repo), checkMain(api, repo, main), originalRelease()]);
+  requireThat(isDeepStrictEqual(currentPull, pull), '门禁核对期间原 Preview PR 已变化。');
+  return { repo, repoId: REPO_ID, channel, sha, main, head, base, pr, tree, mode: 'promote', promote, promoteGeneration };
+}
+
+// 弃发和候选查询不依赖旧 PR 能通过最新门禁，但仍只能由当前可信 main 执行。
 export async function currentController(cwd, repo, execute = run) {
-  requireThat(allowedRepos.has(repo), '发布仓库不受信任');
+  checkCheckout(cwd, repo);
   const { git, api } = readers({ cwd, repo }, execute);
   await checkOrigin(git, repo);
   const main = await git('rev-parse', 'HEAD');
   requireThat(isSha(main), '控制端来源无效');
-  await checkMain(api, main);
+  await checkMain(api, repo, main);
   return main;
 }
 
-/** 校验已合入的源码与同轮 GitHub 证据，不检出源码、不触发 CI、不授权部署。 */
-export async function verifySourceGate(options = {}, deps = {}) {
-  const { repo, cwd, sha, main, channel, pr, head, base, runId, attempt, promote, sourceRecord } = options;
-  const input = { repo, cwd, sha, main, channel, pr, head, base, runId, attempt, promote, sourceRecord };
-  checkInputs(input);
-  const { git, api } = readers({ cwd, repo }, deps.run ?? run);
-  await checkOrigin(git, repo);
-  await checkMain(api, main);
-  const [pull, tree, workflow, selected] = await parallel([
+async function verifyPreview(input, { api, git }) {
+  const { repo, sha, main, channel, pr, head, base, runId, mainRunId, mainAttempt } = input;
+  const [pull, { tree, headAt }, workflow, selected] = await parallel([
     readPull(api, git, input), checkTree(api, git, input), readWorkflow(api), api(`actions/runs/${runId}`),
   ]);
-  const latest = await readLatest(api, input, pull, workflow, selected?.event);
-  requireThat(sameRun(selected, latest), '批准的运行已变化，必须选用最新成功的 Verify 运行及轮次。');
-  const { mode, checks } = await readAttempt(api, repo, latest);
-  if (mode === 'fast') await checkFast(git, input, pull, latest);
-  const [currentPull, current, currentWorkflow] = await parallel([
-    readPull(api, git, input), readLatest(api, input, pull, workflow, latest.event), readWorkflow(api),
-    checkOrigin(git, repo), checkMain(api, main),
+  const primary = await readBoundRun(api, input, pull, workflow, selected);
+  if (primary.mode !== 'full') await checkLightScope(git, input, pull, primary.run, primary.mode);
+  let supplement;
+  if (primary.mode === 'docs') {
+    requireThat(mainRunId !== undefined, '末次 PR 仅通过 docs；发版须另绑当前 main 的完整手动 Verify（--main-run 和 --main-attempt）。');
+    const mainRun = await api(`actions/runs/${mainRunId}`);
+    supplement = await readBoundRun(api, { ...input, runId: mainRunId, attempt: mainAttempt }, pull, workflow, mainRun, true);
+  } else {
+    requireThat(mainRunId === undefined, '只有末次 docs 可使用 --main-run 和 --main-attempt。');
+  }
+  const [currentPull, currentWorkflow] = await parallel([
+    readPull(api, git, input), readWorkflow(api), checkOrigin(git, repo), checkMain(api, repo, main),
+    recheckRun(api, pull, workflow, primary), ...(supplement ? [recheckRun(api, pull, workflow, supplement, true)] : []),
   ]);
-  requireThat(isDeepStrictEqual(currentPull, pull) && sameRun(latest, current) && currentWorkflow.id === workflow.id &&
-    (mode !== 'fast' || current.actor?.login === latest.actor?.login) &&
-    (latest.event !== 'workflow_dispatch' || current.display_title === latest.display_title),
-  '门禁核对期间 PR、工作流或最新运行已变化。');
+  requireThat(isDeepStrictEqual(currentPull, pull) && currentWorkflow.id === workflow.id,
+    '门禁核对期间 PR、工作流或最新运行已变化。');
   return {
-    repo, sha, main, tree, channel, pr, head, base, mode, runId, attempt, event: latest.event,
-    workflow: workflow.path, workflowId: workflow.id, runHeadSha: latest.head_sha,
-    ...(latest.event === 'workflow_dispatch' ? { workflowSha: latest.head_sha } : {}),
-    checkSuiteId: latest.check_suite_id, checks, ...(promote === undefined ? {} : { promote }),
+    repo, repoId: REPO_ID, sha, main, tree, channel, pr, head, base, workflow: workflow.path, workflowId: workflow.id,
+    ...(Number.isFinite(headAt) ? { headAt } : {}), ...runSummary(supplement ?? primary), ...(supplement ? { docs: runSummary(primary) } : {}),
   };
+}
+
+/** Preview 核对当前 CI；Stable 只核对成功 Preview 的原 PR、Tag 和 Release。 */
+export async function verifySourceGate(input = {}, deps = {}) {
+  const { cwd, repo, sha, main, channel } = input;
+  requireThat(['preview', 'stable'].includes(channel) && [sha, main].every(isSha), '发布门禁需要明确渠道和完整的来源 SHA。');
+  checkCheckout(cwd, repo, channel);
+  const source = channel === 'stable' ? promotionInput(input) : undefined;
+  if (!source) checkPreview(input);
+  const connection = readers({ cwd, repo }, deps.run ?? run);
+  await checkOrigin(connection.git, repo);
+  await checkMain(connection.api, repo, main);
+  return source ? verifyPromotion(input, source, connection) : verifyPreview(input, connection);
 }

@@ -1,7 +1,7 @@
-import { expect, test } from "playwright/test";
+import { expect } from "playwright/test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { inner, observeWire, pairPage, prepareContext, startWorld, submitFirstMessage } from "./fixture";
+import { inner, observeWire, pairPage, prepareContext, startWorld, submitFirstMessage, test } from "./fixture";
 
 const COMMAND = "/air-extension-fixture";
 const EXTENSION_INPUT = "Synthetic user input from the extension";

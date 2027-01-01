@@ -1,5 +1,5 @@
-import { expect, test, type Page } from "playwright/test";
-import { composer, desktopNavigation, inner, observeWire, pairPage, prepareContext, startLiveSession, startWorld } from "./fixture";
+import { expect, type Page } from "playwright/test";
+import { composer, desktopNavigation, inner, observeWire, pairPage, prepareContext, startLiveSession, startWorld, test } from "./fixture";
 
 const REASONING_LEVELS = ["off", "minimal", "low", "medium", "high"];
 const REASONING_MODEL = { provider: "fixture", id: "synthetic-thinking" };

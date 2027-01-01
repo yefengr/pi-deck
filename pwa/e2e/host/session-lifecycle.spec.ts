@@ -1,10 +1,10 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "playwright/test";
+import { expect } from "playwright/test";
 import type { SlotSummary } from "@pi-air/protocol/control";
 import {
   composer, desktopNavigation, initFixtureRepository, inner, observeWire, pairPage, prepareContext, reply, resourceFrame,
-  selectSession, sendMessage, sessionRows, startLiveSession, startWorld, submitFirstMessage,
+  selectSession, sendMessage, sessionRows, startLiveSession, startWorld, submitFirstMessage, test,
 } from "./fixture";
 
 const TREE = "air-lifecycle";
@@ -91,9 +91,23 @@ test("真实 Host：同树交接，停机可读原件，忙时保留草稿且空
     await expect(reader).toHaveCount(0);
     await expect(timeline).toContainText(BUSY);
     await expect(timeline).not.toContainText(FIRST);
-    await selectSession(row("stopped", FIRST));
-    await expect(link).toBeVisible();
+    const returnToFirst = async () => {
+      const beforeReturn = wire.sent.length;
+      await selectSession(row("stopped", FIRST));
+      await expect(link).toBeVisible();
+      // 缓存里的链接会先显示。只认这次切回 A 的回执，避免让工作树交接与历史核验争用 Host。
+      await expect.poll(() => {
+        const requests = wire.sent.slice(beforeReturn).map(inner);
+        const history = requests.find(frame => frame?.type === "read_session_history" && frame.slot_id === first.slot_id
+          && frame.session_id === first.session_id);
+        const launch = requests.find(frame => frame?.type === "inspect_project_launch" && frame.project_id === first.project_id);
+        return [history, launch].every(request => request && received(`${request.type}_result`).some(frame =>
+          frame?.in_reply_to === request.request_id && frame?.target_channel_id === request.channel_id && frame?.status === "ok"));
+      }).toBe(true);
+    };
+    await returnToFirst();
     expect(sent("session_hello")).toHaveLength(2);
+    expect(sent("resume_slot")).toHaveLength(0);
 
     // 占用失败后内容留在 A 的气泡；B 后台结束也不自动补发。
     await composer(page).fill(FOLLOWUP);
@@ -119,7 +133,7 @@ test("真实 Host：同树交接，停机可读原件，忙时保留草稿且空
     await expect(reply(page)).toBeVisible();
     await expect(unseen).toHaveCount(0);
     await expect(composer(page)).toHaveValue("");
-    await selectSession(row("stopped", FIRST));
+    await returnToFirst();
     await expect(composer(page)).toHaveValue("");
     await expect(timeline.locator(".pwa-pending")).toContainText(FOLLOWUP);
     expect(sent("session_hello")).toHaveLength(2);

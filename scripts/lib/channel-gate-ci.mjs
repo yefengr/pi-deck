@@ -3,6 +3,8 @@ import { parallel } from './release-pr.mjs';
 const workflowPath = '.github/workflows/verify.yml';
 const githubActions = 15368;
 const minimumJobs = ['Verify plan', 'Verify required'];
+const localDocsStep = 'Check local Markdown links';
+const quickStep = 'Run quick checks';
 // 与可信 main 的 verify.yml 中历史检出步骤同名；不能仅信可能与默认标题碰撞的展示名。
 const sourceDocsStep = 'Check historical Markdown links with trusted checker';
 const sourceCheckoutStep = 'Confirm historical source checkout';
@@ -16,6 +18,7 @@ export const isRepo = (row, repo, id = row?.id) => row?.full_name === repo && ro
 export const requireThat = (condition, message) => { if (!condition) throw new Error(message); };
 export const timestamp = value => typeof value === 'string' ? Date.parse(value) : NaN;
 const complete = row => row?.status === 'completed' && row.conclusion === 'success';
+const skipped = row => row?.status === 'completed' && row.conclusion === 'skipped';
 
 export async function readWorkflow(api) {
   const row = await api('actions/workflows/verify.yml');
@@ -32,11 +35,12 @@ function checkAssociation(candidate, { pr, head, base }, { repoId, branch }) {
   '最新 Verify 与指定 PR、基线及批准 head 不一致。');
 }
 
-export async function readLatest(api, input, pull, workflow, event) {
+export async function readLatest(api, input, pull, workflow, event, { docsSupplement = false } = {}) {
   const { repo, main, sha, head, runId, attempt, channel, promote } = input;
   const dispatch = event === 'workflow_dispatch';
-  requireThat(dispatch ? channel === 'stable' : event === 'pull_request' && promote === undefined,
-    '历史晋升必须使用 main 手动完整验证；直接预发必须使用已合入 PR 的 Verify。');
+  const allowed = docsSupplement ? dispatch && channel === 'preview' && promote === undefined :
+    dispatch ? channel === 'stable' : event === 'pull_request' && promote === undefined;
+  requireThat(allowed, '历史晋升必须使用 main 手动完整验证；直接预发必须使用已合入 PR 的 Verify，docs 补验须另绑 main 手动运行。');
   const branch = dispatch ? 'main' : pull.branch;
   // 不按结论或 SHA 过滤，否则旧成功可能掩盖该分支的新失败或提交。
   const result = await api(`actions/workflows/${workflow.id}/runs?event=${event}&branch=${encodeURIComponent(branch)}&per_page=1`);
@@ -52,7 +56,8 @@ export async function readLatest(api, input, pull, workflow, event) {
     const title = candidate.display_title;
     const explicitSource = title === `Verify source ${sha}`;
     const directMain = promote === undefined && sha === main && typeof title === 'string' && !title.startsWith('Verify source ');
-    requireThat(explicitSource || directMain, 'main 手动 Verify 的运行名未绑定实际验证的来源 SHA。');
+    requireThat(directMain || (!docsSupplement && explicitSource), docsSupplement ?
+      '末次 docs 补验须在当前 main 手动执行，且不指定 source_sha。' : 'main 手动 Verify 的运行名未绑定实际验证的来源 SHA。');
     requireThat(Array.isArray(candidate.pull_requests) && candidate.pull_requests.length === 0,
       'main 手动 Verify 不应关联 PR。');
   } else {
@@ -82,12 +87,22 @@ function checkDispatchSource(jobs, run) {
     const name = job.name === 'Verify plan' ? sourceDocsStep : sourceCheckoutStep;
     const steps = Array.isArray(job.steps) && job.steps.filter(step => step?.name === name);
     requireThat(steps && (explicit ? steps.length === 1 && complete(steps[0]) :
-      steps.length === 0 || (steps.length === 1 && steps[0].status === 'completed' && steps[0].conclusion === 'skipped')),
+      steps.length === 0 || (steps.length === 1 && skipped(steps[0]))),
     '手动 Verify 的作业没有按运行名实际检出并核对指定来源。');
   }
 }
 
-export async function readAttempt(api, repo, run) {
+function lightMode(jobs) {
+  const steps = jobs.find(job => job.name === 'Verify plan').steps;
+  const links = Array.isArray(steps) && steps.filter(step => step?.name === localDocsStep);
+  requireThat(links && links.length === 1 && complete(links[0]), 'Quick 或 docs Verify 缺少唯一成功的 Markdown 链接检查。');
+  const quick = steps.filter(step => step?.name === quickStep);
+  if (!quick.length || (quick.length === 1 && skipped(quick[0]))) return 'docs';
+  requireThat(quick.length === 1 && complete(quick[0]), 'Quick Verify 缺少唯一成功的 Run quick checks 步骤。');
+  return 'quick';
+}
+
+export async function readAttempt(api, repo, run, { allowLight = false } = {}) {
   const { id, run_attempt: attempt, head_sha: sha, check_suite_id: suite } = run;
   const [listed, suiteChecks] = await parallel([
     api(`actions/runs/${id}/attempts/${attempt}/jobs?per_page=100`),
@@ -112,6 +127,13 @@ export async function readAttempt(api, repo, run) {
   const full = successes.size === fullJobs.size;
   requireThat(full || (successes.size === minimumJobs.length && minimumJobs.every(name => successes.has(name))),
     'Verify 必须包含成功的 plan/required；完整验证还须 Core 与五组 Browser 均成功。');
-  if (full && run.event === 'workflow_dispatch') checkDispatchSource(jobs, run);
-  return { mode: full ? 'full' : 'fast', checks: Object.fromEntries(successes) };
+  const verified = Object.fromEntries(successes);
+  if (full) {
+    if (run.event === 'workflow_dispatch') checkDispatchSource(jobs, run);
+    return { mode: 'full', checks: verified };
+  }
+  // Verify required 已检查各业务作业为 skipped；API 不一定列出被跳过的全部矩阵作业。
+  requireThat(allowLight && run.event === 'pull_request' && run.run_attempt === 1,
+    '只有 Preview 的首轮 PR 可以使用 Quick 或 docs 验证，其他来源需要完整 Verify。');
+  return { mode: lightMode(jobs), checks: verified };
 }

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "playwright/test";
-import { composer, firstMessageInput, inner, observeWire, pairPage, prepareContext, reply, startLiveSession, startWorld, submitFirstMessage } from "./fixture";
+import { expect } from "playwright/test";
+import { composer, firstMessageInput, inner, observeWire, pairPage, prepareContext, reply, startLiveSession, startWorld, submitFirstMessage, test } from "./fixture";
 
 const DRAFT = "重载期间继续编辑的草稿";
 const RELOAD_STARTED = "browser-reload-started";

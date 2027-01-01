@@ -37,7 +37,7 @@
     "build": "tsc -p tsconfig.build.json",
     "prepack": "pnpm --filter @pi-air/protocol build && pnpm build && node scripts/build-package.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/*.test.mjs"
+    "test": "node ../scripts/lib/verify-host-tests.mjs test/*.test.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.10.0",

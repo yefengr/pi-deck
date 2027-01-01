@@ -8,7 +8,7 @@ import { need } from './channel-transaction-files.mjs';
 const control = fileURLToPath(new URL('../../', import.meta.url));
 const sshFlags = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=10'];
 const modules = ['air-mac', 'release-host', 'channel-mac-format', 'channel-reservation',
-  'channel-remote', 'channel-nginx', 'channel-plan', 'channel-transaction', 'channel-transaction-state', 'channel-transaction-files',
+  'channel-promotion', 'channel-repository', 'channel-preflight', 'channel-remote', 'verify-steps', 'verify-macos-tests', 'channel-nginx', 'channel-plan', 'channel-transaction', 'channel-transaction-state', 'channel-transaction-files',
   'channel-docker', 'channel-docker-files', 'channel-docker-engine', 'channel-docker-probe'];
 
 // 新站只有一个 origin，不套用旧 PWA/Relay 双域约束，也不接受任意远端路径。
@@ -81,16 +81,19 @@ export async function channelServer({ target, scratch, execute = run }) {
     await ssh(`rm -rf -- ${path}`);
     throw new Error('控制端上传失败，未开始发布');
   }
-  const read = async (action, argument) => {
-    need(action === 'abandon' ? isJob(argument) : argument === undefined || Number.isSafeInteger(argument) && argument > 0,
-      '无效发布任务或代次');
-    const data = JSON.parse(await ssh(`${invoke} ${action} ${argument ?? ''}`));
+  const read = async (action, argument, resume) => {
+    const id = Number.isSafeInteger(argument) && argument > 0;
+    need(action === 'preflight-promotion' ? id && (resume === undefined || isJob(resume)) :
+      resume === undefined && (action === 'abandon' ? isJob(argument) : argument === undefined || id), '无效发布任务或代次');
+    const data = JSON.parse(await ssh(`${invoke} ${action} ${argument ?? ''}${resume ? ` ${resume}` : ''}`));
     need(data?.status !== 'unconfirmed', '未能确认远端状态');
     return data;
   };
   return {
     job, inspect: generation => read('inspect', generation), receipt: generation => read('receipt', generation),
     reserve: () => read('reserve'), abandon: id => read('abandon', id),
+    candidates: () => read('candidates'), preflight: (id, resume) => read('preflight-promotion', id, resume),
+    recheck: () => read('recheck-promotion'),
     async upload(stage, specification) {
       need(stage === join(scratch, 'stage') && !detached, '私有候选位置无效');
       checkTree(stage, stage);

@@ -1,5 +1,5 @@
-import { expect, test } from "playwright/test";
-import { composer, inner, observeWire, pairPage, prepareContext, startLiveSession, startWorld } from "./fixture";
+import { expect } from "playwright/test";
+import { composer, inner, observeWire, pairPage, prepareContext, startLiveSession, startWorld, test } from "./fixture";
 
 const RETAINED = "高速流式撤回：保留的第一轮";
 const WITHDRAWN = "fixture-stream-withdraw 撤回正在生成的消息";

@@ -229,9 +229,9 @@ test('晋升仅复用，不生成壳、ZIP、镜像，也不读取未用于构�
   const stage = join(dirname(args.stage), 'promote');
   await mkdir(stage, { mode: 0o700 });
   const next = { ...args, state, stage, runtimeDir: join(stage, 'missing'),
-    plan: planChannel({ ...config, state, channel: 'stable', promote: '1.0.0-rc.3' }) };
+    plan: planChannel({ sha: config.sha, state, channel: 'stable', promote: '1.0.0-rc.3' }) };
   const reused = mockBuilder(next);
-  assert.deepEqual(await buildCandidate(next, reused.deps), { builds: {} });
+  await assert.rejects(buildCandidate(next, reused.deps), /晋升不得进入构建/);
   assert.deepEqual(reused.calls, []);
   assert.deepEqual(await readdir(stage), []);
 });

@@ -30,7 +30,11 @@ for case in ('ok', 'failed', 'entry', 'interrupt', 'eof', 'unlink'):
             assert steps == sorted(steps) and '身份与构建核验通过' in text, text
         if case != 'unlink':
             assert p.poll() is None and not termios.tcgetattr(slave)[3] & termios.ICANON
-            if case == 'interrupt': p.send_signal(signal.SIGINT)
+            if case == 'interrupt':
+                # 看到 printf 的字节时 Bash 可能还没有进入 read。只在等待按键期间发一次中断。
+                while not subprocess.check_output(['/bin/ps', '-p', str(p.pid), '-o', 'state=']).strip().startswith(b'S'):
+                    assert time.monotonic() < deadline, '未进入读键等待'
+                p.send_signal(signal.SIGINT)
             else: os.write(master, b'\x04' if case == 'eof' else b'x')
         assert p.wait(timeout=4) == {'failed': 37, 'entry': 1}.get(case, 0), (case, text, p.returncode)
         after = termios.tcgetattr(slave)

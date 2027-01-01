@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { downloadName, downloadUrl, releaseTag } from '../../packages/protocol/dist/release/index.js';
-import { publishGitHub, verifyAttachmentSource } from '../lib/channel-github.mjs';
+import { checkPromotionTag, publishGitHub, verifyAttachmentSource } from '../lib/channel-github.mjs';
 import { fileSummary } from '../lib/channel-mac-format.mjs';
 
 const archs = ['arm64', 'x64'];
@@ -18,7 +18,7 @@ const artifact = { bytes: 42, sha256: 'd'.repeat(64) };
 
 async function fixture(t, { repo = original, channel = 'preview', wrapHost = true } = {}) {
   const plan = { changed: true, version: channel === 'preview' ? version : '1.0.0', channel, sha: commit,
-    wrapHost, components: { host: { id: 7 } } };
+    mode: channel === 'preview' ? 'fast' : 'promote', wrapHost, components: { host: { id: 7 } } };
   const sourceVersion = wrapHost ? plan.version : channel === 'preview' ? '1.0.0-rc.3' : '0.9.9';
   const download = { host: 7, version: sourceVersion, sha: wrapHost ? commit : sourceCommit, channel,
     arm64: artifact, x64: artifact };
@@ -56,7 +56,7 @@ async function fixture(t, { repo = original, channel = 'preview', wrapHost = tru
     assets.set(row.id, archs.map(arch => assetFor(source, arch)));
     return row;
   }
-  const state = { failUpload: false, losePatch: false, breakLinksOnPatch: false };
+  const state = { failUpload: false, losePatch: false, breakLinksOnPatch: false, readOnlyRepo: false };
   const deps = { run: async (_command, args) => {
     const [method, raw] = args.slice(4, 6);
     const path = new URL(raw, 'https://api.github.com');
@@ -66,7 +66,7 @@ async function fixture(t, { repo = original, channel = 'preview', wrapHost = tru
     const field = key => args.find(arg => arg.startsWith(`${key}=`))?.slice(key.length + 1);
     const page = data => `HTTP/2.0 200 OK\nContent-Type: application/json\n\n${JSON.stringify(data)}`;
     if (method === 'GET' && endpoint === root) return JSON.stringify({ full_name: repo, id: 1, private: false,
-      visibility: 'public', fork: false, archived: false, disabled: false, permissions: { push: true } });
+      visibility: 'public', fork: false, archived: false, disabled: false, permissions: { push: !state.readOnlyRepo } });
     if (method === 'GET' && endpoint.startsWith(`${root}/git/matching-refs/tags/`)) {
       return page(refs.filter(row => row.ref.startsWith(`refs/tags/${endpoint.split('/').at(-1)}`)));
     }
@@ -158,12 +158,69 @@ test('现仓 Stable 被拒，改名后 Stable 可从 Preview 承载记录核对�
   const source = { ...f.input.download, version: '0.9.9', sha: sourceCommit };
   const stable = f.addSource(source);
   await verifyAttachmentSource({ repo: renamed, download: preview }, f.deps);
-  await verifyAttachmentSource({ repo: renamed, download: source }, f.deps);
+  const [arm64, x64] = f.assets.get(stable.id).map(asset => asset.id);
+  f.assets.get(stable.id).reverse();
+  assert.deepEqual(await verifyAttachmentSource({ repo: renamed, download: source }, f.deps), {
+    releaseId: stable.id, assets: { arm64, x64 },
+  });
   stable.prerelease = true;
   await assert.rejects(verifyAttachmentSource({ repo: renamed, download: source }, f.deps), /Release/u);
   await assert.rejects(f.publish({ repo: original }), /不允许/u);
   assert.deepEqual(f.events, []);
-  assert.equal((await f.publish()).prerelease, false);
+  assert.equal((await f.publish({ verifyLinks: options => {
+    assert.equal(options, undefined);
+    assert.ok(f.events.includes('patch'));
+  } })).prerelease, false);
+});
+
+test('本轮 Stable 复用身份一致才走 Range；未传身份仍走原匿名核验', async t => {
+  const f = await fixture(t, { repo: renamed, channel: 'stable', wrapHost: false });
+  const source = f.addSource();
+  const verifiedSource = await verifyAttachmentSource({ repo: renamed, download: f.input.download }, f.deps);
+  const options = [];
+  const verifyLinks = value => { options.push(value); f.events.push('links'); };
+  const steps = [];
+  const step = async (name, task) => { steps.push(name); return task(); };
+  const result = await f.publish({ verifiedSource, verifyLinks, step });
+  assert.deepEqual(options, [{ range: true }]);
+  assert.deepEqual(f.events, ['links', 'create', 'gate', 'patch']);
+  assert.ok(steps.indexOf('github-reconcile-source') < steps.indexOf('github-links'));
+  assert.notEqual(result.id, source.id);
+  assert.deepEqual(f.assets.get(result.id), []);
+  f.events.length = 0;
+  await f.publish({ verifyLinks });
+  assert.deepEqual(options, [{ range: true }, undefined]);
+  assert.deepEqual(f.events, ['links', 'gate']);
+});
+
+test('Stable 承载 Release 或任何一架构附件换 ID，或同 ID 摘要变化，均拒绝 Range 和写入', async t => {
+  const f = await fixture(t, { repo: renamed, channel: 'stable', wrapHost: false });
+  const source = f.addSource();
+  const verifiedSource = await verifyAttachmentSource({ repo: renamed, download: f.input.download }, f.deps);
+  const assets = f.assets.get(source.id);
+  source.id += 100;
+  f.assets.set(source.id, assets);
+  await assert.rejects(f.publish({ verifiedSource }), /身份已变化/u);
+  source.id = verifiedSource.releaseId;
+  for (const asset of assets) {
+    const { id, digest } = asset;
+    asset.id += 100;
+    await assert.rejects(f.publish({ verifiedSource }), /身份已变化/u);
+    asset.id = id;
+    asset.digest = `sha256:${'e'.repeat(64)}`;
+    await assert.rejects(f.publish({ verifiedSource }), /附件不完整或与记录冲突/u);
+    asset.digest = digest;
+  }
+  assert.deepEqual(f.events, []);
+});
+
+test('不接受对 Preview 或首次封装的同轮 Range 核验凭据', async t => {
+  for (const options of [{ wrapHost: false }, { repo: renamed, channel: 'stable' }]) {
+    const f = await fixture(t, options);
+    const verifiedSource = { releaseId: 50, assets: { arm64: 100, x64: 101 } };
+    await assert.rejects(f.publish({ verifiedSource }), /仅用于复用 Stable/u);
+    assert.deepEqual(f.events, []);
+  }
 });
 
 test('复用来源或匿名直链未通过时不创建产品草稿', async t => {
@@ -176,6 +233,38 @@ test('复用来源或匿名直链未通过时不创建产品草稿', async t => 
   assert.deepEqual(f.events, []);
   arm.digest = digest;
   await assert.rejects(f.publish({ verifyLinks: () => { throw new Error('fake-token'); } }), /匿名访问复核失败/u);
+  assert.deepEqual(f.events, []);
+});
+
+test('新晋升预约前只读预查仓库和精确正式 Tag，忽略同前缀的 Tag', async t => {
+  const f = await fixture(t, { repo: renamed, channel: 'stable', wrapHost: false });
+  const { repo, plan } = f.input;
+  f.refs.push(commitRef(`${f.tag}0`, sourceCommit));
+  f.addSource(); // 复用的旧承载版本不是本轮正式号。
+  await checkPromotionTag({ repo, plan }, f.deps);
+  await assert.rejects(checkPromotionTag({ repo: original, plan }, f.deps), /不允许/u);
+  await assert.rejects(checkPromotionTag({ repo, plan: { ...plan, channel: 'preview' } }, f.deps), /只能预查/u);
+  await assert.rejects(checkPromotionTag({ repo, plan: { ...plan, version } }, f.deps), /只能预查/u);
+  f.state.readOnlyRepo = true;
+  await assert.rejects(checkPromotionTag({ repo, plan }, f.deps), /不是可写的指定公开原仓/u);
+  f.state.readOnlyRepo = false;
+  f.refs.push(commitRef(f.tag, commit));
+  await assert.rejects(checkPromotionTag({ repo, plan }, f.deps), /请先核账/u);
+  assert.deepEqual(f.events, []);
+});
+
+test('新晋升撞到正式 Release 或草稿，按 Tag 和标题检查且不写入', async t => {
+  const f = await fixture(t, { repo: renamed, channel: 'stable', wrapHost: false });
+  const { repo, plan } = f.input;
+  const row = f.addSource({ ...f.input.download, version: plan.version, sha: plan.sha });
+  f.refs.pop(); // 没有 Tag 也不能放过同名 Release。
+  await assert.rejects(checkPromotionTag({ repo, plan }, f.deps), /请先核账/u);
+  row.draft = true;
+  row.name = '其他标题';
+  await assert.rejects(checkPromotionTag({ repo, plan }, f.deps), /请先核账/u);
+  row.tag_name = '其他 Tag';
+  row.name = f.tag;
+  await assert.rejects(checkPromotionTag({ repo, plan }, f.deps), /请先核账/u);
   assert.deepEqual(f.events, []);
 });
 

@@ -1,5 +1,5 @@
-import { expect, test } from "playwright/test";
-import { desktopNavigation, firstMessageInput, inner, observeWire, pairPage, prepareContext, sessionRows, startLiveSession, startWorld, stopFixtureSlot } from "./fixture";
+import { expect } from "playwright/test";
+import { desktopNavigation, firstMessageInput, inner, observeWire, pairPage, prepareContext, sessionRows, startLiveSession, startWorld, stopFixtureSlot, test } from "./fixture";
 
 test("两名 Owner 在桌面与窄屏同步置顶，离线实例不启动，刷新后仍可取消", async ({ browser }) => {
   const world = await startWorld();

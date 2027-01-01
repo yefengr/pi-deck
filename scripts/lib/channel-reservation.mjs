@@ -2,6 +2,8 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { compareProductVersions, releaseTag } from '../../packages/protocol/dist/release/index.js';
 import { assembleChannel, COMPONENTS, validateChannelFloor } from './channel-plan.mjs';
+import { verifyPreviewProof, verifyPromotion } from './channel-promotion.mjs';
+import { REPO_ID } from './channel-repository.mjs';
 import {
   checkRoot, checkStage, directory, HASH, ID, info, mkdirDurable, need, ownKeys, sha256,
 } from './channel-transaction-files.mjs';
@@ -27,14 +29,6 @@ function checkAbandoned(receipt, generation) {
   return receipt;
 }
 
-function checkPromotion(paths, saved, dev, generation, plan) {
-  need(ID(generation) && plan.channel === 'stable', BAD_RECORD);
-  const source = operationReceipt(paths, saved, dev, generation);
-  need(source?.status === 'success' && source.channel === 'preview' && source.sha === plan.sha &&
-    source.version.split('-rc.')[0] === plan.version, '找不到对应的成功 Preview 回执');
-  return { version: source.version, sha: source.sha };
-}
-
 function checkVacancy(paths, saved, dev, generation) {
   // 即使现场误恢复了旧分发记录，也不能覆盖已归档的同代回执。
   need(!operationReceipt(paths, saved, dev, generation) && !info(archivePath(paths, generation)), BAD_RECORD);
@@ -48,11 +42,12 @@ function checkPending(paths, saved, dev, { pending, floor }) {
   const base = confirmedState(paths, saved, dev);
   need(ownKeys(plan, ['changed', 'channel', 'sha', 'version', 'mode', 'baseDigest', 'generation', 'highWater', 'components', 'wrapHost']) &&
     plan.changed === true && validProduct(plan) && validRepo(repo, plan.channel) && initialize === !base &&
-    (!initialize || plan.channel === 'preview') && plan.mode === (plan.channel === 'preview' ? 'fast' : 'standard') &&
+    (!initialize || plan.channel === 'preview') && plan.mode === (plan.channel === 'preview' ? 'fast' : 'promote') &&
     plan.baseDigest === (base?.digest ?? null) && ID(plan.generation + 1) && plan.generation === (floor?.generation ?? 0) + 1 &&
     ownKeys(plan.highWater, COMPONENTS) && ownKeys(plan.components, COMPONENTS), BAD_RECORD);
   checkVacancy(paths, saved, dev, plan.generation);
-  if (promoteGeneration !== null) checkPromotion(paths, saved, dev, promoteGeneration, plan);
+  if (plan.channel === 'stable') verifyPromotion({ paths, saved, dev, state: base, floor }, intent);
+  else need(promoteGeneration === null, BAD_RECORD);
   const prior = floor?.versionWater[plan.channel];
   need(!prior || compareProductVersions(plan.version, prior) > 0, BAD_RECORD);
   for (const name of COMPONENTS) {
@@ -109,6 +104,15 @@ function store(paths, fields) {
   writeJson(recordPath(paths), { ...record, digest: sha256(JSON.stringify(record)) });
 }
 
+export function promotionContext(root) {
+  const dev = checkRoot(root);
+  const paths = pathsFor(root);
+  const saved = readState(paths, dev);
+  const state = confirmedState(paths, saved, dev);
+  const { floor, pending } = load(paths, saved, dev);
+  return { paths, saved, dev, state, floor, pending };
+}
+
 export function readDistribution(root) {
   const dev = checkRoot(root);
   const paths = pathsFor(root);
@@ -139,7 +143,12 @@ function evidenceFor(evidence, plan) {
   const copy = JSON.parse(text);
   const gate = copy?.gate;
   need(copy?.authorized === true && copy.githubAuthorized === true && validRepo(gate?.repo, plan.channel) &&
-    gate.channel === plan.channel && gate.sha === plan.sha, '分发证据与计划不符');
+    gate.repoId === REPO_ID && gate.channel === plan.channel && gate.sha === plan.sha &&
+    gate.tree === copy.tree && /^[a-f0-9]{40}$/u.test(gate.tree), '分发证据与计划不符');
+  if (plan.channel === 'preview') {
+    need(!['promoteGeneration', 'promote', 'target', 'source'].some(key => Object.hasOwn(gate, key)), BAD_RECORD);
+    verifyPreviewProof(copy.proof, gate);
+  }
   return copy;
 }
 
@@ -157,14 +166,15 @@ function candidate(paths, dev, args) {
   const { catalog, digest } = assembleChannel(options, plan, artifacts);
   need(ID(catalog.generation + 1), '没有可用的回退代次');
   checkVacancy(paths, saved, dev, catalog.generation);
-  if (options.promote !== undefined) {
-    const source = checkPromotion(paths, saved, dev, promoteGeneration, plan);
-    need(source.version === options.promote && (options.sourceRecord === undefined || isDeepStrictEqual(options.sourceRecord, source)), BAD_RECORD);
-  } else need(promoteGeneration === undefined, BAD_RECORD);
+  need(plan.channel === 'stable' ? ID(promoteGeneration) && typeof options.promote === 'string' :
+    promoteGeneration === undefined && options.promote === undefined, BAD_RECORD);
   const host = plan.components.host.id;
   const download = catalog.downloads.find(item => item.host === host && item.channel === plan.channel);
   const { payloads } = catalog.builds.host.find(item => item.id === host);
   const intent = { repo: evidence.gate.repo, plan, initialize, promoteGeneration: promoteGeneration ?? null, download, payloads };
+  if (plan.channel === 'stable') {
+    verifyPromotion({ paths, saved, dev, state: actual, floor: record.floor }, intent, evidence, digest);
+  }
   return { saved, record, intent, catalog, digest, evidence, previous: actual?.catalog ?? null };
 }
 
@@ -216,10 +226,16 @@ export function abandonChannel(root, job) {
   } finally { unlock(); }
 }
 
-export function prepareActivation(paths, dev, args) {
+export function checkReservation(paths, dev, args) {
   const result = candidate(paths, dev, args);
-  const { record, intent, evidence } = result;
+  const { record, intent } = result;
   need(record.pending?.job === args.job && isDeepStrictEqual(record.pending.intent, intent), NO_OWNER);
+  return result;
+}
+
+export function prepareActivation(paths, dev, args) {
+  const result = checkReservation(paths, dev, args);
+  const { record, intent, evidence } = result;
   const { repo, plan, download } = intent;
   const { github } = evidence;
   need(ID(github?.id) && isDeepStrictEqual(github, {

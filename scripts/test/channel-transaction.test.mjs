@@ -9,6 +9,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { planChannel } from '../lib/channel-plan.mjs';
+import { availablePreviews, deploymentInfo, findPreview, inspectPromotion } from '../lib/channel-remote.mjs';
+import { previewEvidence, stableEvidence } from './channel-evidence-fixture.mjs';
+import { listCandidates, selectPromotion } from '../lib/channel-promote-controller.mjs';
 import {
   abandonChannel, channelReceipt, publishChannel, readChannelState, readDistribution, reserveChannel,
 } from '../lib/channel-transaction.mjs';
@@ -56,7 +59,10 @@ function packages(slug) {
 
 function candidate(root, changes = {}) {
   const state = readChannelState(root);
-  const options = { state, floor: readDistribution(root).floor, inputs, sha, ...changes };
+  const stable = changes.channel === 'stable';
+  const promote = stable && (changes.promote ?? state.catalog.channels.preview[0].version);
+  const promoteGeneration = stable ? availablePreviews(root).rows.find(item => item.version === promote).generation : undefined;
+  const options = { state, floor: readDistribution(root).floor, sha, ...(stable ? { promote } : { inputs }), ...changes };
   const plan = planChannel(options);
   const job = `job-${randomUUID()}`;
   const stage = join(root, job, 'stage');
@@ -89,9 +95,9 @@ function candidate(root, changes = {}) {
   const download = plan.wrapHost
     ? { host, channel, version: plan.version, sha: plan.sha, ...packages(`download-${host}-${channel}`) }
     : undefined;
-  const gate = { repo: channel === 'preview' ? 'yefengr/pi-deck' : 'yefengr/pi-air', channel, sha: plan.sha };
-  return { root, job, stage, options, plan, artifacts: { builds, download }, initialize: state === null,
-    evidence: { authorized: true, githubAuthorized: true, gate, privateMarker: 'fixture-never-public' } };
+  const binding = stable ? stableEvidence(root, options, plan, download, promoteGeneration) : previewEvidence(plan.sha);
+  return { root, job, stage, options, plan, artifacts: { builds, download }, initialize: state === null, promoteGeneration,
+    evidence: { authorized: true, githubAuthorized: true, ...binding, privateMarker: 'fixture-never-public' } };
 }
 
 function reserve(args) {
@@ -241,8 +247,7 @@ test('已有目录时两渠道互斥，弃发推进独立水位；历史晋升�
   assert.deepEqual(readChannelState(root), before);
   assert.throws(() => reserveChannel(stable), /水位/);
   assert.equal(readDistribution(root).floor.highWater.host, 2);
-  const sourceRecord = { sha, version: first.receipt.version };
-  const promote = candidate(root, { channel: 'stable', promote: sourceRecord.version, sourceRecord });
+  const promote = candidate(root, { channel: 'stable', promote: first.receipt.version });
   assert.throws(() => reserveChannel({ ...promote, promoteGeneration: 2 }));
   promote.promoteGeneration = 1;
   reserve(promote);
@@ -263,6 +268,89 @@ test('已有目录时两渠道互斥，弃发推进独立水位；历史晋升�
   checkSuccess(await publishChannel(next, f.adapter));
   assert.deepEqual(channelReceipt(root, 4).github.download, first.receipt.github.download);
   assert.deepEqual(channelReceipt(root, 2), failed);
+});
+
+test('不同代同 SHA 同输入仍锁定第 5 条原构建，晋升两次后查重不受当前源码或缺目标影响；滑出窗口不再可选', async t => {
+  const root = fixture(t);
+  const first = await publish(root);
+  for (let i = 0; i < 4; i++) checkSuccess((await publish(root, { force: 'pwa' })).receipt);
+  const facts = availablePreviews(root);
+  assert.deepEqual(facts.rows.map(row => row.generation), [5, 4, 3, 2, 1]);
+  assert.ok(listCandidates(facts, { repo: 'yefengr/pi-deck' }).every(row => row.status === '仅可 Preview' && !row.target));
+  const input = { channel: 'stable', repo: 'yefengr/pi-air', sha, promoteGeneration: 1 };
+  assert.throws(() => selectPromotion(input, deploymentInfo(root, 1), ''), /--target/);
+  const config = { channel: 'stable', promote: first.receipt.version };
+  const approved = candidate(root, config);
+  const snapshot = readChannelState(root);
+  assert.equal(approved.plan.components.pwa.id, 1);
+  assert.equal(approved.plan.mode, 'promote');
+  for (const tamper of [a => { delete a.promoteGeneration; }, a => { a.evidence.gate.promoteGeneration = 5; },
+    a => { a.evidence.gate.target = '2.0.0'; }, a => { a.evidence.gate.source.builds.pwa.id = 5; },
+    a => { a.evidence.gate.shellSha256 = 'a'.repeat(64); }, a => { a.evidence.proof = first.args.evidence.proof; },
+    a => { delete a.evidence.smoke; }, a => { a.evidence.smoke.download.arm64.sha256 = '0'.repeat(64); },
+    a => { a.plan.components.pwa.action = 'build'; }, a => { a.plan.components.pwa.id = 5; }]) {
+    const bad = structuredClone(approved);
+    tamper(bad);
+    assert.throws(() => reserveChannel(bad));
+    assert.equal(readDistribution(root).pending, undefined);
+  }
+  reserve(approved);
+  await assert.rejects(inspectPromotion(root, 2, approved.job), /预约/);
+  const bad = structuredClone(approved);
+  delete bad.evidence.smoke;
+  await assert.rejects(publishChannel(bad, fake(root).adapter), /冒烟/);
+  const resumed = candidate(root, config);
+  resumed.resume = approved.job;
+  reserve(resumed);
+  await assert.rejects(publishChannel(approved, fake(root).adapter), /接管/);
+  checkSuccess(await publishChannel(resumed, fake(root).adapter));
+  const second = await publish(root, { channel: 'stable', promote: facts.rows[3].version });
+  checkSuccess(second.receipt);
+  assert.equal(second.receipt.version, '1.0.1');
+  assert.equal(second.args.evidence.gate.carrier.generation, 6);
+  assert.equal(second.args.plan.wrapHost, false);
+  assert.deepEqual(readChannelState(root).catalog.channels.preview, snapshot.catalog.channels.preview);
+  assert.deepEqual(readChannelState(root).highWater, snapshot.highWater);
+  const duplicate = { status: 'already-promoted', generation: 6, version: '1.0.0' };
+  assert.deepEqual(selectPromotion(input, deploymentInfo(root, 1), '').promoted, duplicate);
+  assert.deepEqual(availablePreviews(root).rows.at(-1).promoted, duplicate);
+  const next = candidate(root, { force: 'pwa' });
+  reserve(next);
+  const pending = availablePreviews(root);
+  assert.equal(pending.reserved.job, next.job);
+  assert.equal(pending.reserved.channel, 'preview');
+  const listed = listCandidates(pending, { repo: input.repo });
+  assert.equal(listed[0].status, 'reserved');
+  assert.deepEqual(listed.at(-1).promoted, duplicate);
+  assert.equal(listCandidates(pending, { repo: 'yefengr/pi-deck' })[0].status, '仅可 Preview');
+  checkSuccess(await publishChannel(next, fake(root).adapter));
+  assert.throws(() => findPreview(root, 1), /窗口/);
+  assert.equal(channelReceipt(root, 1).status, 'success');
+  assert.equal(availablePreviews(root).rows.at(-1).generation, 2);
+});
+
+test('缺少或篡改归档 operation 时不凭成功摘要放行，也不能凭当前 Stable 重签首次安装证明', async t => {
+  const root = fixture(t);
+  const preview = await publish(root);
+  const original = await publish(root, { channel: 'stable' });
+  checkSuccess((await publish(root, { force: 'pwa' })).receipt);
+  const next = candidate(root, { channel: 'stable' });
+  const file = receipt => join(root, `private/receipts/${receipt.attempt}.json`);
+  const path = file(original.receipt);
+  const saved = JSON.parse(readFileSync(path));
+  const missing = structuredClone(saved);
+  delete missing.evidence.smoke;
+  writeFileSync(path, JSON.stringify(missing));
+  assert.throws(() => reserveChannel(next), /冒烟/);
+  writeFileSync(path, JSON.stringify(saved));
+  const incorrect = JSON.parse(readFileSync(file(preview.receipt)));
+  incorrect.plan.components.pwa.id = 2;
+  writeFileSync(file(preview.receipt), JSON.stringify(incorrect));
+  assert.throws(() => findPreview(root, 1), /来源/);
+  rmSync(file(preview.receipt));
+  assert.equal(availablePreviews(root).rows.at(-1).status, 'unverified');
+  assert.throws(() => findPreview(root, 1));
+  assert.equal(channelReceipt(root, 1).status, 'success');
 });
 
 test('站点存在时分发记录缺失或倒退必须对账，不能按空站预留或重新初始化', async t => {
@@ -415,8 +503,7 @@ test('首个 Stable 曝光失败保留正式水位；恢复与归档回执不伪
   const recovery = { ...failed.receipt, generation: 3, attemptedGeneration: 2, version: null, sha: null };
   assert.deepEqual(channelReceipt(root, 3), recovery);
   assert.deepEqual(readChannelState(root).versionWater, { stable: '1.0.0' });
-  assert.throws(() => planChannel({ state: readChannelState(root), inputs, sha, channel: 'stable', promote: '1.0.0-rc.3' }),
-    /不能重用或倒退正式版本号/);
+  assert.equal(planChannel({ state: readChannelState(root), sha, channel: 'stable', promote: '1.0.0-rc.3' }).version, '1.0.1');
 
   const preview = await publish(root, { force: 'pwa' });
   checkSuccess(preview.receipt);

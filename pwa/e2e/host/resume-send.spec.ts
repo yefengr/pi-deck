@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SlotSummary } from "@pi-air/protocol/control";
-import { expect, test as base, type Locator, type Page, type TestInfo } from "playwright/test";
+import { expect, type Locator, type Page, type TestInfo } from "playwright/test";
 import {
   composer, desktopNavigation, inner, observeWire, pairPage, prepareContext, reply, resourceFrame,
-  selectSession, sendMessage, sessionRows, startLiveSession, startWorld, stopFixtureSlot,
+  selectSession, sendMessage, sessionRows, startLiveSession, startWorld, stopFixtureSlot, test as base,
   type Wire, type World,
 } from "./fixture";
 

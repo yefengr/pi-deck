@@ -6,6 +6,9 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { verificationPlan } from '../lib/verify-plan.mjs';
+import { runQuick } from '../lib/verify-quick.mjs';
+import { execute } from '../lib/verify-runner.mjs';
+const ordinary = 'pwa/src/lib/pwa/media-layout.ts';
 
 const ref = 'refs/pull/17/merge';
 const other = 'f'.repeat(40);
@@ -25,6 +28,7 @@ function fixture(t, path = 'host/README.md', content = 'change') {
     writeFileSync(join(cwd, file), bytes);
   };
   git('init', '-q', '-b', 'main');
+  write(ordinary, 'original\n');
   for (const manifest of manifests) write(manifest, '{}\n');
   git('add', '-A');
   git('commit', '-qm', 'base');
@@ -42,13 +46,13 @@ function fixture(t, path = 'host/README.md', content = 'change') {
   return { cwd, env, git, pull, plan, write };
 }
 
-function markFast(pull) {
+function owner(pull) {
   const pr = pull.payload.pull_request;
   return { ...pull, payload: {
     repository: { ...repo, owner: { login } },
     sender: { login },
     pull_request: { ...pr, user: { login }, base: { ...pr.base, repo },
-      head: { ...pr.head, repo, ref: `release/fast-${pr.head.sha}` } },
+      head: { ...pr.head, repo, ref: 'feat/media-reader' } },
   } };
 }
 
@@ -98,26 +102,24 @@ test('PR 元数据、合并父节点或实际检出不匹配时不能豁免业�
   assert.equal((await plan(pull)).mode, 'full');
 });
 
-test('首次运行的同库维护者标记只对已核验的代码合并预览选择 fast', async t => {
-  const code = fixture(t, 'app.js');
-  const fast = markFast(code.pull);
-  assert.equal((await code.plan(fast)).mode, 'fast');
-  const docs = fixture(t);
-  assert.equal((await docs.plan(markFast(docs.pull))).mode, 'docs');
-  assert.equal((await code.plan({ ...fast, sha: other })).mode, 'full');
-  code.git('checkout', '-q', '--detach', fast.payload.pull_request.head.sha);
-  assert.equal((await code.plan(fast)).mode, 'full');
+test('同库维护者的首轮普通业务默认 Quick；旧 Fast 分支不能豁免未知改动', async t => {
+  const code = fixture(t, ordinary);
+  const quick = owner(code.pull);
+  assert.equal((await code.plan(quick)).mode, 'quick');
+  assert.equal((await code.plan({ ...quick, attempt: '2' })).mode, 'full');
+  const unknown = fixture(t, 'app.js');
+  const old = owner(unknown.pull);
+  old.payload.pull_request.head.ref = `release/fast-${old.payload.pull_request.head.sha}`;
+  assert.equal((await unknown.plan(old)).mode, 'full');
+  assert.equal((await code.plan({ ...quick, sha: other })).mode, 'full');
+  code.git('checkout', '-q', '--detach', quick.payload.pull_request.head.sha);
+  assert.equal((await code.plan(quick)).mode, 'full');
 });
 
-test('伪造标记、权限错误、不同仓库和缺失元数据均按全量处理', async t => {
-  const { pull, plan } = fixture(t, 'app.js');
-  const fast = markFast(pull);
+test('权限错误、不同仓库和缺失元数据均按全量处理', async t => {
+  const { pull, plan } = fixture(t, ordinary);
+  const quick = owner(pull);
   const cases = [
-    ['普通发布分支', p => { p.pull_request.head.ref = 'release/standard'; }],
-    ['带前缀的标记', p => { p.pull_request.head.ref = `refs/heads/${p.pull_request.head.ref}`; }],
-    ['旧 head 标记', p => { p.pull_request.head.ref = `release/fast-${other}`; }],
-    ['缩写 SHA', p => { p.pull_request.head.ref = p.pull_request.head.ref.slice(0, -30); }],
-    ['大写 SHA', p => { p.pull_request.head.ref = `release/fast-${p.pull_request.head.sha.toUpperCase()}`; }],
     ['非维护者作者', p => { p.pull_request.user.login = 'another'; }],
     ['非维护者发起', p => { p.sender.login = 'another'; }],
     ['不同源仓库', p => { p.pull_request.head.repo = { ...repo, full_name: 'another/air' }; }],
@@ -129,9 +131,9 @@ test('伪造标记、权限错误、不同仓库和缺失元数据均按全量�
     ['非法的仓库元数据', p => { p.repository.full_name = p.pull_request.head.repo.full_name = `${login}/`; }],
   ];
   for (const [message, change] of cases) {
-    const payload = structuredClone(fast.payload);
+    const payload = structuredClone(quick.payload);
     change(payload);
-    assert.equal((await plan({ ...fast, payload })).mode, 'full', message);
+    assert.equal((await plan({ ...quick, payload })).mode, 'full', message);
   }
 });
 
@@ -180,41 +182,39 @@ test('PR 事件不接受历史来源覆盖，也不改变既有分流', async t 
   assert.equal(result.source, undefined);
 });
 
-test('Fast CLI 检查浅检出的合并预览，不受脏工作区影响', t => {
-  const checkout = fixture(t, 'app.js');
-  const fast = markFast(checkout.pull);
-  const pr = fast.payload.pull_request;
+test('Quick CLI 检查浅检出的合并预览，不受脏工作区影响', t => {
+  const checkout = fixture(t, ordinary);
+  const quick = owner(checkout.pull);
+  const pr = quick.payload.pull_request;
   checkout.write('.git/shallow', `${pr.base.sha}\n${pr.head.sha}\n`);
   checkout.write('host/package.json', '{');
   checkout.write('app.js', 'uncommitted whitespace \n');
   const { run, output, summary } = cli(checkout);
-  const result = run(fast);
+  const result = run(quick);
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(readFileSync(output, 'utf8'), 'mode=fast\n');
-  assert.match(readFileSync(summary, 'utf8'), /\*\*fast\*\*/);
+  assert.equal(readFileSync(output, 'utf8'), 'mode=quick\n');
+  assert.match(readFileSync(summary, 'utf8'), /\*\*quick\*\*/);
 });
 
-test('Fast CLI 拒绝已提交的坏差异，不输出代码内容；重跑和手动仍全量', t => {
-  const checkout = fixture(t, 'app.js', 'private-content \n');
-  const fast = markFast(checkout.pull);
-  const { run, output } = cli(checkout);
-  const result = run(fast);
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /git diff --check/);
-  assert.doesNotMatch(result.stdout + result.stderr, /private-content/);
-  assert.equal(run({ ...fast, attempt: '2' }).status, 0);
-  assert.equal(run({ ...fast, event: 'workflow_dispatch' }).status, 0);
-  assert.equal(readFileSync(output, 'utf8'), 'mode=fast\nmode=full\nmode=full\n');
+test('Quick 在已提交的 base 到合并预览上检查坏差异，不能用工作区无差异代替', async t => {
+  const { cwd, env, pull } = fixture(t, ordinary, 'private-content \n');
+  const base = pull.payload.pull_request.base.sha;
+  const commands = [];
+  await assert.rejects(runQuick({ cwd, env: { ...env, PR_BASE: base, GITHUB_SHA: pull.sha }, attemptDir: cwd,
+    executeStep(command, options) {
+      commands.push(command);
+      if (command[0] === 'git') return execute(command, options);
+    } }), /diff 失败/);
+  assert.deepEqual(commands[1], ['git', 'diff', '--check', base, pull.sha, '--']);
 });
 
-test('Fast CLI 拒绝五份清单中的任一坏 JSON 或缺失，不输出清单内容', t => {
+test('五份清单变化均进入完整验证，不输出清单内容', t => {
   for (const [path, content] of [...manifests.map(path => [path, '{"private-field": invalid}\n']), ['host/package.json', null]]) {
     const checkout = fixture(t, path, content);
     const { run, output } = cli(checkout);
-    const result = run(markFast(checkout.pull));
-    assert.equal(result.status, 1, path);
-    assert.ok(result.stderr.includes(`${path} 缺失、不可读或 JSON 无效`), result.stderr);
+    const result = run(owner(checkout.pull));
+    assert.equal(result.status, 0, path);
     assert.doesNotMatch(result.stdout + result.stderr, /private-field/);
-    assert.equal(readFileSync(output, 'utf8'), 'mode=fast\n');
+    assert.equal(readFileSync(output, 'utf8'), 'mode=full\n');
   }
 });

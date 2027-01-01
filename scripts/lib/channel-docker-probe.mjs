@@ -196,7 +196,17 @@ export function createChannelProbes({ normal = STATIC_TIMEOUT, startup = STARTUP
     try { await run(client); }
     finally { client.close(); }
   }
+  function checkRelays(client, builds, starting = false) {
+    return concurrent(builds, ({ id }) => {
+      const check = () => checkRelay(client, `/relay/${id}/`);
+      return starting ? retryUnavailable(check, startup) : check();
+    });
+  }
+
   return {
+    async relays(origin, builds) {
+      await atOrigin(origin, client => checkRelays(client, builds));
+    },
     async site(origin, { root, catalog, previous, plan, candidateShell, previousShell }, legacyFiles = []) {
       await atOrigin(origin, async client => {
         const current = previous ?? catalog;
@@ -204,7 +214,7 @@ export function createChannelProbes({ normal = STATIC_TIMEOUT, startup = STARTUP
         await retryUnavailable(() => checkShell(client, root, current.generation,
           previous ? previousShell : candidateShell, true), startup);
         // 当前候选的目标和保留的路由都要验活；探测只握手，不认证或操作真实设备。
-        await concurrent(catalog.builds.relay, ({ id }) => retryUnavailable(() => checkRelay(client, `/relay/${id}/`), startup));
+        await checkRelays(client, catalog.builds.relay, true);
         await checkProduct(client, catalog, plan);
         await concurrent(legacyFiles, ({ path, ...proof }) => client.get(`/${path}`, { ...proof, cache: 'immutable' }));
       });

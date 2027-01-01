@@ -1,4 +1,4 @@
-import { expect, type BrowserContext, type Locator, type Page } from "playwright/test";
+import { expect, test as base, type BrowserContext, type Locator, type Page, type TestInfo } from "playwright/test";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -9,16 +9,39 @@ import { fixture, eventually } from "../../../host/test/fixture.mjs";
 import { delayHostRouteAcks } from "../../../host/test/relay-ack-gate.mjs";
 import { startStaticPreview } from "../../scripts/start-e2e-server.mjs";
 
+// Context 创建或关闭抛错时，用例自身的 finally 不一定能执行到 world.cleanup()。
+const scopes = new WeakMap<TestInfo, AsyncDisposableStack>();
+export const test = base.extend<{ worldScope: void }>({
+  worldScope: [async ({}, run, info) => {
+    const scope = new AsyncDisposableStack();
+    scopes.set(info, scope);
+    try { await run(); }
+    finally {
+      scopes.delete(info);
+      await scope.disposeAsync();
+    }
+  }, { auto: true }],
+});
+
 export async function startWorld(options: {
   stubWorkerTools?: boolean;
   modelReply?: (body: { messages: { role: string; content: unknown }[] }) => string;
   modelToolCall?: (body: { messages?: { role?: string; content?: unknown }[] }, count: number) =>
     { name: string; args: Record<string, unknown> } | undefined;
 } = {}) {
-  const cleanups: (() => Promise<void>)[] = [];
-  const hooks = { after: (fn: () => Promise<void>) => cleanups.push(fn) };
+  const scope = scopes.get(test.info());
+  if (!scope) throw new Error("startWorld requires test from ./fixture");
+  // 按创建逆序释放；单个服务关闭失败也要继续清理其他服务，最后向 Playwright 报错。
+  const resources = new AsyncDisposableStack();
+  let closing: Promise<void> | undefined;
+  const cleanup = () => closing ??= resources.disposeAsync();
+  scope.defer(cleanup);
+  const hooks = { after: (fn: () => Promise<void>) => resources.defer(fn) };
   const f = await fixture(hooks, { ...options, hostname: "air-browser-host" });
   const preview = await startStaticPreview({ host: "127.0.0.1", port: 0 });
+  resources.defer(() => new Promise<void>((resolve, reject) => {
+    preview.httpServer.close((error) => error ? reject(error) : resolve());
+  }));
   const address = preview.httpServer.address();
   if (!address || typeof address === "string") throw new Error("preview address missing");
   const baseURL = `http://127.0.0.1:${address.port}`;
@@ -30,10 +53,7 @@ export async function startWorld(options: {
       const peer = await fixture(hooks, { hostname, relay: false });
       return { ...peer, online: async () => eventually(async () => (await peer.cli("status")).relay_online) };
     },
-    cleanup: async () => {
-      await new Promise<void>((resolve, reject) => preview.httpServer.close((error) => error ? reject(error) : resolve()));
-      for (const cleanup of cleanups.reverse()) await cleanup();
-    },
+    cleanup,
   };
 }
 export type World = Awaited<ReturnType<typeof startWorld>>;
@@ -57,7 +77,8 @@ export async function prepareContext(context: BrowserContext, world: World) {
   await context.grantPermissions(["local-network-access"], { origin: world.baseURL });
   await context.addInitScript(() => { if (location.hostname === "127.0.0.1") localStorage.setItem("pi-air-language", "zh"); });
   await context.route("**/app", async (route) => {
-    const response = await route.fetch();
+    // 第二个页面可能正好在本地预览服回收空闲连接时打开。只让注入 Relay 的 HTML 单次取回，不复用旧连接。
+    const response = await route.fetch({ headers: { ...route.request().headers(), connection: "close" } });
     const html = (await response.text()).replace(/(<meta name="pi-air-default-relay-url" content=")[^"]+/, `$1${world.relayUrl}`);
     await route.fulfill({ response, body: html });
   });

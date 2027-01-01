@@ -1,7 +1,7 @@
-import { expect, test } from "playwright/test";
+import { expect } from "playwright/test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { composer, inner, observeWire, pairPage, prepareContext, reply, sendMessage, startLiveSession, startWorld } from "./fixture";
+import { composer, inner, observeWire, pairPage, prepareContext, reply, sendMessage, startLiveSession, startWorld, test } from "./fixture";
 
 const RETRY_MESSAGE = "fixture-retry-twice 浏览器重试样本";
 const QUEUED_MESSAGE = "取消后保留的排队消息";

@@ -1,5 +1,5 @@
-import { expect, test, type Page } from 'playwright/test';
-import { composer, desktopNavigation, inner, observeWire, pairPage, prepareContext, selectSession, sessionRows, startWorld, submitFirstMessage, type Wire } from './fixture';
+import { expect, type Page } from 'playwright/test';
+import { composer, desktopNavigation, inner, observeWire, pairPage, prepareContext, selectSession, sessionRows, startWorld, submitFirstMessage, test, type Wire } from './fixture';
 
 const sent = (wire: Wire[], type: string) => wire.map(inner).filter(frame => frame?.type === type);
 const drawer = (tab: Page) => tab.getByRole('region', { name: '排队的消息' });

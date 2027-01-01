@@ -10,7 +10,7 @@ import { verificationPassed } from '../lib/verify-required.mjs';
 const pr = { event: 'pull_request', attempt: '1' };
 const mainPush = { event: 'push' };
 const manual = { event: 'workflow_dispatch' };
-const plan = mode => ({ result: 'success', outputs: { mode } });
+const plan = mode => ({ result: 'success', outputs: { mode, quick_checks: mode === 'quick' ? 'success' : 'skipped' } });
 const needs = (mode, business) => ({ plan: plan(mode), core: { result: business }, browser: { result: business } });
 const passes = (jobs, context = pr) => verificationPassed(JSON.stringify(jobs), context);
 
@@ -18,14 +18,26 @@ const valid = [
   [needs('full', 'success'), pr],
   [needs('full', 'success'), manual],
   [needs('docs', 'skipped'), pr],
-  [needs('fast', 'skipped'), pr],
+  [needs('quick', 'skipped'), pr],
 ];
 
-test('PR 全量、纯文档、Fast 发布与手动全量按各自分流要求通过', () => {
+test('PR 全量、纯文档、Quick 业务与手动全量按各自分流要求通过', () => {
   for (const [jobs, context] of valid) assert.equal(passes(jobs, context), true, `${context.event}: ${jobs.plan.outputs.mode}`);
 });
 
-test('docs 仅限 PR，Fast 仅限 PR 首次运行；手动仍需全量，旧 reuse 模式一律拒绝', () => {
+test('Quick 步骤结果必须明确，不能凭计划或跳过的业务作业判定成功', () => {
+  for (const [jobs, context] of valid) {
+    for (const value of [undefined, '', 'failure', 'cancelled', 'skipped', 'success']) {
+      if (value === jobs.plan.outputs.quick_checks) continue;
+      const copy = structuredClone(jobs);
+      copy.plan.outputs.quick_checks = value;
+      assert.equal(passes(copy, context), false);
+    }
+  }
+  assert.equal(passes(needs('fast', 'skipped'), pr), false);
+});
+
+test('docs、Quick 仅限 PR 首次运行；手动仍需全量，旧 reuse 模式一律拒绝', () => {
   for (const context of [pr, mainPush, manual]) {
     assert.equal(passes(needs('reuse', 'skipped'), context), false);
     assert.equal(passes(needs('reuse', 'success'), context), false);
@@ -33,7 +45,7 @@ test('docs 仅限 PR，Fast 仅限 PR 首次运行；手动仍需全量，旧 re
   assert.equal(passes(needs('docs', 'skipped'), mainPush), false);
   assert.equal(passes(needs('docs', 'skipped'), manual), false);
   for (const context of [mainPush, manual, { event: pr.event }, { ...pr, attempt: '2' }]) {
-    assert.equal(passes(needs('fast', 'skipped'), context), false);
+    assert.equal(passes(needs('quick', 'skipped'), context), false);
   }
   assert.equal(passes(needs('full', 'skipped')), false);
   assert.equal(passes(needs('docs', 'success')), false);
@@ -114,12 +126,12 @@ test('CLI 从环境读取 needs 和事件，并按汇总结果退出', t => {
     cwd, env: { NEEDS_JSON: json, GITHUB_EVENT_NAME: event, GITHUB_RUN_ATTEMPT: attempt, GITHUB_EVENT_PATH: eventPath },
     encoding: 'utf8',
   });
-  const fast = JSON.stringify(needs('fast', 'skipped'));
+  const quick = JSON.stringify(needs('quick', 'skipped'));
   assert.equal(run(JSON.stringify(needs('docs', 'skipped')), pr).status, 0);
-  assert.equal(run(fast, pr).status, 0);
+  assert.equal(run(quick, pr).status, 0);
   assert.equal(run(JSON.stringify(needs('full', 'success')), manual).status, 0);
   for (const result of [run(JSON.stringify(needs('reuse', 'skipped')), mainPush), run('{', pr),
-    run(JSON.stringify(needs('docs', 'skipped')), manual), run(fast, { ...pr, attempt: '2' })]) {
+    run(JSON.stringify(needs('docs', 'skipped')), manual), run(quick, { ...pr, attempt: '2' })]) {
     assert.equal(result.status, 1);
     assert.match(result.stderr, /Verify required/);
   }

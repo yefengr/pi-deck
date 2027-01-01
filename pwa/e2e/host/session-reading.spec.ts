@@ -1,5 +1,5 @@
-import { expect, test, type Page } from "playwright/test";
-import { composer, desktopNavigation, firstMessageInput, inner, observeWire, pairPage, prepareContext, reply, selectSession, sessionRows, startLiveSession, startWorld } from "./fixture";
+import { expect, type Page } from "playwright/test";
+import { composer, desktopNavigation, firstMessageInput, inner, observeWire, pairPage, prepareContext, reply, selectSession, sessionRows, startLiveSession, startWorld, test } from "./fixture";
 
 async function readingPosition(page: Page) {
   return page.locator(".pwa-message-list").evaluate(el => {

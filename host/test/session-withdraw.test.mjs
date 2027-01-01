@@ -222,11 +222,14 @@ test('普通消息仍在 SDK 输入预检时拒绝撤回，不停任务；开始
 });
 
 const gatedTree = `
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 export default (pi) => pi.on('session_before_tree', async ({ preparation, signal }, ctx) => {
-  writeFileSync(join(ctx.cwd, 'tree-enter'), String(preparation.userWantsSummary));
+  // 测试进程看到标记就会读取内容，写完再改名，避免读到空文件。
+  const enter = join(ctx.cwd, 'tree-enter');
+  writeFileSync(enter + '.tmp', String(preparation.userWantsSummary));
+  renameSync(enter + '.tmp', enter);
   for (let i = 0; i < 200; i++) {
     if (signal.aborted) writeFileSync(join(ctx.cwd, 'tree-abort'), 'observed');
     if (existsSync(join(ctx.cwd, 'tree-release'))) return { cancel: existsSync(join(ctx.cwd, 'tree-cancel')) };

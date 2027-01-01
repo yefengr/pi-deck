@@ -37,7 +37,7 @@ function discard(response) {
   if (response.body && !response.body.locked) void response.body.cancel().catch(() => {});
 }
 
-async function request(fetch, url, signal, range) {
+async function request(fetch, url, signal, range, canonical) {
   const options = { method: 'GET', redirect: 'manual', credentials: 'omit', referrerPolicy: 'no-referrer', signal,
     headers: { 'accept-encoding': 'identity', ...(range ? { range: 'bytes=0-3' } : {}) } };
   for (let hops = 0; ; hops++) {
@@ -46,7 +46,9 @@ async function request(fetch, url, signal, range) {
     if (!REDIRECT.has(response.status)) return response;
     discard(response);
     requireDownload(hops < MAX_REDIRECTS, 'GitHub 下载跳转过多');
-    url = redirectTo(response.headers.get('location'), url);
+    const location = response.headers.get('location');
+    // 显式旧仓检查只允许首跳到精确的规范直链，其余跳转仍只能去 CDN。
+    url = hops === 0 && canonical !== undefined && location === canonical ? canonical : redirectTo(location, url);
   }
 }
 
@@ -83,9 +85,11 @@ async function readVerified(response, proof, range, file, signal) {
 }
 
 // 仅允许按协议派生的入口；可选 output 必须位于调用方的私有工作目录，且不可覆盖。
-export async function fetchReleaseAsset({ repo, download, arch, range = false, output },
+export async function fetchReleaseAsset({ repo, download, arch, range = false, legacyLink = false, output },
   { fetch = globalThis.fetch, timeoutMs = REQUEST_TIMEOUT } = {}) {
-  const url = downloadUrl(repo, download, arch);
+  requireDownload(legacyLink === false || (legacyLink === true && repo === 'yefengr/pi-air'), '仅改名后的仓库可以核验旧下载直链');
+  const url = downloadUrl(legacyLink ? 'yefengr/pi-deck' : repo, download, arch);
+  const canonical = legacyLink ? downloadUrl(repo, download, arch) : undefined;
   const proof = download[arch];
   checkDownloadProof(proof);
   const controller = new AbortController();
@@ -99,7 +103,7 @@ export async function fetchReleaseAsset({ repo, download, arch, range = false, o
       requireDownload(!range, '保存 ZIP 时必须核验完整文件');
       file = await open(output, 'wx', 0o600);
     }
-    response = await request(fetch, url, signal, range);
+    response = await request(fetch, url, signal, range, canonical);
     await readVerified(response, proof, range, file, signal);
     signal.throwIfAborted();
     verified = true;

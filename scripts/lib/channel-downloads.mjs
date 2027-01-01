@@ -178,16 +178,26 @@ export async function prepareDownloads({ repo, plan, state, builds, stage, scrat
   }
 }
 
-export async function verifyDownloads({ repo, plan, download }, deps) {
+async function verifyDownloadLinks({ repo, download, range, legacyLink, step = (_, task) => task() }, deps) {
+  for (const arch of ARCHES) {
+    downloadUrl(repo, download, arch);
+    checkDownloadProof(download[arch]);
+  }
+  const label = legacyLink ? 'download-legacy' : 'download';
+  await bothArchitectures(arch => step(`${label}-${arch}`, () => fetchReleaseAsset({ repo, download, arch, range, legacyLink }, deps)));
+}
+
+export async function verifyDownloads({ repo, plan, download, range, legacyLink = false, step }, deps) {
   const entry = target(repo, plan);
   need(download?.host === entry.host && download.channel === entry.channel && typeof download.sha === 'string' && COMMIT.test(download.sha),
     '待核验安装包与计划渠道或构建不符');
   const order = compareProductVersions(download.version, entry.version);
   need(plan.wrapHost ? order === 0 && download.sha === entry.sha : order < 0, '待核验安装包的承载版本或来源不符');
-  const range = !plan.wrapHost && plan.channel === 'preview';
-  for (const arch of ARCHES) {
-    downloadUrl(repo, download, arch);
-    checkDownloadProof(download[arch]);
-  }
-  await bothArchitectures(arch => fetchReleaseAsset({ repo, download, arch, range }, deps));
+  const useRange = range === undefined ? !plan.wrapHost && entry.channel === 'preview' : range;
+  need(typeof useRange === 'boolean' && (!useRange || !plan.wrapHost), '新封装安装包必须核验完整文件');
+  await verifyDownloadLinks({ repo, download, range: useRange, legacyLink, step }, deps);
+}
+
+export async function verifyLegacyLinks({ repo, download, step }, deps) {
+  await verifyDownloadLinks({ repo, download, step, range: true, legacyLink: true }, deps);
 }

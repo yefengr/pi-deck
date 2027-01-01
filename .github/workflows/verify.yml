@@ -22,9 +22,10 @@ jobs:
   plan:
     name: Verify plan
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 10
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
+      quick_checks: ${{ steps.quick.outcome }}
       source_sha: ${{ steps.plan.outputs.source_sha }}
       source_proof: ${{ steps.plan.outputs.source_proof }}
     steps:
@@ -37,7 +38,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - id: plan
-        name: Select verification scope and check Fast release
+        name: Select verification scope
         run: node scripts/lib/verify-plan.mjs
       - uses: actions/checkout@v7
         if: github.event_name == 'workflow_dispatch' && inputs.source_sha != '' && steps.plan.outputs.source_sha != ''
@@ -56,13 +57,29 @@ jobs:
       - name: Check local Markdown links
         if: github.event_name != 'workflow_dispatch' || inputs.source_sha == ''
         run: node scripts/lib/verify-doc-links.mjs
+      - if: steps.plan.outputs.mode == 'quick'
+        run: corepack enable
+      - id: quick-cache
+        if: steps.plan.outputs.mode == 'quick'
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - id: quick
+        name: Run quick checks
+        if: steps.plan.outputs.mode == 'quick'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          STORE_CACHE_HIT: ${{ steps.quick-cache.outputs.cache-hit }}
+        run: node scripts/lib/verify-quick.mjs
 
   core:
     name: Core (ubuntu-24.04)
     needs: plan
     # 普通路径缺少分流仍全量；历史预检失败不能退回默认检出。
     if: >-
-      ${{ !cancelled() && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.mode != 'fast' &&
+      ${{ !cancelled() && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.mode != 'quick' &&
           (github.event_name != 'workflow_dispatch' || inputs.source_sha == '' ||
            (needs.plan.result == 'success' && needs.plan.outputs.source_sha != '')) }}
     runs-on: ubuntu-24.04
@@ -108,7 +125,7 @@ jobs:
     name: Browser (ubuntu-24.04, ${{ matrix.suite }})
     needs: plan
     if: >-
-      ${{ !cancelled() && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.mode != 'fast' &&
+      ${{ !cancelled() && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.mode != 'quick' &&
           (github.event_name != 'workflow_dispatch' || inputs.source_sha == '' ||
            (needs.plan.result == 'success' && needs.plan.outputs.source_sha != '')) }}
     strategy:

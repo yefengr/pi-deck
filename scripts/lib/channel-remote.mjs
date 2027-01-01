@@ -4,6 +4,9 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { planChannel } from './channel-plan.mjs';
+import { candidateRows, carrierFor, promotionInfo, promotionPlan } from './channel-promotion.mjs';
+import { checkReservation, promotionContext } from './channel-reservation.mjs';
+export { verifyPreviewProof } from './channel-promotion.mjs';
 import {
   abandonChannel, buildsNewShell, channelReceipt, publishChannel, readChannelState, readDistribution, reserveChannel,
 } from './channel-transaction.mjs';
@@ -15,9 +18,7 @@ const JOB = /^job-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 const ACCEPT_TIMEOUT = 60_000;
 
 export function findPreview(root, generation) {
-  const receipt = channelReceipt(root, generation);
-  need(receipt?.status === 'success' && receipt.channel === 'preview', '找不到指定代次的成功 Preview 回执');
-  return { version: receipt.version, sha: receipt.sha };
+  return promotionInfo(promotionContext(root), generation).sourceRecord;
 }
 
 export function deploymentInfo(root, generation) {
@@ -27,20 +28,48 @@ export function deploymentInfo(root, generation) {
   const evidence = stored?.operation.evidence;
   return { state, ...readDistribution(root), platform: `linux/${process.arch === 'x64' ? 'amd64' : process.arch}`,
     siteImage: evidence?.siteImage, legacyHtmlSha256: evidence?.legacyHtmlSha256,
-    sourceRecord: generation ? findPreview(root, generation) : undefined };
+    ...(generation ? promotionInfo(promotionContext(root), generation) : {}) };
+}
+
+export function availablePreviews(root) {
+  const ctx = promotionContext(root);
+  const { pending } = ctx;
+  const reserved = pending && { job: pending.job, channel: pending.intent.plan.channel, generation: pending.intent.plan.generation,
+    version: pending.intent.plan.version, sha: pending.intent.plan.sha, promoteGeneration: pending.intent.promoteGeneration };
+  return { state: ctx.state, floor: ctx.floor, reserved, rows: candidateRows(ctx) };
+}
+
+export async function inspectPromotion(root, generation, resume, spec, adapter) {
+  const ctx = promotionContext(root);
+  const { state, floor, saved, pending, paths, dev } = ctx;
+  const owner = spec ? spec.job : resume;
+  need(pending ? pending.job === owner && pending.intent.plan.channel === 'stable' &&
+    pending.intent.promoteGeneration === generation : !owner, '晋升预约或来源已变化');
+  const { plan, sourceRecord } = promotionPlan(ctx, generation);
+  if (pending) need(isDeepStrictEqual(pending.intent.plan, plan), '晋升意图已变化');
+  if (spec) {
+    const args = candidate(root, join(root, spec.job, 'stage'), spec);
+    checkReservation(paths, dev, args);
+  }
+  const { siteImage, legacyHtmlSha256 } = saved.operation.evidence;
+  const carrier = carrierFor(ctx, plan);
+  const { preflightPromotion } = await import('./channel-preflight.mjs');
+  const checks = await preflightPromotion({ root, state, plan, siteImage, legacyHtmlSha256, recheck: Boolean(spec) }, adapter);
+  const latest = promotionContext(root);
+  need(isDeepStrictEqual(latest.state, state) && isDeepStrictEqual(latest.floor, floor) &&
+    isDeepStrictEqual(latest.pending, pending) && checks.shellSha256 === latest.saved.active.shellSha256, '预检期间基线或预约变化');
+  return { ...checks, digest: state.digest, floor, siteImage, legacyHtmlSha256, plan, sourceRecord, carrier };
 }
 
 function candidate(root, stage, spec) {
   checkStage(root, stage, checkRoot(root));
   const { job, resume, options, plan, builds, download, evidence, initialize, promoteGeneration } = spec;
-  const { gate, proof } = evidence;
+  const { gate } = evidence;
   const previous = deploymentInfo(root, promoteGeneration);
   need(JOB.test(job) && evidence.site === SITE && evidence.authorized === true && evidence.githubAuthorized === true &&
     gate?.tree === evidence.tree && gate.sha === plan.sha && gate.channel === plan.channel &&
-    (gate.mode === 'full' || gate.mode === 'fast' && plan.mode === 'fast') &&
-    (gate.repo === 'yefengr/pi-air' || gate.repo === 'yefengr/pi-deck' && plan.channel === 'preview') &&
-    proof?.binding.mode === plan.mode && proof.binding.tree === evidence.tree &&
-    proof.status === 'passed' && proof.binding.commands?.length > 0, '发布未获核验');
+    (plan.channel === 'stable' ? gate.mode === 'promote' && gate.repo === 'yefengr/pi-air' :
+      ['full', 'quick'].includes(gate.mode) && ['yefengr/pi-air', 'yefengr/pi-deck'].includes(gate.repo)), '发布未获核验');
   need(evidence.platform === previous.platform && (previous.state === null ? initialize && plan.channel === 'preview' :
     !initialize && previous.siteImage === evidence.siteImage && previous.legacyHtmlSha256 === evidence.legacyHtmlSha256), '站点基线变化');
   need(isDeepStrictEqual(options.state, previous.state) && isDeepStrictEqual(options.floor, previous.floor) &&
@@ -98,7 +127,11 @@ function accepted() {
   if (process.connected) process.send('accepted', () => {});
 }
 
-export async function jobMain([action, argument]) {
+export async function jobMain([action, argument, resume, ...extra]) {
+  const number = /^[1-9][0-9]*$/u.test(argument) && Number.isSafeInteger(Number(argument));
+  need(!extra.length && (action === 'preflight-promotion' ? number && (resume === undefined || JOB.test(resume)) :
+    resume === undefined && (action === 'abandon' ? JOB.test(argument) : action === 'receipt' ? number :
+      argument === undefined || action === 'inspect' && number)), '远端参数不符');
   const entry = fileURLToPath(import.meta.url);
   const dir = resolve(dirname(entry), '../..');
   const root = dirname(dir);
@@ -106,12 +139,15 @@ export async function jobMain([action, argument]) {
   need(JOB.test(basename(dir)), '工作目录不合法');
   checkStage(root, dir, checkRoot(root));
   if (action === 'inspect') return deploymentInfo(root, argument ? Number(argument) : undefined);
+  if (action === 'candidates') return availablePreviews(root);
   if (action === 'receipt') return channelReceipt(root, Number(argument));
   need(process.platform === 'linux' && process.versions.node.startsWith('24.'), '发布环境不受支持');
   if (action === 'abandon') return abandonChannel(root, argument);
+  if (action === 'preflight-promotion') return inspectPromotion(root, Number(argument), resume);
   const spec = readJson(join(dir, 'job.json'));
   need(spec.job === basename(dir) && !Object.hasOwn(spec.evidence, 'github'), '发布任务归属异常');
   if (action === 'reserve') return reserveJob(root, stage, spec);
+  if (action === 'recheck-promotion') return inspectPromotion(root, spec.promoteGeneration, undefined, spec);
   need(action === 'start' || action === 'activate', '未知操作');
   spec.evidence.github = readJson(join(dir, 'github.json'));
   if (action === 'start') return launchActivation(entry, dir);

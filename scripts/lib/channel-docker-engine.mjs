@@ -167,6 +167,15 @@ export function dockerEngine(call = execute) {
     return list.includes(image);
   }
 
+  async function inspectImage(image) {
+    requireDocker(one(await command(['image', 'inspect', image])).Id === image, '本地镜像真实 ID 与候选不一致');
+  }
+
+  async function checkImage(image) {
+    requireDocker(await imageExists(image), '保留构建镜像缺失');
+    await inspectImage(image);
+  }
+
   async function load(image, archive, permit) {
     if (!await imageExists(image)) {
       requireDocker(permit, '保留构建镜像缺失');
@@ -174,7 +183,7 @@ export function dockerEngine(call = execute) {
       requireDocker(info.isFile() && info.nlink === 1 && info.size > 0, '镜像候选不是普通 Docker 归档');
       await command(['image', 'load', '--input', archive], 180_000);
     }
-    requireDocker(one(await command(['image', 'inspect', image])).Id === image, '本地镜像真实 ID 与候选不一致');
+    await inspectImage(image);
   }
 
   async function removeRelayImage({ root, id, image }) {
@@ -200,7 +209,7 @@ export function dockerEngine(call = execute) {
       'up', '--no-start', '--no-build', '--no-recreate', '--pull', 'never', service], 120_000);
   }
 
-  return { command, container, legacy, network, owned, load, removeRelayImage, create,
+  return { command, container, legacy, network, owned, checkImage, load, removeRelayImage, create,
     async stop(id) { await command(['container', 'stop', '--time', '10', id]); },
     async start(id) { await command(['container', 'start', id]); },
     async remove(id) { await command(['container', 'rm', id]); },
