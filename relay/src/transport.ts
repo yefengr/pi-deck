@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { clearQueue, DeadlineHeap, enqueue, isOpen, LANES, LANE_QUOTAS, peekBucket, pendingFor, PeerState, resetLap, takeFrame } from "./transport-queues.js";
+import { clearQueue, DeadlineHeap, enqueue, isOpen, LANES, pendingFor, PeerState, pruneDroppedFrames, selectSendable, takeFrame } from "./transport-queues.js";
 import {
   KEY_SEPARATOR,
   DEFAULT_MAX_BUFFERED_BYTES,
@@ -20,7 +20,7 @@ import {
 /** 外层 route 的流量级别。控制与配对各自保留额度，不占会话窗口。 */
 export type Lane = "control" | "pairing" | "normal" | "bulk";
 
-/** 一次转发目的：deviceId 定位设备，normal/bulk 还要 endpointId 做会话级公平与窗口。 */
+/** 转发目的：deviceId 定位设备，normal/bulk 的 endpointId 是用于轮转和计费的桶。 */
 export type RouteInput = { deviceId: string; lane: Lane; endpointId?: string };
 
 /** 逐跳接纳结果；accepted 只表示已进入窗口与队列，不代表接收方已消费。 */
@@ -33,7 +33,7 @@ export type RouteOutcome = "accepted" | "busy" | "closed";
 export type TransportPeer = {
   readonly readyState: number;
   readonly bufferedAmount: number;
-  send(text: string, callback: (error?: Error) => void): void;
+  send(payload: RoutePayload, callback: (error?: Error) => void): void;
   terminate(): void;
 };
 
@@ -48,7 +48,8 @@ export type TransportPoolOptions = {
 
 /** 预算同时限制字节与帧数；窗口包含已写出未归还、排队未写出和已写进 WS 缓冲的投递。 */
 export type CounterClaim = { readonly key: string; readonly budget: Budget };
-export type QueuedFrame = { readonly ticket: Ticket; readonly text: string; readonly bytes: number };
+type RoutePayload = string | Uint8Array;
+export type QueuedFrame = { readonly ticket: Ticket; readonly payload: RoutePayload; readonly canSend?: () => boolean };
 export type Ticket = {
   readonly id: string;
   readonly receiver: PeerState;
@@ -107,7 +108,8 @@ export class TransportPool {
   /** 登记一条连接；onClose 只在池主动断开它时回调（disconnect、credit 超时、发送失败）。 */
   add(peer: TransportPeer, onClose: () => void): void {
     if (this.closed || this.peers.has(peer)) return;
-    this.peers.set(peer, new PeerState(this.peerSequence, peer, onClose));
+    const { local, global } = this.writeLimits(false, "bulk");
+    this.peers.set(peer, new PeerState(this.peerSequence, peer, onClose, Math.min(local, global)));
     this.peerSequence += 1;
   }
 
@@ -118,7 +120,7 @@ export class TransportPool {
     if (peer === undefined || !isOpen(peer)) return false;
     const bytes = Buffer.byteLength(text, "utf8");
     if (!this.canWrite(peer, bytes, true)) return false;
-    return this.writeText(peer, text, bytes);
+    return this.write(peer, text, bytes);
   }
 
   /**
@@ -132,16 +134,40 @@ export class TransportPool {
     source?: TransportPeer,
     ownerId?: string,
   ): RouteOutcome {
+    return this.routeFrame(peerSocket, input, encode, source, ownerId);
+  }
+
+  routeFile(
+    peerSocket: TransportPeer,
+    input: RouteInput & { lane: "bulk"; endpointId: string },
+    encode: (deliveryId: string) => Uint8Array,
+    source: TransportPeer,
+    ownerId: string,
+    canSend: () => boolean,
+  ): RouteOutcome {
+    return this.routeFrame(peerSocket, input, encode, source, ownerId, canSend);
+  }
+
+  private routeFrame(
+    peerSocket: TransportPeer,
+    input: RouteInput,
+    encode: (deliveryId: string) => RoutePayload,
+    source?: TransportPeer,
+    ownerId?: string,
+    canSend?: () => boolean,
+  ): RouteOutcome {
     if (this.closed) return "closed";
     const peer = this.peers.get(peerSocket);
     if (peer === undefined || !isOpen(peer)) return "closed";
     const lane = input.lane;
     if (!isLane(lane)) return "closed";
 
+    const sourcePeer = source === undefined ? undefined : this.peers.get(source);
+    if (canSend && (!sourcePeer || !isOpen(sourcePeer))) return "closed";
     const deliveryId = randomUUID();
-    const text = encode(deliveryId);
-    const bytes = Buffer.byteLength(text, "utf8");
-    if (bytes > CONNECTION_BUDGETS[lane].bytes) return "busy";
+    const payload = encode(deliveryId);
+    const bytes = typeof payload === "string" ? Buffer.byteLength(payload, "utf8") : payload.byteLength;
+    if (bytes > CONNECTION_BUDGETS[lane].bytes || (canSend && !peer.files.accepts(bytes))) return "busy";
 
     const endpointId = input.endpointId;
     const sessionized = lane === "normal" || lane === "bulk";
@@ -150,7 +176,6 @@ export class TransportPool {
     if (!this.fits(claims, bytes)) return "busy";
     this.reserveCounters(claims, bytes);
 
-    const sourcePeer = source === undefined ? undefined : this.peers.get(source);
     const ticket: Ticket = {
       id: deliveryId,
       receiver: peer,
@@ -169,7 +194,7 @@ export class TransportPool {
     this.tickets.set(deliveryId, ticket);
     peer.inboundTickets.add(deliveryId);
     if (sourcePeer !== undefined) sourcePeer.outboundTickets.add(deliveryId);
-    enqueue(peer.queues[lane], endpointKey, { ticket, text, bytes });
+    enqueue(peer.queues[lane], endpointKey, { ticket, payload, canSend });
     this.flush(peer);
     return "accepted";
   }
@@ -238,7 +263,7 @@ export class TransportPool {
     }
     if (!affected) return;
     for (const peer of [...this.peers.values()]) {
-      this.pruneDroppedFrames(peer);
+      pruneDroppedFrames(peer);
       this.flush(peer);
     }
   }
@@ -353,49 +378,33 @@ export class TransportPool {
     this.pruneExpiryHead();
   }
 
-  /**
-   * 发送不足一个调度轮就停时的位置要保留，否则缓冲只剩一帧空间时会被最先的 lane 独占。
-   * 返回 undefined 表示当前没有可写帧（空队列或缓冲已满）。
-   */
-  private selectSendable(peer: PeerState): { lane: Lane; key: string } | undefined {
-    for (let lap = 0; lap < 2; lap++) {
-      let waitForBuffer = false;
-      for (const lane of LANES) {
-        if (peer.scheduler.granted[lane] >= LANE_QUOTAS[lane]) continue;
-        const queue = peer.queues[lane];
-        const key = peekBucket(queue);
-        if (key === undefined) continue;
-        const frame = queue.buckets.get(key)?.[0];
-        if (!frame) continue;
-        if (!this.canWrite(peer, frame.bytes, false, lane)) { waitForBuffer = true; continue; }
-        peer.scheduler.granted[lane]++;
-        return { lane, key };
-      }
-      // 物理缓冲未释放时不得提前重开调度轮，否则先用完配额的 lane 可永久抢占。
-      if (waitForBuffer) return undefined;
-      resetLap(peer.scheduler);
-    }
-  }
-
   private flush(peer: PeerState): void {
     if (this.closed || !isOpen(peer) || peer.flushing) return;
     peer.flushing = true;
     try {
-      for (let sent = 0; sent < MAX_FRAMES_PER_FLUSH; sent += 1) {
-        const selection = this.selectSendable(peer);
-        if (selection === undefined) return;
-        const queue = peer.queues[selection.lane];
-        const frame = queue.buckets.get(selection.key)?.[0];
-        if (frame === undefined) continue;
-        takeFrame(queue, selection.key);
-        frame.ticket.sent = true;
+      let sent = 0;
+      while (sent < MAX_FRAMES_PER_FLUSH) {
+        const selected = selectSendable(peer, (frame, lane) => (typeof frame.payload === 'string'
+          || peer.files.allows(pendingFor(peer), frame.ticket.bytes)) && this.canWrite(peer, frame.ticket.bytes, false, lane));
+        if (!selected) return;
+        const { lane, key, frame } = selected;
+        takeFrame(peer.queues[lane], key);
+        const { ticket, payload, canSend } = frame;
+        if (canSend && (!ticket.source || !isOpen(ticket.source) || !canSend())) {
+          this.dropTicket(ticket);
+          continue;
+        }
+        ticket.sent = true;
         if (this.creditTimeoutMs > 0) {
-          frame.ticket.deadline = Date.now() + this.creditTimeoutMs;
-          this.expiries.push(frame.ticket);
+          ticket.deadline = Date.now() + this.creditTimeoutMs;
+          this.expiries.push(ticket);
           this.armExpiry();
         }
-        this.writeText(peer, frame.text, frame.bytes);
-        if (!isOpen(peer)) return;
+        const binary = typeof payload !== 'string';
+        if (binary) peer.files.yield(() => this.flush(peer));
+        this.write(peer, payload, ticket.bytes);
+        if (binary || !isOpen(peer)) return;
+        sent += 1;
       }
     } finally {
       peer.flushing = false;
@@ -428,17 +437,21 @@ export class TransportPool {
     }
   }
 
-  private canWrite(peer: PeerState, bytes: number, system: boolean, lane?: Lane): boolean {
-    if (!isOpen(peer)) return false;
+  private writeLimits(system: boolean, lane?: Lane): { local: number; global: number } {
     const reserve = lane === 'control' || system ? 0 : Math.min(CONTROL_RESERVE_BYTES, Math.floor(this.routeBufferedBytes / 4));
     const systemReserve = system ? 0 : Math.min(SYSTEM_RESERVE_BYTES, Math.floor(this.maxTotalBufferedBytes / 4));
-    const limit = (system ? this.maxBufferedBytes : this.routeBufferedBytes) - reserve;
-    if (pendingFor(peer) + bytes > limit) return false;
-    return this.wsPendingTotal + bytes <= this.maxTotalBufferedBytes - systemReserve - reserve;
+    return { local: (system ? this.maxBufferedBytes : this.routeBufferedBytes) - reserve,
+      global: this.maxTotalBufferedBytes - systemReserve - reserve };
+  }
+
+  private canWrite(peer: PeerState, bytes: number, system: boolean, lane?: Lane): boolean {
+    if (!isOpen(peer)) return false;
+    const { local, global } = this.writeLimits(system, lane);
+    return pendingFor(peer) + bytes <= local && this.wsPendingTotal + bytes <= global;
   }
 
   /** 返回 false 表示同步写出失败（连接已被按断开处理）；异步失败走 onClose 通知。 */
-  private writeText(peer: PeerState, text: string, bytes: number): boolean {
+  private write(peer: PeerState, payload: RoutePayload, bytes: number): boolean {
     peer.wsPendingBytes += bytes;
     this.wsPendingTotal += bytes;
     let settled = false;
@@ -450,7 +463,7 @@ export class TransportPool {
       this.settleWrite(peer, bytes, error ?? undefined);
     };
     try {
-      peer.socket.send(text, settle);
+      peer.socket.send(payload, settle);
     } catch (error) {
       settle(error instanceof Error ? error : new Error("send failed"));
     }
@@ -485,6 +498,7 @@ export class TransportPool {
   private teardown(peer: PeerState, notify: boolean): void {
     this.peers.delete(peer.socket);
     this.blockedPeers.delete(peer);
+    peer.files.close();
     for (const id of [...peer.inboundTickets]) {
       const ticket = this.tickets.get(id);
       if (ticket !== undefined) this.dropTicket(ticket);
@@ -497,7 +511,7 @@ export class TransportPool {
       this.dropTicket(ticket);
     }
     peer.outboundTickets.clear();
-    for (const receiver of receivers) this.pruneDroppedFrames(receiver);
+    for (const receiver of receivers) pruneDroppedFrames(receiver);
     for (const lane of LANES) clearQueue(peer.queues[lane]);
     if (!peer.removed) {
       peer.removed = true;
@@ -509,26 +523,6 @@ export class TransportPool {
       peer.onClose();
     }
     if (!this.closed) this.wakeDeferred();
-  }
-
-  private pruneDroppedFrames(peer: PeerState): void {
-    for (const lane of LANES) {
-      const queue = peer.queues[lane];
-      if (queue.buckets.size === 0) continue;
-      let changed = false;
-      for (const [key, frames] of [...queue.buckets]) {
-        const kept = frames.filter((frame) => !frame.ticket.dropped);
-        if (kept.length === frames.length) continue;
-        changed = true;
-        if (kept.length === 0) queue.buckets.delete(key);
-        else queue.buckets.set(key, kept);
-      }
-      if (!changed) continue;
-      const order = queue.order.filter((key) => queue.buckets.has(key));
-      queue.order.length = 0;
-      queue.order.push(...order);
-      if (queue.cursor >= queue.order.length) queue.cursor = 0;
-    }
   }
 
   private armExpiry(): void {

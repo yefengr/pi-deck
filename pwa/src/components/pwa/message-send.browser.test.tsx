@@ -559,10 +559,10 @@ test("borrowed tail stays put while a process group enters above the activity sl
     const run = (duration = 600) => { const end = time + duration; while (time < end) { time += 16; clock.step(time); } };
     const borrowed = gap(h.list);
     const thinking: TimelineViewItem = { kind: "partial", createdAt: 1, partial: {
-      protocol_version: 2, type: "timeline_partial", session_id: "send-session", leaf_id: "leaf", group_id: "old", partial_id: "thinking", kind: "thinking", status: "delta", delta: "Checking results\nReading note.txt",
+      protocol_version: 3, type: "timeline_partial", session_id: "send-session", leaf_id: "leaf", group_id: "old", partial_id: "thinking", kind: "thinking", status: "delta", delta: "Checking results\nReading note.txt",
     } };
     const tool: TimelineViewItem = { kind: "partial", createdAt: 1, partial: {
-      protocol_version: 2, type: "timeline_partial", session_id: "send-session", leaf_id: "leaf", group_id: "old", partial_id: "tool", kind: "tool", tool_call_id: "read", tool: "read", args: { path: "note.txt" }, status: "running",
+      protocol_version: 3, type: "timeline_partial", session_id: "send-session", leaf_id: "leaf", group_id: "old", partial_id: "tool", kind: "tool", tool_call_id: "read", tool: "read", args: { path: "note.txt" }, status: "running",
     } };
     // 运行中的过程组默认收起，在活动区上方新增一行；新内容出现时 Working 隐藏。
     h.work(true, [history, thinking]);
@@ -1093,12 +1093,12 @@ const queueScope: TimelineScope = { deviceId: "d", endpointId: "e", runtimeInsta
 const emptyChannel: { current: PeerChannel | null } = { current: null };
 type QueueFrame = Extract<ServerFrame, { type: "queued_message_state" }>;
 function queueSnapshot(revision: number, item?: { clientRequestId: string; text: string }): QueueFrame {
-  return { protocol_version: 2, type: "queued_message_state", session_id: "send-session", leaf_id: "leaf", snapshot_id: String(revision), chunk_index: 0, final: true,
+  return { protocol_version: 3, type: "queued_message_state", session_id: "send-session", leaf_id: "leaf", snapshot_id: String(revision), chunk_index: 0, final: true,
     items: item ? [{ id: "computer-queue-id", client_request_id: item.clientRequestId, text: item.text, sender_ref: "local-sender",
       editable: true, insertable: true, attachment_count: 0, created_at: 1 }] : [] };
 }
 function startedFrame(id: string, text: string): Extract<ServerFrame, { type: "user_message_started" }> {
-  return { protocol_version: 2, type: "user_message_started", target_channel_id: "c", in_reply_to: "send", session_id: "send-session", leaf_id: "leaf", message: { id, group_id: `group-${id}`, blocks: [{ type: "text", text }], origin: "pwa", sender_ref: "local-sender", delivery: "normal" } };
+  return { protocol_version: 3, type: "user_message_started", target_channel_id: "c", in_reply_to: "send", session_id: "send-session", leaf_id: "leaf", message: { id, group_id: `group-${id}`, blocks: [{ type: "text", text }], origin: "pwa", sender_ref: "local-sender", delivery: "normal" } };
 }
 function formalEvent(id: string, text: string): Parameters<TimelineRuntime["commit"]>[0] {
   return { event_id: id, message_id: id, event_seq: 2, session_id: "send-session", leaf_id: "leaf", group_id: `group-${id}`, timestamp: 2, kind: "user", blocks: [{ type: "text", text }], origin: "pwa", sender_ref: "local-sender", delivery: "normal", status: "committed" };

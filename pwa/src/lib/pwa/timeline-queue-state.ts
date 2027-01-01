@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from "@pi-air/protocol/session";
 import { MAX_ID_CHARS, MAX_QUEUED_MESSAGES } from "../pi-air/protocol-v2/schema";
 import type { ClientFrame, ServerFrame } from "../pi-air/protocol-v2/frames";
 import type { QueuedCancellation, TimelinePending, TimelineRuntimeChange, TimelineScope } from "./timeline-runtime";
@@ -145,7 +146,7 @@ export class TimelineQueue {
     const row = [...this.rows.values()].find(({ view }) => view.clientRequestId === key);
     if (!row || !row.view.cancelable || row.view.queuedAction || row.view.insertionStatus || row.view.messageId
       || row.view.delivery === "unknown_delivery" || this.operations.size >= MAX_QUEUED_MESSAGES) return null;
-    const base = { protocol_version: 2 as const, id, channel_id: scope.channelId, session_id: scope.sessionId,
+    const base = { protocol_version: WIRE_SESSION_VERSION, id, channel_id: scope.channelId, session_id: scope.sessionId,
       leaf_id: scope.leafId, target_id: row.item.id };
     const requestedAt = Date.now();
     let frame: ClientFrame;

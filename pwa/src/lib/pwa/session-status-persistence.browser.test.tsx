@@ -294,10 +294,10 @@ test.each(["expired", "disconnect", "bye", "reset", "revoked"] as const)("后台
   subscribeSessionStatus(controller, context.channel, runtime);
   sessions.retain({ context, runtime, fragments: null, status: controller, execution: null });
   const first = frames[0];
-  const base = { protocol_version: 2, session_id: scope.sessionId, leaf_id: scope.leafId } as const;
+  const base = { protocol_version: 3, session_id: scope.sessionId, leaf_id: scope.leafId } as const;
   try {
     sessions.route({ ...base, type: "session_status", subscription_id: first.id, in_reply_to: first.id, target_channel_id: scope.channelId, status }, context);
-    if (reason === "expired") sessions.route({ protocol_version: 2, type: "protocol_error", code: "invalid_channel", message: "invalid", in_reply_to: first.id, target_channel_id: scope.channelId }, context);
+    if (reason === "expired") sessions.route({ protocol_version: 3, type: "protocol_error", code: "invalid_channel", message: "invalid", in_reply_to: first.id, target_channel_id: scope.channelId }, context);
     if (reason === "disconnect") sessions.disconnect();
     if (reason === "bye") sessions.route({ ...base, type: "bye", reason: "peer_stop" }, context);
     if (reason === "reset") sessions.route({ ...base, type: "reset", target_channel_id: scope.channelId, reason: "branch_changed" }, context);

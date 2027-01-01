@@ -5,8 +5,7 @@ import { safeConfirmationError } from "@/lib/pwa/feedback-messages";
 export type ConfirmActionRequest =
   | { kind: "remove-pairing"; label: string; device: PwaDeviceRecord }
   | { kind: "clear-local-data" }
-  | { kind: "reset-settings"; reset: () => void }
-  | { kind: "leave-attachments"; next: () => void; uploads?: boolean; files?: boolean };
+  | { kind: "reset-settings"; reset: () => void };
 
 type ConfirmActionEffects = {
   removePairing: (device: PwaDeviceRecord) => Promise<void>;
@@ -27,10 +26,7 @@ export async function runConfirmAction(action: ConfirmActionRequest, effects: Co
   state.setPending(true);
   state.setError(null);
   try {
-    if (action.kind === "leave-attachments") {
-      action.next();
-      state.onSuccess();
-    } else if (action.kind === "reset-settings") {
+    if (action.kind === "reset-settings") {
       action.reset();
       state.onSuccess();
     } else if (action.kind === "remove-pairing") {
@@ -43,7 +39,7 @@ export async function runConfirmAction(action: ConfirmActionRequest, effects: Co
     }
     return "completed";
   } catch {
-    state.setError(action.kind === "leave-attachments" ? "Could not complete this action. Try again." : safeConfirmationError(action.kind));
+    state.setError(safeConfirmationError(action.kind));
     return "failed";
   } finally {
     state.pendingRef.current = false;

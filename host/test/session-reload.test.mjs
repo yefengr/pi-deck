@@ -43,7 +43,7 @@ function endpoint(f, slot, owner, channel_id = 'healthy') {
 }
 
 function expectedReply(request, outcome) {
-  const scope = { protocol_version: 2, in_reply_to: request.id, target_channel_id: request.channel_id, action: 'session_reload' };
+  const scope = { protocol_version: 3, in_reply_to: request.id, target_channel_id: request.channel_id, action: 'session_reload' };
   return outcome === 'accepted' || outcome === 'completed'
     ? { ...scope, type: 'action_ok', session_id: request.session_id, phase: outcome }
     : { ...scope, type: 'action_error', error: outcome };
@@ -110,7 +110,7 @@ test('真实 Host 重载按原会话原 Worker 发现新资源并刷新扩展状
 
   const reload = await beginReload(ep, end.leaf_id);
   assert.deepEqual(await pushed(owner, forRequest(reload)), expectedReply(reload, 'completed'));
-  assert.deepEqual(await pushed(owner, reloaded), { protocol_version: 2, type: 'session_reloaded', session_id: slot.session_id, leaf_id: end.leaf_id });
+  assert.deepEqual(await pushed(owner, reloaded), { protocol_version: 3, type: 'session_reloaded', session_id: slot.session_id, leaf_id: end.leaf_id });
   assert.deepEqual((await pushed(owner, snapshot)).status.extensions.map(({ key }) => key), ['reload']);
   const commands = await ep.call('list_commands', { leaf_id: end.leaf_id });
   assert.equal(commands.commands.some(({ name }) => name === 'reload'), false);
@@ -215,7 +215,7 @@ test('真实 Host 在运行或排队时拒绝重载，重载期间跨 Owner 拒�
     await eventually(() => existsSync(entered));
     assert.equal((await first.hello()).type, 'session_ready');
   } finally { writeFileSync(release, 'released'); }
-  assert.deepEqual(await pushed(second.owner, reloaded), { protocol_version: 2, type: 'session_reloaded',
+  assert.deepEqual(await pushed(second.owner, reloaded), { protocol_version: 3, type: 'session_reloaded',
     session_id: slot.session_id, leaf_id: end.leaf_id });
   assert.equal((await second.call('list_commands', { leaf_id: end.leaf_id })).type, 'commands_list');
   await Promise.all([absent(owner, forRequest(obsolete)), absent(second.owner, forRequest(obsolete))]);

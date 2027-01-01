@@ -23,7 +23,7 @@ async function chunks(content: ToolDetailsContent, revision = 1, id = "tool-deta
   const pieces: Extract<ServerFrame, { type: "tool_details_chunk" }>[] = [];
   for (let start = 0; start < bytes.length; start += MAX_FRAGMENT_BYTES) {
     const data = Buffer.from(bytes.subarray(start, start + MAX_FRAGMENT_BYTES)).toString("base64");
-    const base = { protocol_version: 2 as const, type: "tool_details_chunk" as const, target_channel_id: "channel", in_reply_to: id, session_id: "session", leaf_id: "open-leaf", group_id: "group", tool_ref: content.tool_ref, revision, index: pieces.length, data_base64: data };
+    const base = { protocol_version: 3 as const, type: "tool_details_chunk" as const, target_channel_id: "channel", in_reply_to: id, session_id: "session", leaf_id: "open-leaf", group_id: "group", tool_ref: content.tool_ref, revision, index: pieces.length, data_base64: data };
     pieces.push(start + MAX_FRAGMENT_BYTES >= bytes.length ? { ...base, final: true, total_bytes: bytes.length, sha256 } : { ...base, final: false });
   }
   return pieces;
@@ -97,7 +97,7 @@ test("lease ping runs only while watching, including a reclaimed preview", async
   vi.useFakeTimers();
   const { controller, frames, connection } = setup();
   await controller.open(scope, target, connection);
-  controller.receive({ protocol_version: 2, type: "tool_details_error", target_channel_id: "channel", in_reply_to: "tool-details:request-1", session_id: "session", leaf_id: "open-leaf", group_id: "group", tool_ref: target.toolRef, revision: 1, code: "unavailable", terminal: false, retryable: true });
+  controller.receive({ protocol_version: 3, type: "tool_details_error", target_channel_id: "channel", in_reply_to: "tool-details:request-1", session_id: "session", leaf_id: "open-leaf", group_id: "group", tool_ref: target.toolRef, revision: 1, code: "unavailable", terminal: false, retryable: true });
   vi.advanceTimersByTime(TOOL_DETAIL_KEEPALIVE_MS);
   expect(frames.at(-1)?.type).toBe("ping");
   controller.disconnect();

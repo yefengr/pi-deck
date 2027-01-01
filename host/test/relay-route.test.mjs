@@ -33,7 +33,7 @@ function catalog(generation, { preview = [], stable = [] } = {}) {
       const peer = { ...base, control: CONTROL_VERSION, session: SESSION_VERSION };
       builds.relay.push({ ...base, imageSha256: digest });
       builds.pwa.push({ ...peer, cache: 1, indexSha256: digest });
-      builds.host.push({ ...peer, data: 1, payloads: architectures });
+      builds.host.push({ ...peer, data: 2, payloads: architectures });
       const version = channel === 'preview' ? `1.0.0-rc.${records.length - index}` : `1.0.${records.length - index}`;
       const sha = 'b'.repeat(40);
       channels[channel].push({ version, sha, pwa: id, relay: id, host: id });
@@ -114,7 +114,7 @@ function world(t, site, channel = 'preview') {
   const store = Store.init(root);
   const ctx = { store: { root, privateKey: store.privateKey, state: structuredClone(store.state), onProjectsChanged() {} },
     agentDir, unavailableProjects: new Set(), accepting: () => true };
-  const manifest = { schema: 1, site, channel, build: HOST_BUILD, data: 1, files: digest, arch: process.arch };
+  const manifest = { schema: 1, site, channel, build: HOST_BUILD, data: 2, files: digest, arch: process.arch };
   const links = new Set();
   t.after(() => {
     for (const link of links) link.close();
@@ -165,7 +165,7 @@ test('冷启动目录不可用仍服务私有 socket，重试只选本渠道最�
   link.start();
   link.start();
   const status = (await tryLocal(w.root, { command: 'status' })).result;
-  assert.deepEqual(status, { relay_online: false, host_running: true, acl_revision: 0, active_workers: 0,
+  assert.deepEqual(status, { relay_online: false, host_running: true, state_format: 2, acl_revision: 0, active_workers: 0,
     unknown_slots: 0, registered_slots: 0, host_build: HOST_BUILD, relay_supported: null });
   assert.throws(() => link.createOffer(), { code: 'relay_offline' });
   await waitFor(() => !link.routeSelection.running, '目录失败已结算');
@@ -213,7 +213,7 @@ test('换代前等健康探测，废止旧定向输出与订阅但保留已准�
   state.owners.push({ publicKey: state.deviceId });
   const entered = Promise.withResolvers();
   const work = Promise.withResolvers();
-  w.ctx.supervisor = { session: (_id, _runtime, task) => { entered.resolve(task); return work.promise; } };
+  w.ctx.supervisor = { revoking: () => false, session: (_id, _runtime, task) => { entered.resolve(task); return work.promise; } };
   const link = w.link();
   mockTime(t);
   site.publish(8, { preview: [[21]] });

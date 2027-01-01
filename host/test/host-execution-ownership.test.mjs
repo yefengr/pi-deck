@@ -31,6 +31,9 @@ process.on('message', msg => {
     const ready = () => send({ type: 'ready', sessionId: init.sessionId, sessionPath: msg.sessionPath });
     if (!init.delegation) ready();
     else { mark('child-starting'); wait('child', ready); }
+  } else if (msg.type === 'revoke') {
+    mark('revoking');
+    wait('revoke', () => send({ type: 'revoke_ack', ownerId: msg.ownerId, serial: msg.serial }));
   } else if (msg.type === 'task') {
     task = msg;
     mark('task-' + task.ct);
@@ -113,6 +116,11 @@ for (const stage of ['before', 'after']) test(`撤权后同钥重配：${stage =
     await assert.rejects(f.start(), { code: 'unauthorized' });
     await assert.rejects(f.supervisor.worktrees.list(ownerId, f.project_id), { code: 'unauthorized' });
     f.pair();
+    await f.reached('revoking');
+    assert.throws(() => f.session(slot, 'before-ack'), { code: 'capacity' });
+    assert.equal(f.read('task-before-ack'), false);
+    f.release('revoke');
+    await eventually(() => !f.supervisor.revoking(slot.slot_id, slot.runtime_instance_id, ownerId));
     const fresh = f.session(slot, 'fresh');
     f.release(stage);
     assert.equal(await queued, undefined);
@@ -171,7 +179,7 @@ for (const stop of [true, false]) test(`派生实例 starting 时撤销来源：
 test('直接工作树写请求尚在 Git 预检，撤权后立即重配也不得继续', async t => {
   const f = await setup(t, true);
   try {
-    const request = { type: 'create_worktree', control_version: 2, request_id: randomUUID(), project_id: f.project_id,
+    const request = { type: 'create_worktree', control_version: 3, request_id: randomUUID(), project_id: f.project_id,
       channel_id: 'remote', worktree: { name: 'remote', mode: 'new-branch', branch: 'remote', base_ref: 'main' } };
     const pending = assert.rejects(f.supervisor.worktrees.write(ownerId, request));
     await f.revoke();

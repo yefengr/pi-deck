@@ -1,7 +1,7 @@
-import type { AttachmentPreview, PublishedFileDescriptor } from "@pi-air/protocol/session";
+import { FILE_PREVIEW_MAX_BYTES, type AttachmentPreview, type PublishedFileDescriptor } from "@pi-air/protocol/session";
 import { videoHint } from "@/lib/pwa/video-preview";
 import { VideoCover } from "./video-cover";
-import { VideoPlayer } from "./video-player";
+import { StreamFeedback, VideoPlayer } from "./video-player";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActionIcon } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
@@ -13,7 +13,8 @@ import { MOBILE_LAYOUT_QUERY } from "@/lib/ui/viewport-queries";
 import { ReaderDocument, useReaderDocument } from "./reader-document";
 import { attachmentSizeLabel } from "./attachment-cards";
 import { usePublishedFilesView, type PublishedFileViewState } from "./published-files-context";
-import { downloadBlocked, IMAGE_MIME } from "./published-file";
+import { IMAGE_MIME } from "./published-file";
+import { FileDownloadButton, acceptFileSave, downloadBlocked, fileDownloadError, fileDownloadPending, useFileDownloadStatus, useMediaScope } from "./media-delivery";
 import { FileReferenceFeedback } from "./file-reference-feedback";
 import { useFileReferenceWait } from "./file-reference-wait";
 import { PublishedImage } from "./published-image";
@@ -75,6 +76,9 @@ function OriginalFileReader({ file, opened, closing = false, poster, onClose, on
   const { t, locale } = useI18n();
   const files = usePublishedFilesView();
   const key = fileKey(file);
+  const scope = useMediaScope();
+  const downloadStatus = useFileDownloadStatus();
+  const token = files?.scopeToken;
   const pin = files?.pin;
   const unpin = files?.unpin;
   const [download, setDownload] = useState(false);
@@ -92,13 +96,15 @@ function OriginalFileReader({ file, opened, closing = false, poster, onClose, on
     if (!opened || !files?.canFetch || (intent === "download" && downloadBlocked(files, key))) return;
     setLabel(name);
     setDownload(intent === "download");
-    if ("reference" in file) void files.refreshReference?.(file, intent);
-    else void (files.retry?.(file, intent) ?? files.open(file, intent)).catch(() => undefined);
+    if (intent === "download") void scope.save(files, file);
+    else if ("reference" in file) void files.refreshReference?.(file, "view");
+    else void (files.retry?.(file, "view") ?? files.open(file, "view")).catch(() => undefined);
   };
   const [entered, setEntered] = useState(opened);
   const ready = state?.phase === "ready" && !download;
-  const text = ready ? state.text : undefined;
   const size = state?.byteLength ?? ("byte_length" in file ? file.byte_length : undefined);
+  const allowPreview = size === undefined || size <= FILE_PREVIEW_MAX_BYTES;
+  const text = ready && allowPreview ? state.text : undefined;
   const preview = useMemo(() => {
     if (!entered || text === undefined) return null;
     const bytes = new TextEncoder().encode(text.slice(0, FILE_TEXT_PREVIEW_BYTES + 1));
@@ -110,13 +116,14 @@ function OriginalFileReader({ file, opened, closing = false, poster, onClose, on
   const { attach, scroll, initialSource } = useDocumentPosition("reference" in file ? state?.sha256 : undefined);
   const reader = useReaderDocument(key, scroll);
   const mobile = useMediaQuery(MOBILE_LAYOUT_QUERY, undefined, { getInitialValueInEffect: false });
-  const image = state?.preview ? state.preview.kind === "image" : mime ? IMAGE_MIME.test(mime) : undefined;
+  const image = allowPreview && (state?.preview ? state.preview.kind === "image" : mime ? IMAGE_MIME.test(mime) : undefined);
   const reference = "reference" in file;
   const [lastVideo, setLastVideo] = useState(() => reference && source?.dataset.referenceVideoHint === "true");
   const video = state?.preview ? state.preview.kind === "video" && mime === "video/mp4"
     : reference ? lastVideo : videoHint(file.file_name, file.mime_type);
   if (reference && lastVideo !== video) setLastVideo(video);
-  const videoUrl = ready && video && state.preview?.kind === "video" && !closing ? state.url : undefined;
+  const stream = !closing && opened ? state?.stream : undefined;
+  const videoUrl = stream ? stream.playback?.url : ready && video && state.preview?.kind === "video" && !closing ? state.url : undefined;
   const [primary, setPrimary] = useState<HTMLDivElement | null>(null);
   const [secondary, setSecondary] = useState<HTMLDivElement | null>(null);
   const [overlaySurface, setOverlaySurface] = useState<HTMLDivElement | null>(null);
@@ -165,14 +172,25 @@ function OriginalFileReader({ file, opened, closing = false, poster, onClose, on
     onLightboxChange?.(true);
     return () => onLightboxChange?.(false);
   }, [overlay, onLightboxChange]);
-  const save = ready && state.url ? <ActionIcon component="a" className="pwa-icon-button" href={state.url} download={fileSaveName(name)} aria-label={t.files.save} title={t.files.save}><Download size={20} aria-hidden="true" /></ActionIcon> : null;
-  const feedback = <FileReferenceFeedback state={state} canFetch={files?.canFetch === true} downloadBusy={downloadBusy && (download || state?.phase === "manual")}
-    onDownload={() => acquire("download")} onRetry={() => acquire(download ? "download" : "view")} />;
+  const documentVisible = !entered && text !== undefined || preview && size !== undefined;
+  const feedbackSave = state?.phase === "ready" && state.fileName && !imageUrl && !videoUrl && !documentVisible;
+  const url = ready && !feedbackSave ? state.url : undefined;
+  const save = stream && files ? <FileDownloadButton files={files} file={file} name={name} pending={fileDownloadPending(files, key, state, scope)}
+    canFetch={files.canFetch} error={fileDownloadError(files, key, state, scope)} /> : url ? <ActionIcon component="a" className="pwa-icon-button" href={url} download={fileSaveName(name)} aria-label={t.files.save} title={t.files.save}
+    onClick={event => acceptFileSave(event, files, token, key, url)}><Download size={20} aria-hidden="true" /></ActionIcon> : null;
+  const pending = !!files && fileDownloadPending(files, key, state, scope);
+  const failedDownload = !!files && !!fileDownloadError(files, key, state, scope);
+  const feedback = stream ? <StreamFeedback stream={stream} retry={() => acquire('view')} /> : <FileReferenceFeedback state={state} canFetch={files?.canFetch === true}
+    downloadBusy={downloadBusy && (download || state?.phase === "manual")}
+    downloadStatus={downloadStatus(state, size, pending)}
+    onDownload={() => acquire("download")} onRetry={() => acquire(download || failedDownload ? "download" : "view")}
+    onCancel={files?.download && pending ? () => { if (token === files.scopeToken) files.cancel(key, "card"); } : undefined}
+    onSave={(event, current) => acceptFileSave(event, files, token, key, current)} />;
   const cover = state?.poster ?? poster;
   const fullscreenLabel = video ? t.files.fullscreenVideo : t.files.fullscreen;
   return <>
     {layer}
-    {videoUrl && shellOpened && <VideoPlayer key={videoUrl} id={key} name={name} url={videoUrl} sha256={state?.sha256}
+    {videoUrl && shellOpened && <VideoPlayer key={videoUrl} id={key} file={file} playback={stream?.playback} name={name} url={videoUrl} sha256={state?.sha256}
       target={expanded && !expanded.closing && !mobile && overlaySurface && secondary || surface && primary} poster={cover} />}
     {shellMounted ? <ReaderShell opened={shellOpened} onClose={close} onExitTransitionEnd={onExitTransitionEnd} onEnterTransitionEnd={() => setEntered(true)} title={name}
       closeLabel={t.files.closeReader} historyKey="piAirFileReader" className="pwa-file-reader" onSurface={setSurface}
@@ -182,7 +200,7 @@ function OriginalFileReader({ file, opened, closing = false, poster, onClose, on
         {(imageUrl || videoUrl) && !mobile ? <ActionIcon className="pwa-icon-button" aria-haspopup="dialog" aria-label={fullscreenLabel} title={fullscreenLabel} onClick={event => fullscreen.open(event.currentTarget)}><Maximize2 size={20} /></ActionIcon> : null}
         {lightbox ? <div className="pwa-file-reader-save-slot">{save}</div> : save}
       </>}>
-      {video && !download && (closing || state?.phase !== "error") ? <div ref={setPrimary} className="pwa-video-stage">
+      {stream || video && !download && (closing || state?.phase !== "error") ? <div ref={setPrimary} className="pwa-video-stage">
         {(!videoUrl || !opened) && <VideoCover poster={cover} />}
         {!videoUrl && !closing && feedback}
       </div> : imageUrl ? <PublishedImage key={imageUrl} {...imageProps} url={imageUrl} opened={shellOpened} lightbox={lightbox} source={lightbox ? source : undefined}

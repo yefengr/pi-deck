@@ -11,7 +11,7 @@ type Snapshot = { manager: SessionManager; version: string | null };
 const WORK = new Set<ClientFrame['type']>([
   'user_message', 'session_name_set', 'model_set', 'provider_select', 'thinking_set', 'session_compact', 'session_reload',
   'session_message_withdraw', 'queued_message_clear', 'queued_message_steer', 'retry_cancel', 'cancel',
-  'attachment_begin', 'attachment_chunk', 'attachment_finish', 'attachment_cancel',
+  'attachment_begin', 'attachment_finish', 'attachment_cancel',
 ]);
 export function sessionWork(frame: ClientFrame): boolean { return WORK.has(frame.type); }
 

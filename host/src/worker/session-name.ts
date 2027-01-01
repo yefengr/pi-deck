@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from '@pi-air/protocol/session';
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
 import { displayNameSchema } from '@pi-air/protocol/outer';
 import type { ClientFrame, ServerFrame } from '@pi-air/protocol/session';
@@ -16,7 +17,7 @@ export function isSessionNameCommand(text: string): boolean {
 }
 
 export function renameSession(session: AgentSession, frame: Extract<ClientFrame, { type: 'session_name_set' }>): ServerFrame {
-  const direct = { protocol_version: 2 as const, in_reply_to: frame.id, target_channel_id: frame.channel_id, action: 'session_name_set' as const };
+  const direct = { protocol_version: WIRE_SESSION_VERSION, in_reply_to: frame.id, target_channel_id: frame.channel_id, action: 'session_name_set' as const };
   const failure = { ...direct, type: 'action_error' as const, error: '会话重命名未完成' };
   const name = displaySessionName(frame.session_name.trim());
   if (name === undefined) return failure;

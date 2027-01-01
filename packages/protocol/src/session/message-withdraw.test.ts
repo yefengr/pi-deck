@@ -7,11 +7,11 @@ import {
 } from "./index.js";
 
 const request = {
-  protocol_version: 2 as const, type: "session_message_withdraw" as const, id: "withdraw-1",
+  protocol_version: 3 as const, type: "session_message_withdraw" as const, id: "withdraw-1",
   channel_id: "channel-1", session_id: "session-1", leaf_id: "leaf-1", message_id: "user-marker-1",
 };
 const reply = {
-  protocol_version: 2 as const, type: "action_ok" as const, action: "session_message_withdraw" as const,
+  protocol_version: 3 as const, type: "action_ok" as const, action: "session_message_withdraw" as const,
   target_channel_id: request.channel_id, in_reply_to: request.id, session_id: request.session_id,
   message_id: request.message_id,
 };

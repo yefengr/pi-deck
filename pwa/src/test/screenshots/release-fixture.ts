@@ -3,8 +3,8 @@ import { parseCatalog } from "@pi-air/protocol/release";
 import type { ReleaseRuntime } from "@/release/runtime";
 
 export function releaseFixture() {
-  const base = { id: 3, input: "1".repeat(64), outer: 4 };
-  const peer = { ...base, control: CONTROL_VERSION, session: 2 };
+  const base = { id: 3, input: "1".repeat(64), outer: 5 };
+  const peer = { ...base, control: CONTROL_VERSION, session: 3 };
   const record = { pwa: 3, host: 3, relay: 3, sha: "a".repeat(40) };
   const carrier = { ...record, version: "1.0.0" };
   const stable = { ...record, version: "1.0.1", sha: "b".repeat(40) };

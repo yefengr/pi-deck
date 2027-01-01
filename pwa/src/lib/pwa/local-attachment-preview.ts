@@ -1,4 +1,4 @@
-import { ATTACHMENT_PREVIEW_MAX_DIMENSION, type AttachmentPreview } from "@pi-air/protocol/session";
+import { FILE_PREVIEW_MAX_BYTES, ATTACHMENT_PREVIEW_MAX_DIMENSION, type AttachmentPreview } from "@pi-air/protocol/session";
 import { localVideoPoster, videoHint } from "./video-preview";
 
 const VIDEO_TIMEOUT_MS = 3000;
@@ -17,6 +17,7 @@ export function localPreview(file: File, changed: () => void): LocalPreview | un
     });
     return preview;
   }
+  if (file.size > FILE_PREVIEW_MAX_BYTES) return;
   const video = file.type.startsWith("video/");
   if (!video && !file.type.startsWith("image/")) return;
   if (video && typeof document === "undefined") return;

@@ -1,3 +1,4 @@
+import type { SendUpload } from "../pi-air/file-route";
 import type { AttachmentDescriptor } from "@pi-air/protocol/session";
 import type { ClientFrame, ServerFrame } from "../pi-air/protocol-v2/frames";
 import type { TimelineScope } from "./timeline-runtime";
@@ -5,7 +6,7 @@ import type { LocalCommand } from "./pending-command";
 import type { AttachmentCapability, AttachmentUploadProgress } from "./attachment-upload-types";
 
 export type AttachmentUploadPort = {
-  connect(scope: TimelineScope, send: (frame: ClientFrame) => boolean): void;
+  connect(scope: TimelineScope, send: (frame: ClientFrame) => boolean, sendUpload?: SendUpload): void;
   disconnect(): void;
   receive(frame: ServerFrame): boolean;
   upload(file: File, uploadId: string, progress: (value: AttachmentUploadProgress) => void, signal?: AbortSignal): Promise<AttachmentDescriptor>;
@@ -64,6 +65,8 @@ export type DraftEntry = AttachmentDraftItem & {
   revision: number;
   abort?: AbortController;
 };
+export const ATTACHMENT_RECONNECT_MS = 30_000;
+
 export type Batch = {
   id: string; createdAt: number; text: string; context: AttachmentSendContext; committing: boolean; suspended?: boolean;
   configuration?: { uploadScope: string; waiting: boolean };
@@ -81,6 +84,7 @@ export type TargetDraft = {
   items: Map<string, DraftEntry>;
   isolated?: Map<string, Map<string, DraftEntry>>;
   batch?: Batch;
+  interruption?: { batch?: Batch; receipt?: AttachmentImportReceipt; deadline: number; timer: ReturnType<typeof setTimeout> };
   imported?: AttachmentImportReceipt;
   issue?: AttachmentComposerIssue;
 };

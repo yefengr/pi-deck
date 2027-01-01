@@ -13,7 +13,7 @@ export type ManagedManifest = {
   site: string;
   channel: ReleaseChannel;
   build: number;
-  data: 1;
+  data: 2;
   arch: 'arm64' | 'x64';
   files: string;
 };
@@ -45,7 +45,7 @@ function parseManifest(bytes: Buffer, isolated: boolean): ManagedManifest {
   if (!data || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).length !== 7) throw new AirError(INVALID);
   const { schema, site, channel, build, data: format, arch, files } = data as Record<string, unknown>;
   if (schema !== 1 || !validSite(site, isolated) || (channel !== 'preview' && channel !== 'stable') ||
-      typeof build !== 'number' || !Number.isSafeInteger(build) || build <= 0 || format !== 1 ||
+      typeof build !== 'number' || !Number.isSafeInteger(build) || build <= 0 || format !== 2 ||
       (arch !== 'arm64' && arch !== 'x64') || arch !== process.arch ||
       typeof files !== 'string' || !/^[a-f0-9]{64}$/.test(files)) throw new AirError(INVALID);
   return { schema, site, channel, build, data: format, arch, files };

@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from '@pi-air/protocol/session';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
@@ -296,7 +297,7 @@ export class WorkspaceLifecycle {
         this.operation = undefined;
         for (const owner of op.observers) {
           void this.host.push(owner, completed);
-          void this.host.push(owner, { type: 'bye', protocol_version: 2, session_id: sessionId, leaf_id: op.leaf, reason: 'session_replaced' });
+          void this.host.push(owner, { type: 'bye', protocol_version: WIRE_SESSION_VERSION, session_id: sessionId, leaf_id: op.leaf, reason: 'session_replaced' });
         }
         if (callback) await this.continue(op, ctx, callback, (continuation) => this.notify(op, { ...completed, continuation }));
       } });
@@ -337,7 +338,7 @@ export class WorkspaceLifecycle {
   }
 
   private base(op: Operation) {
-    return { protocol_version: 2 as const, type: 'workspace_switch' as const, session_id: op.previousSessionId, leaf_id: op.leaf,
+    return { protocol_version: WIRE_SESSION_VERSION, type: 'workspace_switch' as const, session_id: op.previousSessionId, leaf_id: op.leaf,
       operation_id: op.operationId, workspace_name: op.name, created: op.created };
   }
 

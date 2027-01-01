@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type Ref, type RefObject } from "react";
 import { Button, Radio, Switch, TextInput, UnstyledButton } from "@mantine/core";
 import { Check, ChevronLeft, ChevronRight, Download, Globe, Monitor, Moon, RefreshCw, RotateCcw, Smartphone, Sun, Trash2 } from "lucide-react";
 import { usePwaAppearance, type PwaAppearance } from "@/components/pwa/pwa-appearance";
@@ -10,7 +10,7 @@ import { CopyButton } from "@/components/pwa/copy-button";
 import { InstallSteps, useInstallCopy, usePwaInstall, type InstallOffer } from "@/components/pwa/pwa-install";
 import { shortcutLabel, useEnterSends } from "@/lib/pwa/keyboard-shortcuts";
 import { useSessionStatusCardPreference } from "@/lib/pwa/session-status-card-preference";
-import { refreshPwaApp } from "@/lib/pwa/service-worker-update";
+import { refreshPwaApp, useAppUpdateGuard } from "@/lib/pwa/update-guard";
 import type { ConnectionViewState } from "@/components/pwa/workspace-view";
 import { pwaMotionShiftDisabled } from "./use-pwa-motion";
 import { version as developmentVersion } from "../../../package.json";
@@ -78,7 +78,7 @@ function PersistedSettingsPage(props: Omit<SettingsPageProps, "preferences">) {
   return <SettingsPageContent {...props} preferences={{ language: preference, setLanguage: setLanguagePreference, enterSends, setEnterSends, showSessionStatusCard, setShowSessionStatusCard, textSize, setTextSize, textSizeFollowsSystem: followsSystem }} />;
 }
 
-function SettingsPageContent({ preferences, issues, hostBuild, pushNotifications, viewportDiagnostics = false, viewportDiagnosticsOnline = false, relayUrl, defaultRelayUrl, relayVersion, relayStatus, extensionVersion, extensionStatus, extensionTarget, onSave, onBack, onOpenWorktrees, worktreesOpen, backLabel, onClearData, onResetSettings, onRefreshApp = refreshPwaApp, onShowShortcuts, titleRef }: Omit<SettingsPageProps, "preferences"> & { preferences: SettingsPagePreferences }) {
+function SettingsPageContent({ preferences, issues, hostBuild, pushNotifications, viewportDiagnostics = false, viewportDiagnosticsOnline = false, relayUrl, defaultRelayUrl, relayVersion, relayStatus, extensionVersion, extensionStatus, extensionTarget, onSave, onBack, onOpenWorktrees, worktreesOpen, backLabel, onClearData, onResetSettings, onRefreshApp, onShowShortcuts, titleRef }: Omit<SettingsPageProps, "preferences"> & { preferences: SettingsPagePreferences }) {
   const pageRef = useRef<HTMLDivElement>(null);
   const [value, setValue] = useState(relayUrl);
   const [saving, setSaving] = useState(false);
@@ -87,6 +87,30 @@ function SettingsPageContent({ preferences, issues, hostBuild, pushNotifications
   const appearance = preferences.appearance ?? persistedAppearance.appearance;
   const setAppearance = preferences.setAppearance ?? persistedAppearance.setAppearance;
   const { t, locale } = useI18n();
+  const updateGuard = useAppUpdateGuard();
+  const handingOff = useSyncExternalStore(updateGuard.subscribe, updateGuard.isHandingOff, updateGuard.isHandingOff);
+  const refreshPendingRef = useRef(false);
+  const [refreshPending, setRefreshPending] = useState(false);
+  const [refreshFeedback, setRefreshFeedback] = useState("");
+  const refresh = async () => {
+    if (refreshPendingRef.current || updateGuard.isHandingOff()) return;
+    refreshPendingRef.current = true;
+    setRefreshPending(true);
+    setRefreshFeedback("");
+    let reloading = false;
+    try {
+      const result = await (onRefreshApp ? onRefreshApp() : refreshPwaApp({ guard: updateGuard }));
+      reloading = result === "reload_requested";
+      if (result === "blocked") setRefreshFeedback(t.pwaNotice.updateBlocked);
+      else if (result === "retry") setRefreshFeedback(t.pwaNotice.updateRetry);
+    } catch { setRefreshFeedback(t.pwaNotice.updateRetry); }
+    finally {
+      if (!reloading) {
+        refreshPendingRef.current = false;
+        setRefreshPending(false);
+      }
+    }
+  };
   const runtime = releaseRuntime();
   const pwaVersion = runtime ? `${runtime.selection.version} · #${runtime.selection.pwa}` : developmentVersion;
   const [invalid, setInvalid] = useState(false);
@@ -230,8 +254,9 @@ function SettingsPageContent({ preferences, issues, hostBuild, pushNotifications
             <div className="pwa-settings-row"><dt>{s.extension}</dt><dd data-version="extension" data-version-value={extension.isVersion}>{extension.text}</dd></div>
           </dl>
           <div className="pwa-settings-group-actions">
-            <Button variant="default" type="button" leftSection={<RefreshCw size={16} aria-hidden="true" />} onClick={() => { void onRefreshApp(); }}>{t.navigation.refreshApp}</Button>
+            <Button variant="default" type="button" disabled={refreshPending || handingOff} leftSection={<RefreshCw size={16} aria-hidden="true" />} onClick={() => { void refresh(); }}>{refreshPending ? t.pwaNotice.updating : t.navigation.refreshApp}</Button>
           </div>
+          {refreshFeedback && <div role="status" className="pwa-settings-row">{refreshFeedback}</div>}
         </div>
         {extensionTarget ? <p className="pwa-settings-section-description pwa-settings-footnote">{s.currentPi(extensionTarget)}</p> : null}
       </section>

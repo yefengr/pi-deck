@@ -1,17 +1,24 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { CONTROL_VERSION, RESOURCE_CHUNK_BYTES, controlResponseFitsRelayFrame, controlEventFitsRelayFrame,
-  encodeControlEvent, encodeControlResponse, matchesSessionResourceResponse } from '@pi-air/protocol/control';
-import { encodeOuter, LIMITS } from '@pi-air/protocol/outer';
+  encodeControlEvent, matchesSessionResourceResponse } from '@pi-air/protocol/control';
+import { encodeOuter, FILE_BLOCK_BYTES, LIMITS } from '@pi-air/protocol/outer';
 import { ATTACHMENT_METADATA_TYPE, ATTACHMENT_MESSAGE_TYPE, PUBLISHED_FILE_TYPE } from '@pi-air/protocol/session';
 import { executeControl } from '../dist/daemon/control.js';
+import { fileAccess } from '../dist/daemon/file-access.js';
+import { executeLocal } from '../dist/daemon/local.js';
+import { notificationsFor } from '../dist/daemon/notifications.js';
+import { RelayLink } from '../dist/daemon/relay.js';
+import { captureScope } from '../dist/daemon/resource-authorization.js';
+import { Store } from '../dist/daemon/store.js';
+import { readSessionRange } from '../dist/daemon/session-resources.js';
 import { PersistentIdentities } from '../dist/daemon/filesystem-identity.js';
 import { authorizeWorkspace } from '../dist/daemon/workspace.js';
 import { SupervisorResources } from '../dist/daemon/supervisor-resources.js';
@@ -26,7 +33,12 @@ const identity = path => {
 };
 const assistant = text => ({ role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop', timestamp: 1 });
 const reference = event_id => ({ type: 'file_reference_open', reference: { event_id, block_index: 0, offset: 0 } });
-const read = (transfer_id, offset = 0) => ({ type: 'file_read', transfer_id, offset });
+const assertRange = (range, expected) => {
+  assert.ok('bytes' in range, JSON.stringify(range));
+  assert.deepEqual(Buffer.from(range.bytes), expected);
+  assert.equal(range.sha256, sha(expected));
+  assert.equal(range.current(), true);
+};
 const call = (id, name = 'read') => ({ ...assistant(''), stopReason: 'toolUse', content: [
   { type: 'toolCall', id, name, arguments: { path: 'report.txt' } },
 ] });
@@ -59,7 +71,7 @@ function tree(root, project, sessionsRoot) {
     replace: () => { git(project.cwd, 'worktree', 'remove', '--force', cwd); create(); } };
 }
 
-function fixture(t, { worktree = false } = {}) {
+function fixture(t, { worktree = false, persistent = false } = {}) {
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'air-resources-'));
   const agentDir = join(root, 'agent');
   const data = join(root, 'data');
@@ -67,7 +79,7 @@ function fixture(t, { worktree = false } = {}) {
   const main = join(root, 'main');
   mkdirSync(sessionsRoot, { recursive: true });
   mkdirSync(main);
-  mkdirSync(data);
+  if (!persistent) mkdirSync(data);
   const [dev, ino] = identity(main).split(':');
   const project = { project_id: randomUUID(), cwd: main, name: 'main', dev, ino };
   const { cwd, workspace, replace } = worktree ? tree(root, project, sessionsRoot) : { cwd: main };
@@ -76,37 +88,84 @@ function fixture(t, { worktree = false } = {}) {
   const path = manager.getSessionFile();
   const slot = { slot_id: randomUUID(), session_id: manager.getSessionId(), state: 'stopped', sessionPath: path,
     project_id: project.project_id, fileIdentity: identity(path), ...(workspace && { workspace }) };
-  const state = { deviceId: 'device', aclRevision: 1, owners: [{ publicKey: 'owner' }, { publicKey: 'other' }],
-    projects: [project], slots: [slot] };
-  const connection = new AbortController();
+  const owners = persistent ? [1, 2].map(byte => ({ publicKey: Buffer.alloc(32, byte).toString('base64'), permissions: {} }))
+    : [{ publicKey: 'owner' }, { publicKey: 'other' }];
+  const [ownerId, otherId] = owners.map(owner => owner.publicKey);
+  const store = persistent ? Store.init(data) : { root: data,
+    state: { deviceId: 'device', aclRevision: 1, owners, projects: [project], slots: [slot] } };
+  const connections = new Set();
+  const connect = () => {
+    const connection = new AbortController();
+    connections.add(connection);
+    return connection;
+  };
+  const connection = connect();
   const resources = new SupervisorResources(32);
   const branchChanged = (slotId = slot.slot_id, sessionId = slot.session_id) => resources.branchChanged(undefined, slotId, sessionId);
   const snapshots = [];
   const live = { snapshot: () => ({ leafId: manager.getLeafId() }) };
-  const ctx = { agentDir, store: { root: data, state }, accepting: () => true, unavailableProjects: new Set(),
+  const ctx = { agentDir, store, accepting: () => true, unavailableProjects: new Set(),
     supervisor: { sessionsRoot, onResourceBranchChanged: listener => resources.onBranchChanged(listener),
       start: () => assert.fail('不应启动会话'), resourceSnapshot: async (...args) => {
         snapshots.push(args);
-        assert.deepEqual(args.slice(0, 3), [slot.slot_id, slot.runtime_instance_id, slot.session_id]);
+        assert.deepEqual(args.slice(0, 3), [slot.slot_id, store.state.slots[0].runtime_instance_id, slot.session_id]);
         return live.snapshot(args[3]);
       } } };
   const events = [];
   const push = async event => { events.push(event); return true; };
-  const run = async (fields, { owner = 'owner', signal = connection.signal, send = push, address = {}, raw = false } = {}) => {
-    const target = { slot_id: slot.slot_id, session_id: slot.session_id, channel_id: channel, ...address };
+  const scope = address => ({ slot_id: slot.slot_id, session_id: slot.session_id, channel_id: channel, ...address });
+  const run = async (fields, { owner = ownerId, signal = connection.signal, send = push, address = {}, raw = false } = {}) => {
+    const target = scope(address);
     const request = { ...target, type: 'session_resource', control_version: CONTROL_VERSION, request_id: routeToken,
-      frame: { protocol_version: 2, id: randomUUID(), session_id: target.session_id, channel_id: target.channel_id, ...fields } };
+      frame: { protocol_version: 3, id: randomUUID(), session_id: target.session_id, channel_id: target.channel_id, ...fields } };
     const reply = await executeControl(ctx, owner, request, signal, send);
     assert.equal(controlResponseFitsRelayFrame(reply), true);
     if (raw) return reply;
     assert.equal(reply.status, 'ok', JSON.stringify(reply));
     assert.equal(matchesSessionResourceResponse(request, reply), true);
-    if (reply.result.frame?.type === 'file_chunk') assertFits(encodeControlResponse(reply));
     return reply.result.frame;
   };
-  const active = () => Object.assign(slot, { state: 'running', runtime_instance_id: randomUUID() });
-  t.after(() => { connection.abort(); rmSync(root, { recursive: true, force: true }); });
-  return { root, data, agentDir, cwd, ctx, slot, path, state, manager, first, connection, run, active, live, snapshots, events, replace, branchChanged };
+  const read = (transfer_id, { offset = 0, length = 1, owner = ownerId, signal = connection.signal, address } = {}) =>
+    readSessionRange(ctx, owner, { ...scope(address), type: 'read', protocol_version: CONTROL_VERSION,
+      id: randomUUID(), transfer_id, offset, length }, signal);
+  const active = () => {
+    const fields = { state: 'running', runtime_instance_id: randomUUID() };
+    if (persistent) store.update(draft => Object.assign(draft.slots[0], fields));
+    else Object.assign(slot, fields);
+  };
+  t.after(async () => {
+    const readers = [];
+    for (const connection of connections) {
+      if (connection.signal.aborted) continue;
+      const reader = ctx.fileAccess?.generation(connection.signal).files;
+      if (reader) readers.push(reader);
+      connection.abort();
+    }
+    try { await until(() => readers.every(reader => reader.resourceCount === 0)); }
+    finally {
+      store.close?.();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  if (persistent) store.update(draft => Object.assign(draft, { aclRevision: 1, owners, projects: [project], slots: [slot] }));
+  return { root, data, agentDir, cwd, ctx, slot, path, get state() { return store.state; }, ownerId, otherId, manager, first,
+    connection, connect, run, read, active, live, snapshots, events, replace, branchChanged };
+}
+
+function localFixture(t) {
+  const f = fixture(t, { persistent: true });
+  const { store, supervisor } = f.ctx;
+  // 同正式启动，让本机命令与文件请求共用进程级授权管理器；不启动任何网络或 Worker。
+  const access = fileAccess(f.ctx);
+  const revokeWorker = t.mock.fn();
+  supervisor.revoke = revokeWorker;
+  const revoke = (owner = f.ownerId, link) => executeLocal(f.ctx, { command: 'revoke', shortId: sha(owner).slice(0, 12) }, link);
+  const repair = (owner = f.ownerId) => store.update(draft => {
+    draft.owners.push({ publicKey: owner, permissions: {} });
+    draft.aclRevision++;
+  });
+  const persisted = () => JSON.parse(readFileSync(join(f.data, 'state.json'), 'utf8'));
+  return Object.assign(f, { access, revoke, revokeWorker, repair, persisted });
 }
 
 function publish(manager, file, bytes, confirmed = true) {
@@ -134,47 +193,51 @@ function attach(f, bytes) {
   return { path, request: { type: 'file_attachment_open', attachment_id } };
 }
 
-test('停机正文引用逐块受控，下行编码整帧小于 64 KiB，分支未变只投影一次，且不改原件、不启动实例', async t => {
+test('停机正文引用按二进制块读取、分支未变只投影一次，且不改原件、不启动实例', async t => {
   const f = fixture(t);
-  const bytes = Buffer.alloc(3 * RESOURCE_CHUNK_BYTES + 7, 'x');
-  writeFileSync(join(f.cwd, 'report.txt'), bytes);
+  const bytes = Buffer.concat([Buffer.alloc(FILE_BLOCK_BYTES, 'x'), Buffer.alloc(FILE_BLOCK_BYTES, 'y'),
+    Buffer.alloc(FILE_BLOCK_BYTES, 'z'), Buffer.from('endfile')]);
+  const path = join(f.cwd, 'report.txt');
+  writeFileSync(path, bytes);
   const open = reference(f.manager.appendMessage(assistant('[说明](report.txt)')));
   const before = readFileSync(f.path);
   const recover = t.mock.method(TimelineRuntime.prototype, 'recover');
   const opened = await f.run(open);
   assert.equal(opened.type, 'file_opened');
-  for (let offset = 0; offset < bytes.length; offset += RESOURCE_CHUNK_BYTES) {
-    const frame = await f.run(read(opened.transfer_id, offset));
-    assert.equal(frame.type, 'file_chunk');
-    assert.deepEqual(Buffer.from(frame.data_base64, 'base64'), bytes.subarray(offset, offset + RESOURCE_CHUNK_BYTES));
-    if (frame.final) assert.equal(frame.sha256, sha(bytes));
-    else assert.equal(Buffer.from(frame.data_base64, 'base64').length, RESOURCE_CHUNK_BYTES);
+  const { transfer_id, file_version } = opened;
+  assert.partialDeepStrictEqual(await f.run({ type: 'file_digest', transfer_id }),
+    { type: 'file_digest_result', transfer_id, file_version, byte_length: bytes.length, sha256: sha(bytes) });
+  for (const offset of [2 * FILE_BLOCK_BYTES, 0, FILE_BLOCK_BYTES, 3 * FILE_BLOCK_BYTES]) {
+    const expected = bytes.subarray(offset, offset + FILE_BLOCK_BYTES);
+    assertRange(await f.read(transfer_id, { offset, length: expected.length }), expected);
   }
+  assert.deepEqual(await f.read(transfer_id, { offset: bytes.length - 1, length: 2 }), { code: 'offset_mismatch' });
+  assert.equal((await f.run({ type: 'file_close', transfer_id })).type, 'file_closed');
+  assert.deepEqual(await f.read(transfer_id), { code: 'invalid_transfer' });
   assert.equal(recover.mock.callCount(), 1);
   assert.deepEqual(f.snapshots, []);
+  assert.deepEqual(readFileSync(path), bytes);
   assert.deepEqual(readFileSync(f.path), before);
 });
 
-test('跨 Owner、通道、连接、槽位、设备、会话与重配均不可继续；读后撤权不交付，取消不触发分支查询', async t => {
+test('句柄隔离 Owner、通道、连接、槽位、设备与会话；关闭不触发分支查询', async t => {
   const f = fixture(t);
   writeFileSync(join(f.cwd, 'report.txt'), 'test');
   const open = reference(f.manager.appendMessage(assistant('[说明](report.txt)')));
   const { transfer_id } = await f.run(open);
   assert.ok(transfer_id);
-  const second = new AbortController();
-  t.after(() => second.abort());
+  const second = f.connect();
   const alias = { ...f.slot, slot_id: randomUUID() };
   f.state.slots.push(alias);
   for (const options of [{ owner: 'other' }, { signal: second.signal }, { address: { slot_id: alias.slot_id } },
-    { address: { channel_id: 'other' } }]) assert.equal((await f.run(read(transfer_id), options)).code, 'invalid_transfer');
+    { address: { channel_id: 'other' } }]) assert.deepEqual(await f.read(transfer_id, options), { code: 'invalid_transfer' });
+  await assert.rejects(f.read(transfer_id, { address: { session_id: randomUUID() } }), { code: 'stale' });
   for (const frame of [{ ...open, channel_id: 'mismatch' }, { ...open, session_id: randomUUID() }, { ...open, id: routeToken }]) {
     assert.equal((await f.run(frame, { raw: true })).error.code, 'stale');
   }
   f.state.deviceId = 'other-device';
-  assert.equal((await f.run(read(transfer_id))).code, 'invalid_transfer');
+  assert.deepEqual(await f.read(transfer_id), { code: 'invalid_transfer' });
   f.state.deviceId = 'device';
-  f.state.aclRevision++;
-  assert.equal((await f.run(read(transfer_id))).code, 'invalid_transfer');
   const next = await f.run(open);
   f.active();
   assert.equal((await f.run({ type: 'file_close', transfer_id: next.transfer_id })).type, 'file_closed');
@@ -183,9 +246,215 @@ test('跨 Owner、通道、连接、槽位、设备、会话与重配均不可�
   assert.equal((await f.run(open, { raw: true })).error.code, 'unauthorized');
 });
 
+test('本机撤权：另一 Owner 重新配对不打断读取；通知异常也切断本人的旧回包、句柄和锚', { timeout: 15_000 }, async t => {
+  const f = localFixture(t);
+  const expected = Buffer.from('test');
+  writeFileSync(join(f.cwd, 'report.txt'), expected);
+  const open = reference(f.manager.appendMessage(assistant('[说明](report.txt)')));
+  f.active();
+  const mine = await f.run(open);
+  const other = await f.run(open, { owner: f.otherId });
+  const usable = await f.read(mine.transfer_id, { length: expected.length });
+  assertRange(usable, expected);
+
+  const myGrant = f.access.grant(f.ownerId);
+  const otherGrant = f.access.grant(f.otherId);
+  const reached = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  f.live.snapshot = async () => {
+    reached.resolve();
+    await resume.promise;
+    return { leafId: f.manager.getLeafId() };
+  };
+  const whileOtherChanges = f.read(mine.transfer_id, { length: expected.length });
+  try {
+    await reached.promise;
+    assert.deepEqual(await f.revoke(f.otherId), { acl_revision: 2 });
+    assert.equal(f.access.valid(f.otherId, otherGrant), false);
+    assert.equal(usable.current(), true);
+    f.repair(f.otherId);
+    assert.notEqual(f.access.grant(f.otherId), otherGrant);
+    assert.equal(f.access.grant(f.ownerId), myGrant);
+    assert.equal(usable.current(), true);
+  } finally { resume.resolve(); }
+  assertRange(await whileOtherChanges, expected);
+  assert.deepEqual(await f.read(other.transfer_id, { owner: f.otherId }), { code: 'invalid_transfer' });
+  const otherNow = await f.run(open, { owner: f.otherId });
+  assert.equal(otherNow.type, 'file_opened');
+  const otherNowGrant = f.access.grant(f.otherId);
+  const notificationFailure = new Error('通知模块故障（fixture）');
+  t.mock.method(notificationsFor(f.ctx.store), 'forget', () => { throw notificationFailure; });
+
+  const { signal } = f.connect();
+  const digestTarget = await f.run(open, { signal });
+  const digestReady = Promise.withResolvers();
+  const delivered = Promise.withResolvers();
+  const returnResults = Promise.withResolvers();
+  const handle = FileReaderRuntime.prototype.handle;
+  t.mock.method(FileReaderRuntime.prototype, 'handle', async function (frame, scope) {
+    const result = await handle.call(this, frame, scope);
+    if (frame.type === 'file_digest' && frame.transfer_id === digestTarget.transfer_id) {
+      digestReady.resolve(result);
+      await returnResults.promise;
+    }
+    return result;
+  });
+  const readRange = FileReaderRuntime.prototype.readRange;
+  t.mock.method(FileReaderRuntime.prototype, 'readRange', async function (frame, scope) {
+    const result = await readRange.call(this, frame, scope);
+    if (frame.transfer_id === mine.transfer_id) {
+      delivered.resolve(result);
+      await returnResults.promise;
+    }
+    return result;
+  });
+  const reading = assert.rejects(f.read(mine.transfer_id, { length: expected.length }), { code: 'unauthorized' });
+  const digesting = f.run({ type: 'file_digest', transfer_id: digestTarget.transfer_id }, { signal, raw: true });
+  const generations = [f.connection.signal, signal].map(signal => f.access.generation(signal));
+  try {
+    const [ready, digest] = await Promise.all([delivered.promise, digestReady.promise]);
+    assert.partialDeepStrictEqual(digest, { type: 'file_digest_result', sha256: sha(expected) });
+    assert.ok('bytes' in ready, JSON.stringify(ready));
+    assert.deepEqual(Buffer.from(ready.bytes), expected);
+    const pending = generations.map(generation => {
+      assert.equal(generation.pending.size, 1);
+      const [operation] = generation.pending;
+      assert.equal(operation.scope.fileGrant, myGrant);
+      assert.equal(operation.invalid, false);
+      return operation;
+    });
+    const revoked = assert.rejects(f.revoke(), error => error === notificationFailure);
+    // 本机入口必须在同步调用内作废待交付操作，不能等通知或底层关闭。
+    assert.ok(pending.every(operation => operation.invalid));
+    assert.equal(usable.current(), false);
+    assert.equal(f.access.valid(f.ownerId, myGrant), false);
+    assert.equal(f.access.valid(f.otherId, otherNowGrant), true);
+    await revoked;
+    assert.equal(f.persisted().aclRevision, 4);
+    assert.deepEqual(f.persisted().owners.map(owner => owner.publicKey), [f.otherId]);
+    assert.deepEqual(f.revokeWorker.mock.calls.map(call => call.arguments), [[f.otherId], [f.ownerId]]);
+    f.repair();
+    assert.notEqual(f.access.grant(f.ownerId), myGrant);
+    const next = await f.run(open);
+    assert.equal(next.type, 'file_opened');
+    assertRange(await f.read(next.transfer_id, { length: expected.length }), expected);
+    assert.equal(usable.current(), false);
+  } finally { returnResults.resolve(); }
+  await reading;
+  assert.partialDeepStrictEqual(await digesting, { status: 'error', error: { code: 'unauthorized' } });
+  assert.ok(generations.every(generation => generation.pending.size === 0));
+  await until(() => generations[0].files.resourceCount === 2 && generations[1].files.resourceCount === 0);
+  assert.deepEqual(await f.read(mine.transfer_id), { code: 'invalid_transfer' });
+  assert.partialDeepStrictEqual(await f.run({ ...open, resume_anchor: mine.resume_anchor }), { type: 'file_error', code: 'invalid_transfer' });
+  assertRange(await f.read(otherNow.transfer_id, { owner: f.otherId, length: expected.length }), expected);
+});
+
+for (const workerNotificationFails of [false, true]) test(
+  `Host 与 Relay 断线时本机撤权${workerNotificationFails ? '（Worker 通知失败）' : ''}：只删除本人的锚`, async t => {
+    const f = localFixture(t);
+    const bytes = Buffer.from('offline fixture');
+    writeFileSync(join(f.cwd, 'report.txt'), bytes);
+    const open = reference(f.manager.appendMessage(assistant('[说明](report.txt)')));
+    const source = { kind: 'reference', reference: open.reference };
+    const mine = await f.run(open);
+    const other = await f.run(open, { owner: f.otherId });
+    const target = { slot_id: f.slot.slot_id, session_id: f.slot.session_id, channel_id: channel };
+    const scope = captureScope(f.ctx, f.ownerId, target, f.connection.signal, true);
+    const anchor = f.access.anchors.get(mine.resume_anchor, scope, source);
+    assert.ok(anchor);
+    const { files } = f.access.generation(f.connection.signal);
+    assert.equal(files.resourceCount, 2);
+    f.connection.abort();
+    await until(() => files.resourceCount === 0);
+    assert.ok(f.access.anchors.current(anchor, mine.transfer_id));
+    assert.equal(f.access.valid(f.ownerId, scope.fileGrant), true);
+
+    // 只用真实 RelayLink 的断线分支，不启动或连接 socket。
+    const link = new RelayLink(new URL('ws://127.0.0.1'), f.ctx);
+    t.after(() => link.close());
+    assert.equal(link.ready, false);
+    const relayRevoke = t.mock.method(link, 'revoke');
+    if (workerNotificationFails) {
+      const fault = new Error('Worker 撤权通知故障（fixture）');
+      f.revokeWorker.mock.mockImplementation(() => { throw fault; });
+      await assert.rejects(f.revoke(f.ownerId, link), error => error === fault);
+    } else {
+      assert.deepEqual(await f.revoke(f.ownerId, link), { acl_revision: 2 });
+    }
+    assert.deepEqual(f.revokeWorker.mock.calls.map(call => call.arguments), [[f.ownerId]]);
+    assert.deepEqual(relayRevoke.mock.calls.map(call => call.arguments), [[f.ownerId]]);
+    assert.equal(f.persisted().aclRevision, 2);
+    assert.deepEqual(f.persisted().owners.map(owner => owner.publicKey), [f.otherId]);
+    assert.equal(f.access.anchors.current(anchor, mine.transfer_id), false);
+    assert.equal(f.access.valid(f.ownerId, scope.fileGrant), false);
+
+    f.repair();
+    assert.notEqual(f.access.grant(f.ownerId), scope.fileGrant);
+    const { signal } = f.connect();
+    assert.partialDeepStrictEqual(await f.run({ ...open, resume_anchor: mine.resume_anchor }, { signal }),
+      { type: 'file_error', code: 'invalid_transfer' });
+    const reopened = await f.run({ ...open, resume_anchor: other.resume_anchor }, { owner: f.otherId, signal });
+    assert.partialDeepStrictEqual(reopened, { type: 'file_opened', resume_anchor: other.resume_anchor });
+    assertRange(await f.read(reopened.transfer_id, { owner: f.otherId, signal, length: bytes.length }), bytes);
+  });
+
+test('本机撤权在查找或持久提交前失败，不销毁仍有效的授权、句柄和锚', async t => {
+  const f = localFixture(t);
+  const bytes = Buffer.from('still authorized');
+  writeFileSync(join(f.cwd, 'report.txt'), bytes);
+  const open = reference(f.manager.appendMessage(assistant('[说明](report.txt)')));
+  // 令真实 Store 在落盘前拒绝下一次 ACL 修订，保留可用的原 ACL 快照。
+  f.ctx.store.update(draft => { draft.aclRevision = Number.MAX_SAFE_INTEGER; });
+  const before = f.persisted();
+  const grant = f.access.grant(f.ownerId);
+  const opened = await f.run(open);
+  const range = await f.read(opened.transfer_id, { length: bytes.length });
+  assertRange(range, bytes);
+
+  await assert.rejects(f.revoke('unknown-owner'), { code: 'not_found' });
+  await assert.rejects(f.revoke(), { code: 'invalid_state' });
+  assert.deepEqual(f.persisted(), before);
+  assert.deepEqual(f.state, before);
+  assert.equal(f.revokeWorker.mock.callCount(), 0);
+  assert.equal(f.access.grant(f.ownerId), grant);
+  assertRange(range, bytes);
+  const reopened = await f.run({ ...open, resume_anchor: opened.resume_anchor }, { signal: f.connect().signal });
+  assert.partialDeepStrictEqual(reopened, { type: 'file_opened', resume_anchor: opened.resume_anchor });
+});
+
+test('短断线释放旧读句柄，原逻辑通道可带同一锚重开并从缺口继续', async t => {
+  const f = fixture(t);
+  const bytes = Buffer.from('prefix then tail');
+  writeFileSync(join(f.cwd, 'report.txt'), bytes);
+  const open = reference(f.manager.appendMessage(assistant('[说明](report.txt)')));
+  const original = await f.run(open);
+  assert.equal(original.type, 'file_opened');
+  const prefix = await f.read(original.transfer_id, { length: 7 });
+  assertRange(prefix, bytes.subarray(0, 7));
+  const oldReader = fileAccess(f.ctx).generation(f.connection.signal).files;
+  assert.equal(oldReader?.resourceCount, 1);
+  f.connection.abort();
+  assert.equal(prefix.current(), false);
+
+  const { signal } = f.connect();
+  const resume = { ...open, resume_anchor: original.resume_anchor };
+  assert.deepEqual(await f.read(original.transfer_id, { signal }), { code: 'invalid_transfer' });
+  assert.partialDeepStrictEqual(await f.run(resume, { signal, address: { channel_id: 'other' } }),
+    { type: 'file_error', code: 'invalid_transfer' });
+  const reopened = await f.run(resume, { signal });
+  assert.partialDeepStrictEqual(reopened, { type: 'file_opened', resume_anchor: original.resume_anchor,
+    file_version: original.file_version, byte_length: bytes.length });
+  assert.notEqual(reopened.transfer_id, original.transfer_id);
+  await until(() => oldReader.resourceCount === 0);
+  assert.deepEqual(await f.read(original.transfer_id, { signal }), { code: 'invalid_transfer' });
+  assertRange(await f.read(reopened.transfer_id, { signal, offset: 7, length: bytes.length - 7 }), bytes.subarray(7));
+  assert.equal((await f.run({ type: 'file_close', transfer_id: reopened.transfer_id }, { signal })).type, 'file_closed');
+  assert.partialDeepStrictEqual(await f.run(resume, { signal }), { type: 'file_error', code: 'invalid_transfer' });
+});
+
 test('只认当前运行代的叶：不读磁盘旁支；正常追加、换代和交接停机不打断已有传输，内存撤回阻断旧块', async t => {
   const f = fixture(t);
-  const bytes = Buffer.alloc(3 * RESOURCE_CHUNK_BYTES + 3, 'a');
+  const bytes = Buffer.alloc(3 * FILE_BLOCK_BYTES + 3, 'a');
   writeFileSync(join(f.cwd, 'report.txt'), bytes);
   const leaf = f.manager.appendMessage(assistant('[报告](report.txt)'));
   f.manager.branch(f.first);
@@ -196,17 +465,17 @@ test('只认当前运行代的叶：不读磁盘旁支；正常追加、换代�
   assert.ok(transfer_id);
   assert.equal((await f.run(reference(other))).code, 'not_available');
   f.manager.appendMessage(assistant('正常追加'));
-  assert.equal((await f.run(read(transfer_id))).type, 'file_chunk');
+  assertRange(await f.read(transfer_id, { length: FILE_BLOCK_BYTES }), bytes.subarray(0, FILE_BLOCK_BYTES));
   f.active();
-  assert.equal((await f.run(read(transfer_id, RESOURCE_CHUNK_BYTES))).type, 'file_chunk');
+  assertRange(await f.read(transfer_id, { offset: FILE_BLOCK_BYTES, length: FILE_BLOCK_BYTES }), bytes.subarray(FILE_BLOCK_BYTES, 2 * FILE_BLOCK_BYTES));
   f.slot.state = 'stopping';
-  const waiting = f.run(read(transfer_id, 2 * RESOURCE_CHUNK_BYTES));
+  const waiting = f.read(transfer_id, { offset: 2 * FILE_BLOCK_BYTES, length: FILE_BLOCK_BYTES });
   await delay(90);
   f.slot.state = 'stopped';
-  assert.equal((await waiting).type, 'file_chunk');
+  assertRange(await waiting, bytes.subarray(2 * FILE_BLOCK_BYTES, 3 * FILE_BLOCK_BYTES));
   f.active();
   f.manager.branch(f.first);
-  assert.equal((await f.run(read(transfer_id, 3 * RESOURCE_CHUNK_BYTES))).code, 'not_available');
+  assert.deepEqual(await f.read(transfer_id, { offset: 3 * FILE_BLOCK_BYTES, length: 3 }), { code: 'not_available' });
   assert.equal((await f.run(reference(leaf))).code, 'not_available');
   f.manager.resetLeaf();
   assert.equal((await f.run(reference(other))).code, 'not_available');
@@ -215,9 +484,9 @@ test('只认当前运行代的叶：不读磁盘旁支；正常追加、换代�
 
 test('换支阻断未登记和已读字节，并精确隔离槽位、会话及控制代', async t => {
   const f = fixture(t);
-  const second = new AbortController();
-  t.after(() => second.abort());
-  writeFileSync(join(f.cwd, 'report.txt'), 'bytes already read');
+  const second = f.connect();
+  const bytes = Buffer.from('bytes already read');
+  writeFileSync(join(f.cwd, 'report.txt'), bytes);
   const open = reference(f.manager.appendMessage(assistant('[报告](report.txt)')));
   const opening = f.run(open);
   f.branchChanged();
@@ -232,23 +501,26 @@ test('换支阻断未登记和已读字节，并精确隔离槽位、会话及�
   f.branchChanged(f.slot.slot_id, randomUUID());
   const reached = Promise.withResolvers();
   const resume = Promise.withResolvers();
-  const handle = FileReaderRuntime.prototype.handle;
-  t.mock.method(FileReaderRuntime.prototype, 'handle', async function (frame, scope) {
-    const reply = await handle.call(this, frame, scope);
+  const readRange = FileReaderRuntime.prototype.readRange;
+  t.mock.method(FileReaderRuntime.prototype, 'readRange', async function (frame, scope) {
+    const reply = await readRange.call(this, frame, scope);
     if (frame.transfer_id === first.transfer_id) {
       reached.resolve(reply);
       await resume.promise;
     }
     return reply;
   });
-  const reading = f.run(read(first.transfer_id));
+  const reading = f.read(first.transfer_id, { length: bytes.length });
   try {
-    assert.partialDeepStrictEqual(await reached.promise, { type: 'file_chunk', final: true });
+    const ready = await reached.promise;
+    assert.ok('bytes' in ready, JSON.stringify(ready));
+    assert.deepEqual(Buffer.from(ready.bytes), bytes);
+    assert.equal(ready.sha256, sha(bytes));
     f.branchChanged();
   } finally { resume.resolve(); }
-  assert.partialDeepStrictEqual(await reading, { type: 'file_error', code: 'invalid_transfer', transfer_id: first.transfer_id });
-  assert.equal((await f.run(read(otherOwner.transfer_id), { owner: 'other', signal: second.signal })).code, 'invalid_transfer');
-  assert.equal((await f.run(read(otherSlot.transfer_id), otherAddress)).type, 'file_chunk');
+  assert.deepEqual(await reading, { code: 'invalid_transfer' });
+  assert.deepEqual(await f.read(otherOwner.transfer_id, { owner: 'other', signal: second.signal }), { code: 'invalid_transfer' });
+  assertRange(await f.read(otherSlot.transfer_id, { ...otherAddress, length: bytes.length }), bytes);
   assert.equal((await f.run(open)).type, 'file_opened');
 });
 
@@ -270,7 +542,7 @@ test('换支不等旧来源核验结束就取消正在创建的文件传输', as
 
 test('发布须有同分支成功回执、附件须有正式绑定及真实摘要；两者都不能跨过内存撤回', async t => {
   const f = fixture(t);
-  const bytes = Buffer.alloc(RESOURCE_CHUNK_BYTES + 3, 'a');
+  const bytes = Buffer.alloc(FILE_BLOCK_BYTES + 3, 'a');
   const file = join(f.cwd, 'report.txt');
   writeFileSync(file, bytes);
   const orphan = publish(f.manager, file, bytes, false);
@@ -281,15 +553,38 @@ test('发布须有同分支成功回执、附件须有正式绑定及真实摘�
   const sent = await f.run(attachment.request);
   assert.equal(published.type, 'file_opened');
   assert.equal(sent.type, 'file_opened');
+  assert.partialDeepStrictEqual(await f.run({ type: 'file_digest', transfer_id: sent.transfer_id }),
+    { type: 'file_digest_result', transfer_id: sent.transfer_id, file_version: sent.file_version, byte_length: bytes.length, sha256: sha(bytes) });
   f.active();
   const leaf = f.manager.getLeafId();
   f.manager.branch(f.first);
-  for (const frame of [read(published.transfer_id), read(sent.transfer_id), publication, attachment.request]) {
-    assert.equal((await f.run(frame)).code, 'not_available');
+  for (const transfer_id of [published.transfer_id, sent.transfer_id]) {
+    assert.deepEqual(await f.read(transfer_id), { code: 'not_available' });
   }
+  for (const frame of [publication, attachment.request]) assert.equal((await f.run(frame)).code, 'not_available');
   f.manager.branch(leaf);
-  writeFileSync(attachment.path, Buffer.alloc(bytes.length, 'b'));
-  assert.equal((await f.run(attachment.request)).code, 'file_changed');
+  const replacement = `${attachment.path}.replacement`;
+  writeFileSync(replacement, Buffer.alloc(bytes.length, 'b'));
+  renameSync(replacement, attachment.path);
+  const replaced = await f.run(attachment.request);
+  assert.partialDeepStrictEqual(replaced, { type: 'file_opened', byte_length: bytes.length });
+  assert.notEqual(replaced.file_version, sent.file_version);
+  assert.deepEqual(await f.read(replaced.transfer_id), { code: 'permission_denied' });
+  assert.partialDeepStrictEqual(await f.run({ type: 'file_digest', transfer_id: replaced.transfer_id }),
+    { type: 'file_error', code: 'file_changed' });
+  assert.deepEqual(await f.read(replaced.transfer_id), { code: 'invalid_transfer' });
+});
+
+test('等长改写的小附件仍可打开元数据，但正式摘要不符时不能读取一字节', async t => {
+  const f = fixture(t);
+  const attachment = attach(f, Buffer.from('good'));
+  writeFileSync(attachment.path, 'evil');
+  const opened = await f.run(attachment.request);
+  assert.partialDeepStrictEqual(opened, { type: 'file_opened', byte_length: 4 });
+  const { transfer_id } = opened;
+  assert.deepEqual(await f.read(transfer_id), { code: 'permission_denied' });
+  assert.partialDeepStrictEqual(await f.run({ type: 'file_digest', transfer_id }), { type: 'file_error', code: 'file_changed' });
+  assert.deepEqual(await f.read(transfer_id), { code: 'invalid_transfer' });
 });
 
 test('私有根取自 Host 配置；凭据正文链接、别名与发布均被拒，工作树同路径重建不能继承引用', async t => {
@@ -315,7 +610,9 @@ test('私有根取自 Host 配置；凭据正文链接、别名与发布均被�
   assert.equal(opened.type, 'file_opened');
   f.replace();
   writeFileSync(file, 'no');
-  for (const frame of [read(opened.transfer_id), open, card]) {
+  const blockedRange = await f.read(opened.transfer_id);
+  assert.ok('code' in blockedRange && !JSON.stringify(blockedRange).includes(f.root));
+  for (const frame of [open, card]) {
     const reply = await f.run(frame);
     assert.equal(reply.type, 'file_error');
     assert.ok(!JSON.stringify(reply).includes(f.root));
@@ -420,24 +717,30 @@ test('实时预览去重、续租绑定原订阅；追加正式结果后从原�
   assert.equal(f.snapshots.length, count);
 });
 
-test('详情 ACK 等待中撤权或关闭后不再发送；其他 Owner、通道、订阅和控制代不能关闭', async t => {
-  const f = fixture(t);
+test('详情 ACK 等待中本机撤权或主动关闭后不再发送；其他作用域不能关闭', async t => {
+  const f = localFixture(t);
   const { open, finish } = details(f);
   finish('result'.repeat(18000));
-  const second = new AbortController();
-  t.after(() => second.abort());
+  const second = f.connect();
   const close = { type: 'tool_details_close', subscription_id: open.id, leaf_id: open.leaf_id };
   for (const stop of ['close', 'revoke']) {
     const ack = Promise.withResolvers();
     f.events.length = 0;
-    await f.run(open, { send: async event => { f.events.push(event); return ack.promise; } });
-    await until(() => f.events.length > 0);
-    for (const options of [{ owner: 'other' }, { signal: second.signal }, { address: { channel_id: 'another' } }]) await f.run(close, options);
-    await f.run({ ...close, subscription_id: 'other' });
-    assert.equal(toolDetailStore.stats.subscriptions, 1);
-    if (stop === 'close') await f.run(close);
-    else f.state.owners.shift();
-    ack.resolve(true);
+    try {
+      await f.run(open, { send: async event => { f.events.push(event); return ack.promise; } });
+      await until(() => f.events.length > 0);
+      for (const options of [{ owner: f.otherId }, { signal: second.signal }, { address: { channel_id: 'another' } }]) {
+        await f.run(close, options);
+      }
+      await f.run({ ...close, subscription_id: 'other' });
+      assert.equal(toolDetailStore.stats.subscriptions, 1);
+      if (stop === 'close') await f.run(close);
+      else {
+        const revoked = f.revoke();
+        assert.equal(toolDetailStore.stats.subscriptions, 0);
+        assert.deepEqual(await revoked, { acl_revision: 2 });
+      }
+    } finally { ack.resolve(true); }
     await until(() => !toolDetailStore.stats.subscriptions);
     assert.equal(f.events.length, 1);
   }

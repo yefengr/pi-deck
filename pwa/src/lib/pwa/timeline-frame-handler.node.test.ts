@@ -20,7 +20,7 @@ function harness() {
 
 test("ignores delayed pre-connection formal output without appearing or incrementing unread", async () => {
   const state = harness();
-  receiveTimelineFrame({ protocol_version: 2, type: "timeline_event", session_id: "session", leaf_id: "generation", event }, state);
+  receiveTimelineFrame({ protocol_version: 3, type: "timeline_event", session_id: "session", leaf_id: "generation", event }, state);
   await new Promise<void>((resolve) => setImmediate(resolve));
   expect(mergeTimelineEvents).not.toHaveBeenCalled();
   expect(state.receiveRealtimeOutput).not.toHaveBeenCalled();
@@ -30,7 +30,7 @@ test("ignores delayed pre-connection formal output without appearing or incremen
 test("run_end obeys formal scope and sequence gates while advancing an ordinary leaf", async () => {
   const state = harness();
   const end: TimelineEvent = { kind: "run_end", event_id: "run-end", event_seq: 11, group_id: "group", session_id: "session", leaf_id: "next-leaf", timestamp: 2, status: "complete" };
-  const frame = (value: TimelineEvent) => ({ protocol_version: 2 as const, type: "timeline_event" as const, session_id: value.session_id, leaf_id: value.leaf_id, event: value });
+  const frame = (value: TimelineEvent) => ({ protocol_version: 3 as const, type: "timeline_event" as const, session_id: value.session_id, leaf_id: value.leaf_id, event: value });
   receiveTimelineFrame(frame({ ...end, event_seq: 10 }), state);
   receiveTimelineFrame(frame({ ...end, session_id: "foreign" }), state);
   receiveTimelineFrame({ ...frame(end), leaf_id: "mismatched-envelope" }, state);
@@ -55,7 +55,7 @@ test("run_end obeys formal scope and sequence gates while advancing an ordinary 
 test("persists ordinary leaf advancement under the advanced live scope", async () => {
   const state = harness();
   const advanced = { ...event, event_seq: 11, leaf_id: "next-leaf" };
-  receiveTimelineFrame({ protocol_version: 2, type: "timeline_event", session_id: "session", leaf_id: "next-leaf", event: advanced }, state);
+  receiveTimelineFrame({ protocol_version: 3, type: "timeline_event", session_id: "session", leaf_id: "next-leaf", event: advanced }, state);
   expect(state.runtime.currentScope?.leafId).toBe("next-leaf");
   await new Promise<void>((resolve) => setImmediate(resolve));
   expect(mergeTimelineEvents).toHaveBeenCalledWith({ ...scope, leafId: "next-leaf" }, [advanced]);
@@ -65,11 +65,11 @@ test("persists ordinary leaf advancement under the advanced live scope", async (
 test("a complete stale-leaf fragment is ignored without moving the current tip backward", async () => {
   const state = harness();
   const advanced = { ...event, event_id: "advanced", event_seq: 11, leaf_id: "next-leaf" };
-  receiveTimelineFrame({ protocol_version: 2, type: "timeline_event", session_id: "session", leaf_id: "next-leaf", event: advanced }, state);
+  receiveTimelineFrame({ protocol_version: 3, type: "timeline_event", session_id: "session", leaf_id: "next-leaf", event: advanced }, state);
 
   const stale = { ...event, event_id: "stale", event_seq: 10 };
   receiveTimelineFrame({
-    protocol_version: 2,
+    protocol_version: 3,
     type: "timeline_event_fragment",
     session_id: stale.session_id,
     leaf_id: stale.leaf_id,
@@ -88,7 +88,7 @@ test("serializes same-ID revisions and keeps runtime and persistence on the late
   const state = harness();
   const original = { ...event, event_seq: 11 };
   const revised = { ...original, blocks: [{ type: "text" as const, text: "revised" }] };
-  const frame = (value: TimelineEvent) => ({ protocol_version: 2 as const, type: "timeline_event" as const, session_id: value.session_id, leaf_id: value.leaf_id, event: value });
+  const frame = (value: TimelineEvent) => ({ protocol_version: 3 as const, type: "timeline_event" as const, session_id: value.session_id, leaf_id: value.leaf_id, event: value });
 
   receiveTimelineFrame(frame(original), state);
   receiveTimelineFrame(frame(revised), state);
@@ -99,7 +99,7 @@ test("serializes same-ID revisions and keeps runtime and persistence on the late
 
 test("a duplicate broadcast is reconciled once while new output is displayed", () => {
   const state = harness();
-  const frame = { protocol_version: 2 as const, type: "timeline_event" as const, session_id: "session", leaf_id: "generation", event: { ...event, event_seq: 11 } };
+  const frame = { protocol_version: 3 as const, type: "timeline_event" as const, session_id: "session", leaf_id: "generation", event: { ...event, event_seq: 11 } };
   receiveTimelineFrame(frame, state);
   receiveTimelineFrame(frame, state);
   expect(state.receiveRealtimeOutput).toHaveBeenCalledTimes(1);
@@ -112,7 +112,7 @@ test.each([
 ])("reports formal persistence failure as local-history: %s", async (failure, message) => {
   const state = harness();
   vi.mocked(mergeTimelineEvents).mockRejectedValueOnce(failure);
-  receiveTimelineFrame({ protocol_version: 2, type: "timeline_event", session_id: "session", leaf_id: "generation", event: { ...event, event_seq: 11 } }, state);
+  receiveTimelineFrame({ protocol_version: 3, type: "timeline_event", session_id: "session", leaf_id: "generation", event: { ...event, event_seq: 11 } }, state);
   await new Promise<void>((resolve) => setImmediate(resolve));
   expect(state.setError).toHaveBeenCalledExactlyOnceWith(message, "local-history");
   expect(state.setLastSyncedAt).not.toHaveBeenCalled();
@@ -122,7 +122,7 @@ test.each([
 test("ignores a persistence failure after its channel is replaced", async () => {
   const state = harness();
   vi.mocked(mergeTimelineEvents).mockRejectedValueOnce(new Error("IndexedDB INTERNAL_TOKEN"));
-  receiveTimelineFrame({ protocol_version: 2, type: "timeline_event", session_id: "session", leaf_id: "generation", event: { ...event, event_seq: 11 } }, { ...state, isCurrent: () => false });
+  receiveTimelineFrame({ protocol_version: 3, type: "timeline_event", session_id: "session", leaf_id: "generation", event: { ...event, event_seq: 11 } }, { ...state, isCurrent: () => false });
   await new Promise<void>((resolve) => setImmediate(resolve));
   expect(state.setError).not.toHaveBeenCalled();
 });
@@ -137,14 +137,14 @@ test.each([
   ["internal_error", "Pi could not process this request. Try again."],
 ] as const)("reports protocol code %s without forwarding remote message text", (code, message) => {
   const state = harness();
-  receiveTimelineFrame({ protocol_version: 2, type: "protocol_error", target_channel_id: "channel", code, message: "Could not load earlier history." }, state);
+  receiveTimelineFrame({ protocol_version: 3, type: "protocol_error", target_channel_id: "channel", code, message: "Could not load earlier history." }, state);
   expect(state.setError).toHaveBeenCalledExactlyOnceWith(message, "protocol");
   expect(state.applyTimelineChange).toHaveBeenCalledTimes(1);
 });
 
 test("foreign sessions cannot affect persistence, display or unread counts", () => {
   const state = harness();
-  receiveTimelineFrame({ protocol_version: 2, type: "timeline_event", session_id: "other-session", leaf_id: "other", event: { ...event, session_id: "other-session", leaf_id: "other" } }, state);
+  receiveTimelineFrame({ protocol_version: 3, type: "timeline_event", session_id: "other-session", leaf_id: "other", event: { ...event, session_id: "other-session", leaf_id: "other" } }, state);
   expect(mergeTimelineEvents).not.toHaveBeenCalled();
   expect(state.applyTimelineChange).not.toHaveBeenCalled();
   expect(state.receiveRealtimeOutput).not.toHaveBeenCalled();

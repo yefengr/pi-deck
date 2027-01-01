@@ -129,7 +129,11 @@ export class ConfigurationSends {
   settle = (channel: PeerChannel, verified: boolean) => {
     const send = this.pending.get(channel);
     if (!send) return;
-    if (!verified) { this.fail(send); return; }
+    if (!verified) {
+      // 旧通道关闭通知不能冲掉已经通过读回、随后因网络挂起的上传。
+      if (send.phase !== 'handoff' || !send.attachmentCount || !this.attachments.isInterrupted(send.scope)) this.fail(send);
+      return;
+    }
     if (send.phase === 'configuration') this.deliver(send);
   };
   private deliver(send: Waiting) {

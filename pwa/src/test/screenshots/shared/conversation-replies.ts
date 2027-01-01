@@ -3,7 +3,7 @@ import { CONVERSATION_REPLY_CHUNKS, CONVERSATION_THINKING_TITLE } from "./conver
 import { DEMO_BASE_MS, DEMO_GROUP, DEMO_LEAF_ID, DEMO_SENDER, DEMO_SESSION_ID, DEMO_TOOL, DEMO_TOOL_PATH } from "./demo-data";
 import { SessionReplies } from "./session-replies";
 
-const SCOPE = { protocol_version: 2 as const, session_id: DEMO_SESSION_ID, leaf_id: DEMO_LEAF_ID };
+const SCOPE = { protocol_version: 3 as const, session_id: DEMO_SESSION_ID, leaf_id: DEMO_LEAF_ID };
 const TURN = { session_id: DEMO_SESSION_ID, leaf_id: DEMO_LEAF_ID, group_id: DEMO_GROUP };
 const TOOL = { tool: DEMO_TOOL.tool, tool_call_id: DEMO_TOOL.tool_ref.tool_call_id, tool_ref: DEMO_TOOL.tool_ref,
   representation: "summary" as const, summary: { action: "read" as const, path: DEMO_TOOL_PATH } };
@@ -25,7 +25,7 @@ type ClearQueue = Extract<ClientFrame, { type: "queued_message_clear" }>;
 type QueueSnapshot = Extract<ServerFrame, { type: "queued_message_state" }>;
 type CompactionStatus = Extract<ServerFrame, { type: "compaction_activity" }>["status"];
 
-const direct = (frame: ClientFrame) => ({ protocol_version: 2 as const, target_channel_id: frame.channel_id, in_reply_to: frame.id });
+const direct = (frame: ClientFrame) => ({ protocol_version: 3 as const, target_channel_id: frame.channel_id, in_reply_to: frame.id });
 
 /** 只为录屏补上正在运行的一轮；握手、同步、状态及能力协商沿用基础会话模拟。 */
 export class ConversationReplies extends SessionReplies {

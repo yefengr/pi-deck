@@ -22,7 +22,7 @@ export type ResumeProgress = (requestId: string, state: ResumeState, error?: Ses
 export type SessionLauncher = {
   busy: boolean;
   pendingOperations: () => PendingOperation[];
-  start: (deviceId: string, projectId: string, onUnsettled?: StartProgress, worktreeId?: string, selection?: StartModelOptions) => Promise<SlotSummary | null>;
+  start: (deviceId: string, projectId: string, onUnsettled?: StartProgress, worktreeId?: string, selection?: StartModelOptions, fileIntent?: string) => Promise<SlotSummary | null>;
   checkStart: (deviceId: string, requestId: string) => Promise<void>;
   resume: (deviceId: string, slot: SlotSummary, progress?: ResumeProgress) => Promise<SlotSummary | null>;
   checkResume: (deviceId: string, requestId: string) => Promise<void>;
@@ -286,7 +286,7 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
   });
 
   const mutate = useCallback(async (intent: OperationLedgerInput, onUnsettled?: StartProgress, resumeProjectId?: string, selection?: StartModelOptions,
-    resumeProgress?: ResumeProgress): Promise<SlotSummary | null> => {
+    resumeProgress?: ResumeProgress, fileIntent?: string): Promise<SlotSummary | null> => {
     const binding = bind(intent.deviceId);
     if (!binding) return null;
     const silent = Boolean(onUnsettled || resumeProgress);
@@ -298,7 +298,8 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
         await queryBound(binding, entry, silent);
         return null;
       }
-      const finish = track(binding, entry.requestId, !resumeProgress);
+      // 文件首发由自身的意图锁保护，账本和在途请求照常去重，不能锁定无关会话。
+      const finish = track(binding, entry.requestId, !resumeProgress && !fileIntent);
       if (!finish) return null;
       let needsQuery = false;
       try {
@@ -349,8 +350,8 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
     return null;
   }, [bind, currentOptions, handleDirectFailure, notifyResume, queryBound, refresh, settle, track]);
 
-  const start = useCallback((deviceId: string, projectId: string, onUnsettled?: StartProgress, worktreeId?: string, selection?: StartModelOptions) =>
-    mutate({ deviceId, operation: "start_slot", projectId, worktreeId }, onUnsettled,undefined,selection), [mutate]);
+  const start = useCallback((deviceId: string, projectId: string, onUnsettled?: StartProgress, worktreeId?: string, selection?: StartModelOptions, fileIntent?: string) =>
+    mutate({ deviceId, operation: "start_slot", projectId, worktreeId }, onUnsettled, undefined, selection, undefined, fileIntent), [mutate]);
   const checkOperation = useCallback(async (deviceId: string, requestId: string, operation: PendingOperation["operation"]) => {
     const binding = bind(deviceId);
     if (!binding) return;

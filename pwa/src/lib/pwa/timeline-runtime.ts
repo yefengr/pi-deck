@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from "@pi-air/protocol/session";
 import type { ClientFrame, ServerFrame } from "../pi-air/protocol-v2/frames";
 import type { TimelineEvent, TimelinePartial } from "../pi-air/protocol-v2/schema";
 import { ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_MESSAGE_BYTES, attachmentDescriptorSchema, type AttachmentDescriptor } from "../pi-air/protocol-v2/schema";
@@ -545,7 +546,7 @@ export class TimelineRuntime {
     this.deliveryQueries.set(requestId, { pending, attempt: pending.requestId, evidence, expiresAt: now + DELIVERY_QUERY_ASSOCIATION_TTL_MS });
     while (this.deliveryQueries.size > DELIVERY_QUERY_ASSOCIATION_LIMIT) this.deliveryQueries.delete(this.deliveryQueries.keys().next().value!);
     return {
-      frame: { protocol_version: 2, type: "user_message_status_request", id: requestId, channel_id: scope.channelId,
+      frame: { protocol_version: WIRE_SESSION_VERSION, type: "user_message_status_request", id: requestId, channel_id: scope.channelId,
         session_id: scope.sessionId, leaf_id: scope.leafId, client_request_id: clientRequestId },
       change: this.change(),
     };
@@ -1008,7 +1009,7 @@ export class TimelineRuntime {
     this.liveHeadSeq = event.event_seq;
   }
   private userMessageFrame(scope: TimelineScope, requestId: string, clientRequestId: string, text: string, images?: UserMessageImages, attachmentIds?: readonly string[]): UserMessageFrame {
-    return { protocol_version: 2, type: "user_message", id: requestId, channel_id: scope.channelId, session_id: scope.sessionId, leaf_id: scope.leafId, client_request_id: clientRequestId, text, ...(images?.length ? { images } : {}), ...(attachmentIds?.length ? { attachment_ids: [...attachmentIds] } : {}) };
+    return { protocol_version: WIRE_SESSION_VERSION, type: "user_message", id: requestId, channel_id: scope.channelId, session_id: scope.sessionId, leaf_id: scope.leafId, client_request_id: clientRequestId, text, ...(images?.length ? { images } : {}), ...(attachmentIds?.length ? { attachment_ids: [...attachmentIds] } : {}) };
   }
   private commitParsed(event: TimelineEvent): void {
     const previous = this.events.get(event.event_id) ?? this.replacement?.previousEvents.find(candidate => candidate.event_id === event.event_id);
@@ -1064,7 +1065,7 @@ export class TimelineRuntime {
       this.deletePending(pending);
       this.unknown = this.unknown.filter((candidate) => candidate !== pending);
       if (this.scope) this.observedQueue.push({
-        frame: { protocol_version: 2, type: "user_message_observed", id: randomId(), channel_id: this.scope.channelId, session_id: this.scope.sessionId, leaf_id: this.scope.leafId, client_request_id: pending.clientRequestId, message_id: formal.message_id, status: "committed" },
+        frame: { protocol_version: WIRE_SESSION_VERSION, type: "user_message_observed", id: randomId(), channel_id: this.scope.channelId, session_id: this.scope.sessionId, leaf_id: this.scope.leafId, client_request_id: pending.clientRequestId, message_id: formal.message_id, status: "committed" },
         send: { scope: this.scope, clientRequestId: pending.clientRequestId, requestId: pending.requestId, messageId: formal.message_id, groupId: formal.group_id },
       });
     }

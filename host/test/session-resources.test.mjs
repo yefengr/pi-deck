@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { decodeServerFrameV2 } from '@pi-air/protocol/session';
-import { Client, control, eventually, fixture, pair, session, sessionFrame, subscribe } from './fixture.mjs';
+import { Client, control, eventually, fixture, pair, readFileRange, session, sessionFrame, subscribe } from './fixture.mjs';
 
 const PNG = readFileSync(fileURLToPath(new URL('../../pwa/public/app-icon-192.png', import.meta.url)));
 const PNG_NAME = 'app-icon-192.png';
@@ -31,7 +31,7 @@ async function world(t, seed) {
 
 /** 附件与文件帧不带 leaf_id；只有会话帧经由 sessionFrame 补充当前分支。 */
 function direct(slot, type, fields = {}) {
-  return { protocol_version: 2, type, id: randomUUID(), channel_id: 'healthy', session_id: slot.session_id, ...fields };
+  return { protocol_version: 3, type, id: randomUUID(), channel_id: 'healthy', session_id: slot.session_id, ...fields };
 }
 
 async function readHistory(owner, f, slot, leafId) {
@@ -57,8 +57,8 @@ async function upload(owner, f, slot, scope, bytes, { uploadId = randomUUID(), f
   assert.equal(begin.type, 'attachment_state');
   assert.equal(begin.status, 'receiving');
   assert.equal(begin.received_bytes, 0);
-  const written = await session(owner, f, slot, direct(slot, 'attachment_chunk', {
-    upload_scope: scope, upload_id: uploadId, offset: 0, data_base64: bytes.toString('base64'),
+  const written = await session(owner, f, slot, direct(slot, 'upload', {
+    upload_scope: scope, upload_id: uploadId, offset: 0, bytes,
   }));
   assert.equal(written.type, 'attachment_state');
   assert.equal(written.status, 'receiving');
@@ -168,7 +168,7 @@ test('附件经上传、发送、历史与原件下载保持同一内容且不�
   assert.ok(f.inputs[0].text.includes(f.scratch));
   assert.ok(!f.inputs[0].text.includes(PNG.toString('base64')));
 
-  // 下载链路：打开的元信息、逐段读取的字节、终块摘要都必须与上传时一致。
+  // 打开只返回元数据；正式摘要、原始字节都必须与上传时一致。
   const deniedDirect = await session(owner, f, slot, direct(slot, 'file_attachment_open', { attachment_id: sent.attachmentId }));
   assert.partialDeepStrictEqual(deniedDirect, { type: 'protocol_error', code: 'unsupported_type' });
   const opened = await file('file_attachment_open', { attachment_id: sent.attachmentId });
@@ -179,34 +179,30 @@ test('附件经上传、发送、历史与原件下载保持同一内容且不�
   assert.equal(opened.byte_length, PNG.byteLength);
   assert.equal(opened.preview.kind, 'image');
   assert.ok(opened.preview.width > 0 && opened.preview.height > 0);
-  for (const [type, fields] of [['file_read', { offset: 0 }], ['file_close', {}]]) {
-    const request = direct(slot, type, { transfer_id: opened.transfer_id, ...fields });
+  const { transfer_id, resume_anchor, file_version } = opened;
+  assert.ok(resume_anchor && file_version);
+  for (const type of ['file_digest', 'file_close']) {
+    const request = direct(slot, type, { transfer_id });
     assert.partialDeepStrictEqual(await session(owner, f, slot, request), { type: 'protocol_error', code: 'unsupported_type' });
   }
-  const chunk = await file('file_read', { transfer_id: opened.transfer_id, offset: 0 });
-  assert.equal(chunk.type, 'file_chunk');
-  assert.equal(chunk.transfer_id, opened.transfer_id);
-  assert.equal(chunk.offset, 0);
-  assert.equal(chunk.final, true);
-  assert.equal(chunk.total_bytes, PNG.byteLength);
-  assert.equal(chunk.sha256, PNG_SHA256);
-  assert.deepEqual(Buffer.from(chunk.data_base64, 'base64'), PNG);
+  const read = (offset, length) => readFileRange(owner, f, generation, slot, { transfer_id, offset, length });
+  assert.partialDeepStrictEqual((await read(0, 1)).header, { type: 'read_error', code: 'permission_denied' });
+  const digest = await file('file_digest', { transfer_id });
+  assert.partialDeepStrictEqual(digest, { type: 'file_digest_result', transfer_id, file_version, byte_length: PNG.byteLength, sha256: PNG_SHA256 });
 
-  // 终块自动收尾后，另开一次传输验证 close 的正常路径。
-  const reopened = await file('file_attachment_open', { attachment_id: sent.attachmentId });
-  assert.equal(reopened.type, 'file_opened');
-  const closed = await file('file_close', { transfer_id: reopened.transfer_id });
-  assert.equal(closed.type, 'file_closed');
-  assert.equal(closed.transfer_id, reopened.transfer_id);
+  // 可先读尾部再补前缀；有效的二进制请求一旦越过文件末尾就不能返回任何字节。
+  const tail = await read(1, PNG.byteLength - 1);
+  assert.equal(tail.header.type, 'data');
+  assert.deepEqual(Buffer.from(tail.bytes), PNG.subarray(1));
+  assert.partialDeepStrictEqual((await read(PNG.byteLength - 1, 2)).header, { type: 'read_error', code: 'offset_mismatch' });
+  const whole = await read(0, PNG.byteLength);
+  assert.equal(whole.header.type, 'data');
+  assert.equal(whole.header.sha256, PNG_SHA256);
+  assert.deepEqual(Buffer.from(whole.bytes), PNG);
 
-  // offset 必须严格从 0 连续推进，不能跳过前缀。
-  const strict = await file('file_attachment_open', { attachment_id: sent.attachmentId });
-  assert.equal(strict.type, 'file_opened');
-  const skipped = await file('file_read', { transfer_id: strict.transfer_id, offset: 1 });
-  assert.equal(skipped.type, 'file_error');
-  assert.equal(skipped.code, 'offset_mismatch');
-  const strictClose = await file('file_close', { transfer_id: strict.transfer_id });
-  assert.equal(strictClose.type, 'file_closed');
+  // 读完整件也不会自动关闭；手动关闭后同一传输不能再读。
+  assert.partialDeepStrictEqual(await file('file_close', { transfer_id }), { type: 'file_closed', transfer_id });
+  assert.partialDeepStrictEqual((await read(0, 1)).header, { type: 'read_error', code: 'invalid_transfer' });
 
   // 已完成但从未随消息提交的附件不属于当前分支，不能按 ID 读取。
   const unsent = await upload(owner, f, slot, capabilities.upload_scope, PNG, { fileName: 'unsent.png' });

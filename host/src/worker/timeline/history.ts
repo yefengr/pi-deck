@@ -3,6 +3,7 @@ import {
   encodeServerFrameV2,
   getUtf8ByteLengthV2,
   LEGACY_SESSION_SYNC_LIMIT,
+  PROTOCOL_VERSION,
   MAX_FRAGMENT_DECODE_BYTES,
   MAX_HISTORY_CHUNK_BYTES,
   MAX_SESSION_SYNC_LIMIT,
@@ -13,7 +14,6 @@ import {
 } from '@pi-air/protocol/session';
 
 const DEFAULT_EVENTS_PER_PAGE = LEGACY_SESSION_SYNC_LIMIT;
-const PROTOCOL_VERSION = 2;
 type SessionSource = Pick<SessionManager, 'getSessionId' | 'getLeafId' | 'getBranch'>;
 type RecoveryFn = (sessionManager: SessionSource) => readonly TimelineEvent[];
 type HistorySyncRequest = { requestId: string; targetChannelId: string; leafId: string | null; before: number | null; limit?: number };

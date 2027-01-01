@@ -29,6 +29,12 @@ server {
         try_files $uri =404;
     }
 
+    location ^~ /_air_media/ {
+        access_log off;
+        add_header Cache-Control "no-store" always;
+        return 404;
+    }
+
     location = /app/_push { return 404; }
     location ^~ /app/_push/ { return 404; }
 

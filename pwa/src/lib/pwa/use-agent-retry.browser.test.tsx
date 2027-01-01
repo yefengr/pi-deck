@@ -26,7 +26,7 @@ async function setupRetry(send: (frame: ClientFrame) => boolean = () => true, me
   let retry!: Retry;
   const screen = await renderPwa(<Harness messages={messages} expose={(value) => { retry = value; }} />);
   const channel = { channelId: scope.channelId, closed: false, send: vi.fn(send) };
-  const snapshot = (revision: number, remainingMs: number) => retry.receive({ protocol_version: 2, type: "retry_state", target_channel_id: scope.channelId,
+  const snapshot = (revision: number, remainingMs: number) => retry.receive({ protocol_version: 3, type: "retry_state", target_channel_id: scope.channelId,
     session_id: scope.sessionId, subscription_id: channel.send.mock.calls[0][0].id, revision, status: "waiting", retry_id: "retry", attempt: 1, max_attempts: 3,
     remaining_ms: remainingMs, can_cancel: true }, channel);
   const cancel = screen.getByRole("button", { name: messages.cancel, exact: true });

@@ -4,9 +4,9 @@ import type { PublishedFileDescriptor } from "@pi-air/protocol/session";
 import { useI18n } from "@/lib/i18n";
 import { specialRatio } from "@/lib/pwa/media-layout";
 import type { PresentationEntry } from "@/lib/pwa/timeline-presentation";
-import { MediaDownload, mediaInfo, useMediaAccess, useMediaScope, type MediaScope } from "./media-delivery";
+import { MediaDownload, TemporaryFileRelease, fileDownloadError, fileDownloadPending, mediaInfo, useFileDownloadStatus, useMediaAccess, useMediaScope, type MediaScope } from "./media-delivery";
 import { MediaGroup } from "./media-group";
-import { publishedFileError, publishedFileSize, transferPercent } from "./media-thumbnail";
+import { publishedFileError, publishedFileSize } from "./media-thumbnail";
 import { usePublishedFilesView, type PublishedFilesView } from "./published-files-context";
 import { useReaderHistory } from "./use-reader-history";
 import { readerFocusable } from "./reader-shared";
@@ -87,6 +87,7 @@ export function MediaFileList({ group, opened, onClose, onExit }: {
   const files = usePublishedFilesView();
   const scope = useMediaScope();
   const access = useMediaAccess();
+  const downloadStatus = useFileDownloadStatus();
   const { instant } = useReaderHistory({ opened, stateKey: "piAirMediaList", marker: true, onClose });
   return <Modal opened={opened} onClose={onClose} title={t.files.fileList} portalProps={{ target: ".pwa-root" }}
     returnFocus={false} inert={!opened} zIndex="var(--pwa-z-modal-top)" onExitTransitionEnd={onExit}
@@ -97,16 +98,18 @@ export function MediaFileList({ group, opened, onClose, onExit }: {
       const state = files?.getState(id);
       const name = state?.fileName ?? file.file_name;
       const size = state?.byteLength ?? file.byte_length;
-      const pending = scope.pending(id);
+      const pending = !!files && fileDownloadPending(files, id, state, scope);
       const unavailable = access !== "online" || !files?.canFetch;
-      const error = state?.phase !== "ready" && scope.error(id);
+      const error = files ? fileDownloadError(files, id, state, scope) : undefined;
+      const status = !error ? downloadStatus(state, size, pending) : undefined;
       return <li key={id} data-list-file={id}>
         <div><span>{name}</span>
           <div className="pwa-published-meta">{publishedFileSize(size, format.number)}
-            {pending ? <span role="status"> · {t.files.fetchProgress} {format.number(transferPercent(state?.receivedBytes ?? 0, size))}%</span>
+            {status ? <span role="status"> · {status}</span>
               : error ? <span className="pwa-published-error" role="alert"> · {publishedFileError(error, t.files)}</span>
               : unavailable && state?.phase !== "ready" ? ` · ${t.files.mediaOffline}` : null}
           </div>
+          {files && <TemporaryFileRelease files={files} id={id} />}
         </div>
         <MediaDownload file={file} list />
       </li>;

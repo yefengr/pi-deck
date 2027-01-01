@@ -98,7 +98,7 @@ async function openTool(index = 0) {
   await settle();
 }
 const summaryRef = { call_entry_id: "synthetic-entry", tool_call_id: "synthetic-call" };
-const summaryRow: TimelineViewItem = { kind: "partial", createdAt: 2, partial: { ...base, protocol_version: 2, type: "timeline_partial", kind: "tool", partial_id: "synthetic-summary", tool_call_id: summaryRef.tool_call_id, tool_ref: summaryRef, tool: "read", representation: "summary", summary: { action: "read", path: "synthetic.txt" }, status: "running" } };
+const summaryRow: TimelineViewItem = { kind: "partial", createdAt: 2, partial: { ...base, protocol_version: 3, type: "timeline_partial", kind: "tool", partial_id: "synthetic-summary", tool_call_id: summaryRef.tool_call_id, tool_ref: summaryRef, tool: "read", representation: "summary", summary: { action: "read", path: "synthetic.txt" }, status: "running" } };
 function detailsFixture() {
   const frames: ClientFrame[] = [];
   const cache = { get: vi.fn(async () => undefined), put: vi.fn(async () => {}) };
@@ -114,7 +114,7 @@ async function pushDetails(controller: ToolDetailsController, request: Extract<C
   const content: ToolDetailsContent = { tool_ref: request.tool_ref, tool: "read", source, status: source === "preview" ? "running" : "complete", args: { path: "synthetic.txt" }, result: [{ type: "text", text }], limited: source === "preview" };
   const bytes = new TextEncoder().encode(JSON.stringify(content));
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  controller.receive({ protocol_version: 2, type: "tool_details_chunk", target_channel_id: request.channel_id, in_reply_to: request.id, session_id: request.session_id, leaf_id: request.leaf_id, group_id: request.group_id, tool_ref: request.tool_ref, revision, index: 0, data_base64: btoa(String.fromCharCode(...bytes)), final: true, total_bytes: bytes.length, sha256: Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("") });
+  controller.receive({ protocol_version: 3, type: "tool_details_chunk", target_channel_id: request.channel_id, in_reply_to: request.id, session_id: request.session_id, leaf_id: request.leaf_id, group_id: request.group_id, tool_ref: request.tool_ref, revision, index: 0, data_base64: btoa(String.fromCharCode(...bytes)), final: true, total_bytes: bytes.length, sha256: Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("") });
 }
 beforeEach(async () => {
   localStorage.removeItem("pi-air-sidebar-collapsed");
@@ -235,7 +235,7 @@ test("summary selection changes immediately hide old content and retry uses only
     expect(toolReader()?.textContent).not.toContain("SYNTHETIC_OLD_SELECTION");
     await expect.poll(() => fixture.opens().length).toBe(2);
     const request = fixture.opens()[1]!;
-    fixture.controller.receive({ protocol_version: 2, type: "tool_details_error", target_channel_id: request.channel_id, in_reply_to: request.id, session_id: request.session_id, leaf_id: request.leaf_id, group_id: request.group_id, tool_ref: request.tool_ref, revision: 1, code: "busy", terminal: true, retryable: true });
+    fixture.controller.receive({ protocol_version: 3, type: "tool_details_error", target_channel_id: request.channel_id, in_reply_to: request.id, session_id: request.session_id, leaf_id: request.leaf_id, group_id: request.group_id, tool_ref: request.tool_ref, revision: 1, code: "busy", terminal: true, retryable: true });
     await screen.getByRole("button", { name: "Retry", exact: true }).click();
     await expect.poll(() => fixture.opens().length).toBe(3);
     await pushDetails(fixture.controller, oldRequest, "session", 2, "SYNTHETIC_LATE_SELECTION");
@@ -273,7 +273,7 @@ test.each([1440, 390])("a running tool keeps one reader body and follows complet
   await page.viewport(width, 1000);
   const { screen, controls } = await mount();
   const running = { kind: "partial", createdAt: 2, partial: {
-    protocol_version: 2, type: "timeline_partial", ...base, partial_id: "tool:stream", kind: "tool",
+    protocol_version: 3, type: "timeline_partial", ...base, partial_id: "tool:stream", kind: "tool",
     tool_call_id: "stream", tool: "bash", args: { command: "fixed fixture" }, status: "delta", blocks: [{ type: "text", text: "First output" }],
   } } satisfies TimelineViewItem;
   flushSync(() => controls.current!.setRows([running]));
@@ -504,7 +504,7 @@ test("a long document and live replies keep independent follow and review positi
   body.scrollTop = 420;
   const gap = () => list.scrollHeight - list.clientHeight - list.scrollTop;
   const output = (count: number): TimelineViewItem => ({ kind: "partial", createdAt: 2, partial: {
-    ...base, protocol_version: 2, type: "timeline_partial", group_id: "live-output", partial_id: "live-output:assistant:0",
+    ...base, protocol_version: 3, type: "timeline_partial", group_id: "live-output", partial_id: "live-output:assistant:0",
     kind: "assistant", status: "delta", delta: Array.from({ length: count }, (_, index) => `Reply paragraph ${index}.`).join("\n\n"),
   } });
   const append = (count: number) => flushSync(() => api.stream([...initialItems, output(count)]));

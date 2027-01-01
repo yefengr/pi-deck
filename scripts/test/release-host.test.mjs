@@ -20,23 +20,23 @@ const DOCTOR = { identity_ok: true, node_ok: true, node_path_ok: true, sdk_ok: t
 const OLD_PLIST = '<key>ExitTimeOut</key>\n<integer>20</integer>\n<key>KeepAlive</key>\n<true/>';
 const NEW_PLIST = OLD_PLIST.replace('<integer>20</integer>', '<integer>70</integer>');
 
-async function packageAt(pkg, version) {
+async function packageAt(pkg, version, piAirDataFormat) {
   const cli = join(pkg, ENTRY);
   await mkdir(dirname(cli), { recursive: true });
   await writeFile(cli, 'fake CLI, never executed');
-  await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: PACKAGE, version, bin: { 'pi-air': `./${ENTRY}` } }));
+  await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: PACKAGE, version, piAirDataFormat, bin: { 'pi-air': `./${ENTRY}` } }));
 }
 
-async function stagePackage(folder, version) {
+async function stagePackage(folder, version, piAirDataFormat) {
   const stage = join(folder, 'stage');
   const candidate = join(stage, 'lib', 'node_modules', PACKAGE);
-  await packageAt(candidate, version);
+  await packageAt(candidate, version, piAirDataFormat);
   await mkdir(join(stage, 'bin'));
   await symlink(relative(join(stage, 'bin'), join(candidate, ENTRY)), join(stage, 'bin', 'pi-air'));
   return { stage, candidate };
 }
 
-async function fixture(t, { loaded = true, rc = false } = {}) {
+async function fixture(t, { loaded = true, rc = false, format = 2, legacy = false } = {}) {
   const old = rc ? RC_OLD : OLD;
   const version = rc ? RC_VERSION : VERSION;
   const relay = rc ? RC_RELAY : RELAY;
@@ -63,7 +63,7 @@ async function fixture(t, { loaded = true, rc = false } = {}) {
   const plistArgs = ['/usr/bin/env', '-i', `HOME=${home}`, 'PATH=/usr/bin:/bin:/usr/sbin:/sbin', node, '--no-warnings',
     join(pkg, ENTRY), 'run', '--data-dir', root, '--agent-dir', agent, '--relay', relayUrl];
   const state = {
-    format: 1, deviceId: 'test-identity', aclRevision: 2, owners: [{ publicKey: 'test-owner' }], projects: [], operations: [],
+    format, deviceId: 'test-identity', aclRevision: 2, owners: [{ publicKey: 'test-owner' }], projects: [], operations: [],
     slots: [{ slot_id: 'a', session_id: 'b', state: 'stopped', stopRequested: true }],
   };
   await mkdir(productRoot, { mode: 0o700 });
@@ -76,7 +76,7 @@ async function fixture(t, { loaded = true, rc = false } = {}) {
   await writeFile(join(oldRoot, 'legacy.json'), 'fake Deck marker');
   await writeFile(join(terminalAgent, 'auth.json'), 'fake Pi credentials');
   await writeFile(join(worktrees, 'worktree.txt'), 'fake worktree marker');
-  await packageAt(pkg, old);
+  await packageAt(pkg, old, legacy ? undefined : format);
   await writeFile(node, 'fake Node, never executed');
   await writeFile(npmScript, 'fake npm, never executed');
   await symlink(npmScript, npm);
@@ -86,7 +86,7 @@ async function fixture(t, { loaded = true, rc = false } = {}) {
   await writeFile(join(root, 'identity.json'), 'fixture identity, never print');
   await writeFile(join(root, 'worker-env.json'), '{}', { mode: 0o600 });
   await writeFile(join(root, 'lock.db'), '');
-  await writeFile(path, JSON.stringify(state));
+  await writeFile(path, JSON.stringify(state), { mode: 0o600 });
   await writeFile(original, 'original session content');
   if (loaded) await writeFile(socket, 'fixture socket marker');
   const f = {
@@ -95,7 +95,9 @@ async function fixture(t, { loaded = true, rc = false } = {}) {
     nowPid: loaded ? PID : undefined, ownerRunning: false, extraProcesses: [], calls: [],
     selfCommand: rc ? `${node} ${home}/Downloads/pi-air 2/install-air.mjs` : 'node release.mjs --host',
     onPrepare: async () => {}, onStop: async () => {}, onCopy: async () => {}, onInstall: async () => {}, onStart: async () => {},
-    candidateVersion: version, doctor: DOCTOR, relayOnline: true,
+    candidateVersion: version, candidateFormat: format, doctor: DOCTOR, relayOnline: true,
+    stateFormatStatus: () => legacy && f.loaded && f.nowPid === PID ? undefined : state.format,
+    afterStage: async () => {},
     async version() { return JSON.parse(await readFile(join(pkg, 'package.json'), 'utf8')).version; },
     async save() { await writeFile(path, JSON.stringify(state)); },
     async releaseDirs() { return (await readdir(home)).filter((name) => name.startsWith('.pi-air-release-')); },
@@ -139,7 +141,8 @@ async function fixture(t, { loaded = true, rc = false } = {}) {
         assert.ok(stage.startsWith(`${home}/.pi-air-release-`));
         f.calls.push('prepare');
         await f.onPrepare();
-        await stagePackage(dirname(stage), f.candidateVersion);
+        f.prepared = await stagePackage(dirname(stage), f.candidateVersion, f.candidateFormat);
+        await f.afterStage();
         return '';
       }
       assert.equal(args[0], '--no-warnings');
@@ -158,7 +161,7 @@ async function fixture(t, { loaded = true, rc = false } = {}) {
       if (cmd === 'status') {
         return JSON.stringify({ host_running: f.loaded, relay_online: f.loaded && f.relayOnline,
           active_workers: f.loaded ? state.slots.filter((slot) => slot.state === 'ready').length : 0,
-          acl_revision: state.aclRevision, registered_slots: state.slots.length,
+          state_format: f.stateFormatStatus(), acl_revision: state.aclRevision, registered_slots: state.slots.length,
           unknown_slots: state.slots.filter((slot) => slot.state === 'unknown').length });
       }
       if (cmd === 'service stop') {
@@ -193,9 +196,10 @@ async function fixture(t, { loaded = true, rc = false } = {}) {
   f.switch = (activate = async () => { f.calls.push('activate'); }) => switchHost({ archive, version: VERSION, relay, activate }, f.runtime);
   f.prepareRc = async (folder) => {
     f.calls.push('prepare-online');
-    const prepared = await stagePackage(folder, f.candidateVersion);
+    const prepared = await stagePackage(folder, f.candidateVersion, f.candidateFormat);
     f.prepared = prepared;
     await f.onPrepare();
+    await f.afterStage();
     return prepared;
   };
   f.switchRc = (confirm = async () => true, overrides = {}) => switchRcHost({ archive, version, relay, node, currentVersion: old,
@@ -323,6 +327,65 @@ test('准备依赖后重新核对活动；候选版本错误也不停机', async
   uncached.onPrepare = async () => { throw new Error('fake npm cache error'); };
   await assert.rejects(uncached.switch(), /npm 离线准备失败.*未停机/);
   assert.deepEqual(uncached.calls, ['prepare']);
+});
+
+for (const rc of [false, true]) {
+  for (const [name, format, candidate, reason] of [
+    ['候选无格式', 2, undefined, /缺少 piAirDataFormat/],
+    ['候选格式未知', 2, 3, /数据格式证据不符/],
+    ['跨格式升级', 1, 2, /自动切换只支持同格式/],
+    ['跨格式降级', 2, 1, /自动切换只支持同格式/],
+  ]) {
+    test(`${rc ? '内部 RC' : '正式 npm'}：${name}在停机和激活前拒绝`, async t => {
+      const f = await fixture(t, { rc, format, legacy: format === 1 });
+      f.candidateFormat = candidate;
+      await assert.rejects(rc ? f.switchRc() : f.switch(), reason);
+      assert.deepEqual(f.calls, [rc ? 'prepare-online' : 'prepare']);
+      assert.deepEqual(await f.releaseDirs(), []);
+      assert.equal(await f.version(), rc ? RC_OLD : OLD);
+      assert.equal(f.loaded, true);
+    });
+  }
+}
+
+test('重复声明、候选包清单链接、CLI 格式冲突及未收尾迁移凭据均拒绝', async t => {
+  const duplicate = await fixture(t);
+  duplicate.afterStage = async () => {
+    const path = join(duplicate.prepared.candidate, 'package.json');
+    const text = await readFile(path, 'utf8');
+    await writeFile(path, `${text.slice(0, -1)},${String.raw`"piAirData\u0046ormat"`}:1}`);
+  };
+  await assert.rejects(duplicate.switch(), /数据格式证据不符.*未停机/);
+  assert.deepEqual(duplicate.calls, ['prepare']);
+
+  const linked = await fixture(t, { rc: true });
+  linked.afterStage = async () => {
+    const path = join(linked.prepared.candidate, 'package.json');
+    await rm(path);
+    await symlink(join(linked.pkg, 'package.json'), path);
+  };
+  await assert.rejects(linked.switchRc(), /不能独立移入.*未停机/);
+  assert.deepEqual(linked.calls, ['prepare-online']);
+
+  const conflicting = await fixture(t);
+  conflicting.stateFormatStatus = () => 1;
+  await assert.rejects(conflicting.switch(), /数据格式证据不符.*未停机/);
+  conflicting.stateFormatStatus = () => undefined;
+  await assert.rejects(conflicting.switch(), /数据格式证据不符.*未停机/);
+  await writeFile(join(conflicting.root, 'state.maintenance-migration.json'), '{}');
+  await assert.rejects(conflicting.switch(), /残留登记写入文件.*未停机/);
+  assert.deepEqual(conflicting.calls, []);
+});
+
+test('正式候选声明在备份后漂移，恢复旧 Host 且不激活远端', async t => {
+  const f = await fixture(t);
+  f.onCopy = async () => {
+    if (f.calls.at(-1) !== 'backup:provider-manager.json') return;
+    await packageAt(f.prepared.candidate, VERSION, 1);
+  };
+  await assert.rejects(f.switch(), /清单已变化.*已恢复旧 Host/);
+  assert.equal(await f.version(), OLD);
+  assert.ok(!f.calls.includes('activate'));
 });
 
 test('activate 可能已经部分切换，错误不回滚包、不启动、不泄露细节', async (t) => {

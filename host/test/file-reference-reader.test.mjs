@@ -5,13 +5,15 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
-import { FILE_CHUNK_BYTES, FILE_MAX_BYTES } from '@pi-air/protocol/session';
+import { FILE_BLOCK_BYTES } from '@pi-air/protocol/outer';
+import { FILE_MAX_BYTES } from '@pi-air/protocol/session';
 import { FileReaderRuntime } from '../dist/worker/files/reader.js';
 import { FileAccessError } from '../dist/worker/files/safe-open.js';
 
 const scope = { ownerId: 'owner', channelId: 'channel', deviceId: 'device', slotId: 'slot', projectId: 'project', sessionId: 'session', aclRevision: 0 };
 const reference = { event_id: 'message', block_index: 2, offset: 12 };
 const openReference = { type: 'file_reference_open', id: 'open', reference };
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 async function fixture(t, { resolve = (sourcePath) => ({ sourcePath }), isCurrent = () => true, recheck = async () => {} } = {}) {
   const directory = await mkdtemp(join(await realpath(tmpdir()), 'pi-air-file-reference-'));
@@ -33,11 +35,11 @@ async function fixture(t, { resolve = (sourcePath) => ({ sourcePath }), isCurren
 }
 
 function request(reader, frame, fileScope = scope) {
-  return reader.handle({ protocol_version: 2, channel_id: fileScope.channelId, session_id: fileScope.sessionId, ...frame }, fileScope);
+  return reader.handle({ protocol_version: 3, channel_id: fileScope.channelId, session_id: fileScope.sessionId, ...frame }, fileScope);
 }
 
-function read(reader, transfer_id, offset = 0, fileScope = scope) {
-  return request(reader, { type: 'file_read', id: `read-${offset}`, transfer_id, offset }, fileScope);
+function read(reader, transfer_id, offset = 0, length = 1, fileScope = scope) {
+  return reader.readRange({ transfer_id, offset, length }, fileScope);
 }
 
 function assertError(result, code) {
@@ -45,10 +47,16 @@ function assertError(result, code) {
   assert.equal(result.code, code);
 }
 
-test('同一引用传输并发重放、已打开重放和后续分块只解析一次，新打开读取磁盘当前内容', async (t) => {
+function assertOpened(result) {
+  assert.equal(result.type, 'file_opened');
+  assert.match(result.file_version, /^[0-9a-f]{64}$/);
+  assert.match(result.resume_anchor, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+}
+
+test('引用并发重放只解析一次，乱序取精确范围和摘要，显式关闭归还句柄', async (t) => {
   const resolution = Promise.withResolvers();
   const { reader, file, seen } = await fixture(t, { resolve: () => resolution.promise });
-  const bytes = Buffer.alloc(FILE_CHUNK_BYTES + 3, 'a');
+  const bytes = Buffer.concat([Buffer.alloc(FILE_BLOCK_BYTES, 'a'), Buffer.from('尾')]);
   await writeFile(file, bytes);
   const first = request(reader, openReference);
   const concurrent = request(reader, { ...openReference, reference: { ...reference } });
@@ -59,53 +67,62 @@ test('同一引用传输并发重放、已打开重放和后续分块只解析�
   assert.deepEqual(seen, [{ kind: 'reference', reference }]);
   resolution.resolve({ sourcePath: file });
   const opened = await first;
-  assert.equal(opened.type, 'file_opened');
+  assertOpened(opened);
   assert.deepEqual(opened.reference, reference);
   assert.equal(opened.file_name, '说明.txt');
   assert.equal(opened.byte_length, bytes.length);
   assert.ok(!('publication_id' in opened) && !('attachment_id' in opened));
   assert.deepEqual(await concurrent, opened);
   assert.deepEqual(await request(reader, openReference), opened);
+  assertError(await request(reader, { ...openReference, protocol_version: 2 }), 'invalid_transfer');
+  assertError(await request(reader, { type: 'file_read', id: 'old', transfer_id: opened.transfer_id, offset: 0 }), 'invalid_transfer');
 
   for (const override of [{ ownerId: 'other' }, { channelId: 'other' }, { deviceId: 'other' }, { slotId: 'other' },
     { projectId: 'other' }, { sessionId: 'other' }, { aclRevision: 1 }]) {
-    assertError(await read(reader, opened.transfer_id, 0, { ...scope, ...override }), 'invalid_transfer');
+    const other = { ...scope, ...override };
+    assert.deepEqual(await read(reader, opened.transfer_id, 0, 1, other), { code: 'invalid_transfer' });
+    assert.equal(reader.current(opened.transfer_id, other), false);
   }
-  const part = await read(reader, opened.transfer_id);
-  assert.equal(part.type, 'file_chunk');
-  assert.equal(part.final, false);
-  const last = await read(reader, opened.transfer_id, FILE_CHUNK_BYTES);
-  assert.equal(last.type, 'file_chunk');
-  assert.equal(last.final, true);
-  assert.equal(last.total_bytes, bytes.length);
-  assert.equal(last.sha256, createHash('sha256').update(bytes).digest('hex'));
-  assert.deepEqual(Buffer.concat([part, last].map((chunk) => Buffer.from(chunk.data_base64, 'base64'))), bytes);
+  for (const [offset, length] of [[bytes.length, 1], [-1, 1], [0, 0], [0, FILE_BLOCK_BYTES + 1], [0.5, 1], [Infinity, 1]]) {
+    assert.deepEqual(await read(reader, opened.transfer_id, offset, length), { code: 'offset_mismatch' });
+  }
+  const tail = await read(reader, opened.transfer_id, FILE_BLOCK_BYTES, 3);
+  const head = await read(reader, opened.transfer_id, 0, FILE_BLOCK_BYTES);
+  assert.deepEqual(Buffer.concat([head.bytes, tail.bytes]), bytes);
+  assert.equal(head.sha256, sha256(bytes.subarray(0, FILE_BLOCK_BYTES)));
+  assert.equal(tail.sha256, sha256('尾'));
+  const digest = await request(reader, { type: 'file_digest', id: 'digest', transfer_id: opened.transfer_id });
+  assert.deepEqual(digest, { protocol_version: 3, type: 'file_digest_result', in_reply_to: 'digest', target_channel_id: scope.channelId,
+    session_id: scope.sessionId, transfer_id: opened.transfer_id, file_version: opened.file_version, byte_length: bytes.length, sha256: sha256(bytes) });
   assert.equal(seen.length, 1);
+  assert.equal(reader.current(opened.transfer_id, scope), true);
+  assert.equal(reader.resourceCount, 1);
+  assert.equal((await request(reader, { type: 'file_close', id: 'close', transfer_id: opened.transfer_id })).type, 'file_closed');
   assert.equal(reader.resourceCount, 0);
+  assert.equal(reader.current(opened.transfer_id, scope), false);
+  assertError(await request(reader, { ...openReference, id: 'closed-anchor', resume_anchor: opened.resume_anchor }), 'invalid_transfer');
 
   await writeFile(file, 'current content');
   const reopened = await request(reader, { ...openReference, id: 'reopen' });
-  assert.equal(reopened.type, 'file_opened');
+  assertOpened(reopened);
   assert.notEqual(reopened.transfer_id, opened.transfer_id);
-  const current = await read(reader, reopened.transfer_id);
-  assert.equal(current.type, 'file_chunk');
-  assert.equal(Buffer.from(current.data_base64, 'base64').toString(), 'current content');
+  assert.equal((await read(reader, reopened.transfer_id, 0, 15)).bytes.toString(), 'current content');
   assert.equal(seen.length, 2);
 });
 
-test('打开重放和分块都拒绝磁盘路径换成另一文件', async (t) => {
+test('打开重放、范围读取及发出前复核拒绝同名同长替换', async (t) => {
   const { reader, file, seen } = await fixture(t);
   await writeFile(file, 'old');
   const replay = await request(reader, openReference);
   const chunk = await request(reader, { ...openReference, id: 'second' });
-  assert.equal(replay.type, 'file_opened');
-  assert.equal(chunk.type, 'file_opened');
-  assert.match(chunk.file_version, /^[0-9a-f]{64}$/);
+  assertOpened(replay);
+  assertOpened(chunk);
   assert.equal(chunk.file_version, replay.file_version);
   await writeFile(`${file}.replacement`, 'new');
   await rename(`${file}.replacement`, file);
+  assert.equal(reader.current(chunk.transfer_id, scope), false);
   assertError(await request(reader, openReference), 'file_changed');
-  assertError(await read(reader, chunk.transfer_id), 'file_changed');
+  assert.deepEqual(await read(reader, chunk.transfer_id), { code: 'file_changed' });
   const changed = await request(reader, { ...openReference, id: 'replaced' });
   assert.equal(changed.byte_length, chunk.byte_length);
   assert.notEqual(changed.file_version, chunk.file_version);
@@ -119,10 +136,10 @@ test('分支失效立即取消正在解析的引用及并发重放，且不影�
   });
   await writeFile(file, 'contents');
   const publication = await request(reader, { type: 'file_open', id: 'publication', publication_id: 'file' });
-  assert.equal(publication.type, 'file_opened');
+  assertOpened(publication);
   const pending = request(reader, openReference);
   const replay = request(reader, openReference);
-  await reader.closeWhere((_scope, source) => source?.kind === 'reference');
+  await reader.closeWhere((_scope, source) => source.kind === 'reference');
   assertError(await pending, 'invalid_transfer');
   assertError(await replay, 'invalid_transfer');
   assert.equal(reader.resourceCount, 2);
@@ -130,7 +147,7 @@ test('分支失效立即取消正在解析的引用及并发重放，且不影�
   await setImmediate();
   assert.equal(reader.resourceCount, 1);
   assert.equal(seen.filter(({ kind }) => kind === 'reference').length, 1);
-  assert.equal((await read(reader, publication.transfer_id)).type, 'file_chunk');
+  assert.equal((await read(reader, publication.transfer_id, 0, 8)).bytes.toString(), 'contents');
 });
 
 test('通道销毁后同标识重开也不能恢复旧传输，Owner 撤销清理其余引用', async (t) => {
@@ -140,16 +157,16 @@ test('通道销毁后同标识重开也不能恢复旧传输，Owner 撤销清�
   const opened = await request(reader, openReference);
   const anotherScope = { ...scope, channelId: 'another' };
   const another = await request(reader, openReference, anotherScope);
-  assert.equal(opened.type, 'file_opened');
-  assert.equal(another.type, 'file_opened');
+  assertOpened(opened);
+  assertOpened(another);
   channelValid = false;
-  const closing = reader.closeWhere((candidate, source) => candidate.channelId === scope.channelId && source?.kind === 'reference');
+  const closing = reader.closeWhere((candidate, source) => candidate.channelId === scope.channelId && source.kind === 'reference');
   channelValid = true;
-  assertError(await read(reader, opened.transfer_id), 'invalid_transfer');
+  assert.deepEqual(await read(reader, opened.transfer_id), { code: 'invalid_transfer' });
   await closing;
   assert.equal(reader.resourceCount, 1);
   await reader.cancelOwner(scope.ownerId);
-  assertError(await read(reader, another.transfer_id, 0, anotherScope), 'invalid_transfer');
+  assert.deepEqual(await read(reader, another.transfer_id, 0, 1, anotherScope), { code: 'invalid_transfer' });
   assert.equal(reader.resourceCount, 0);
 });
 
@@ -168,17 +185,19 @@ test('引用未解析成功不会留下可用传输，同时沿用普通文件�
   assert.equal(seen.length, 3);
 });
 
-test('发布及附件打开后仍在读取时复核各自的来源资格', async (t) => {
+test('发布及已验附件仍在每次读取时复核来源资格', async (t) => {
   let allowed = true;
   const { reader, file } = await fixture(t, {
+    resolve: (sourcePath, source) => ({ sourcePath, ...(source.kind === 'attachment' && { byteLength: 8, sha256: sha256('contents') }) }),
     recheck: async () => { if (!allowed) throw new FileAccessError('not_available'); },
   });
   await writeFile(file, 'contents');
   const publication = await request(reader, { type: 'file_open', id: 'publication', publication_id: 'file' });
   const attachment = await request(reader, { type: 'file_attachment_open', id: 'attachment', attachment_id: 'file' });
-  assert.equal(publication.type, 'file_opened');
-  assert.equal(attachment.type, 'file_opened');
+  assertOpened(publication);
+  assertOpened(attachment);
+  assert.equal((await request(reader, { type: 'file_digest', id: 'digest', transfer_id: attachment.transfer_id })).type, 'file_digest_result');
   allowed = false;
-  assertError(await read(reader, publication.transfer_id), 'not_available');
-  assertError(await read(reader, attachment.transfer_id), 'not_available');
+  assert.deepEqual(await read(reader, publication.transfer_id), { code: 'not_available' });
+  assert.deepEqual(await read(reader, attachment.transfer_id), { code: 'not_available' });
 });

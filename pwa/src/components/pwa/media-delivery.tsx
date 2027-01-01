@@ -1,8 +1,9 @@
-import { createContext, useContext, useLayoutEffect, useState, useSyncExternalStore } from "react";
-import { ActionIcon } from "@mantine/core";
+import { createContext, useContext, useLayoutEffect, useState, useSyncExternalStore, type MouseEvent } from "react";
+import { ActionIcon, Button } from "@mantine/core";
 import { Download, RefreshCw, X } from "lucide-react";
-import { FILE_AUTO_IMAGE_BYTES, type PublishedFileDescriptor } from "@pi-air/protocol/session";
+import { FILE_PREVIEW_MAX_BYTES, FILE_AUTO_IMAGE_BYTES, type PublishedFileDescriptor } from "@pi-air/protocol/session";
 import { useI18n } from "@/lib/i18n";
+import { fileKey, type FileSource, type FileSourceDescriptor } from "@/lib/pwa/file-source";
 import { fileSaveName } from "@/lib/pwa/file-preview";
 import type { MediaAccess } from "@/lib/pwa/media-access";
 import { videoHint } from "@/lib/pwa/video-preview";
@@ -17,6 +18,7 @@ export function mediaInfo(file: PublishedFileDescriptor, state?: PublishedFileVi
   const mime = state?.mimeType ?? file.mime_type;
   const preview = state?.preview;
   if (preview ? preview.kind === "image" : IMAGE_MIME.test(mime)) {
+    if ((state?.byteLength ?? file.byte_length) > FILE_PREVIEW_MAX_BYTES) return null;
     const known = preview?.kind === "image";
     return { kind: "image" as const, manual: (state?.byteLength ?? file.byte_length) > FILE_AUTO_IMAGE_BYTES,
       known, ratio: known ? preview.width / preview.height : 1 };
@@ -79,28 +81,27 @@ export class MediaScope {
     if (files.activeKey === id) files.cancel(id, "card");
     this.changed();
   }
-  async save(files: PublishedFilesView, file: PublishedFileDescriptor) {
-    const id = file.publication_id;
+  async save(files: PublishedFilesView, file: FileSource) {
+    const id = fileKey(file);
     if (this.pending(id) || !files.canFetch || downloadBlocked(files, id)) return;
+    this.markAttempted(id);
+    if (files.download) {
+      // 读者只持预览租约；显式下载始终由来源持有，任一入口都能取消同一任务。
+      await files.download(file, "card").catch(() => undefined);
+      return;
+    }
+    // 只在旧组件替身不提供统一下载时沿用 open；这里不接管浏览器保存。
     const token = files.scopeToken;
     const request = {};
     const current = () => this.saves.get(id) === request && token === files.scopeToken;
     this.saves.set(id, request);
-    this.markAttempted(id);
     this.failures.delete(id);
     this.changed();
     try {
-      await files.open(file, "download");
+      await files.open(file as FileSourceDescriptor, "download");
       if (!current()) return;
       const result = files.getState(id);
       if (result?.phase === "error" && result.error !== "cancelled") this.failures.set(id, result.error ?? "io_error");
-      if (result?.phase !== "ready" || !result.url) return;
-      const link = document.createElement("a");
-      link.download = fileSaveName(result.fileName ?? file.file_name);
-      link.href = result.url;
-      files.pin(id);
-      try { link.click(); }
-      finally { if (token === files.scopeToken) files.unpin(id); }
     } catch {
       if (current()) this.failures.set(id, "io_error");
     } finally {
@@ -138,6 +139,87 @@ export function downloadBlocked(files: PublishedFilesView, id: string) {
   return files.active && (!files.activeKey || files.activeKey !== id && files.activeIntent !== "auto");
 }
 
+export function fileDownloadPending(files: PublishedFilesView, id: string, state: PublishedFileViewState | undefined, scope: MediaScope) {
+  if (!files.download) return scope.pending(id) || files.activeKey === id && files.activeIntent === "download";
+  if (state?.phase !== "opening" && state?.phase !== "reading") return false;
+  return state.intent === "download" || files.activeKey === id && files.activeIntent === "download";
+}
+
+export function fileDownloadError(files: PublishedFilesView, id: string, state: PublishedFileViewState | undefined, scope: MediaScope) {
+  if (state?.phase === "ready") return undefined;
+  if (!files.download && scope.error(id)) return scope.error(id);
+  if (state?.phase === "error" && state.error !== "cancelled" && state.intent === "download") return state.error ?? "io_error";
+}
+
+export function useFileDownloadStatus() {
+  const { t, format } = useI18n();
+  return (state: PublishedFileViewState | undefined, size: number | undefined, pending: boolean) => {
+    switch (state?.intent === "download" ? state.stage : undefined) {
+      case "waiting": return t.files.downloadWaiting;
+      case "reconnecting": return t.files.downloadReconnecting;
+      case "verifying": return t.files.downloadVerifying;
+      case "saving": return t.files.downloadSaving;
+      case "save_ready": return t.files.downloadSaveReady;
+      case "handed_off": return t.files.downloadHandedOff;
+    }
+    if (!pending) return undefined;
+    if (size === undefined) return t.files.fetching;
+    const received = state?.receivedBytes ?? 0;
+    const percent = size > 0 ? Math.min(100, Math.round(received / size * 100)) : 0;
+    return t.files.downloadProgress(format.number(percent), format.number(received), format.number(size));
+  };
+}
+
+export function acceptFileSave(event: MouseEvent<HTMLAnchorElement>, files: PublishedFilesView | null, token: object | undefined, id: string, url: string) {
+  const latest = files?.getState(id);
+  if (!files || token !== files.scopeToken || latest?.phase !== "ready" || latest.url !== url) { event.preventDefault(); return; }
+  files.pin(id);
+  files.handedOff?.(id, url);
+  queueMicrotask(() => { if (token === files.scopeToken) files.unpin(id); });
+}
+
+export function FileDownloadButton({ file, files, name, pending, error, canFetch, className = "pwa-icon-button", named, saveLabel, downloadLabel, describedBy, savedId, saveFromPreview = true }: {
+  file: FileSource; files: PublishedFilesView; name: string; pending: boolean; error?: string; canFetch: boolean;
+  className?: string; named?: boolean; saveLabel?: string; downloadLabel?: string; describedBy?: string; savedId?: string; saveFromPreview?: boolean;
+}) {
+  const { t } = useI18n();
+  const scope = useMediaScope();
+  const id = savedId ?? fileKey(file);
+  const state = files.getState(id);
+  const token = files.scopeToken;
+  const url = state?.phase === "ready" && (saveFromPreview || state.intent === "download") && state.url;
+  const action = pending ? t.common.cancel : url ? saveLabel ?? t.files.save : error ? t.common.retry : downloadLabel ?? t.files.download;
+  const label = named ? `${action} ${name}` : action;
+  const attrs = { className, "aria-label": label, "aria-describedby": describedBy, title: label };
+  if (pending) return <ActionIcon {...attrs} onClick={() => {
+    if (token !== files.scopeToken) return;
+    if (files.download) files.cancel(id, "card");
+    else scope.cancel(files, id);
+  }}><X size={20} aria-hidden="true" /></ActionIcon>;
+  if (url) return <ActionIcon {...attrs} component="a" download={fileSaveName(name)} href={url}
+    onClick={event => acceptFileSave(event, files, token, id, url)}><Download size={20} aria-hidden="true" /></ActionIcon>;
+  if (!canFetch) return null;
+  return <ActionIcon {...attrs} disabled={downloadBlocked(files, id)} onClick={() => {
+    if (files.scopeToken === token) void scope.save(files, file);
+  }}>{error ? <RefreshCw size={20} aria-hidden="true" /> : <Download size={20} aria-hidden="true" />}</ActionIcon>;
+}
+
+export function TemporaryFileRelease({ files, id, inline }: { files: PublishedFilesView; id: string; inline?: boolean }) {
+  const { t } = useI18n();
+  const state = files.getState(id);
+  const { scopeToken } = files;
+  if (!files.releaseTemporary || state?.phase !== "ready" || !state.temporary || !state.url) return null;
+  const url = state.url;
+  const release = () => {
+    if (scopeToken !== files.scopeToken || files.getState(id)?.url !== url) return;
+    files.releaseTemporary?.(id, url);
+  };
+  if (inline) return <span className="pwa-file-release-inline"><span>{t.files.downloadReleaseHint}</span>
+    <button type="button" onClick={release}>{t.files.downloadRelease}</button></span>;
+  return <div className="pwa-file-release"><span>{t.files.downloadReleaseHint}</span>
+    <Button variant="transparent" onClick={release}>{t.files.downloadRelease}</Button></div>;
+}
+
 export function MediaDownload({ file, reader, list }: { file: PublishedFileDescriptor; reader?: boolean; list?: boolean }) {
   const { t } = useI18n();
   const files = usePublishedFilesView();
@@ -146,22 +228,9 @@ export function MediaDownload({ file, reader, list }: { file: PublishedFileDescr
   if (!files || access === "blocked") return null;
   const id = file.publication_id;
   const state = files.getState(id);
-  const name = state?.fileName ?? file.file_name;
-  const token = files.scopeToken;
-  const pending = scope.pending(id);
-  const url = state?.phase === "ready" && state.url;
-  const retry = !url && scope.error(id);
-  const action = pending ? t.common.cancel : retry ? t.common.retry : reader ? t.files.save : t.files.download;
-  const label = list ? `${action} ${name}` : action;
-  const attrs = { className: reader || list ? "pwa-icon-button" : "pwa-published-icon-action", "aria-label": label, title: label };
-  if (pending) return <ActionIcon {...attrs} onClick={() => { if (token === files.scopeToken) scope.cancel(files, id); }}><X size={20} /></ActionIcon>;
-  if (url) return <ActionIcon {...attrs} component="a" download={fileSaveName(name)} href={url} onClick={event => {
-    if (token !== files.scopeToken || files.getState(id)?.url !== url) { event.preventDefault(); return; }
-    files.pin(id);
-    queueMicrotask(() => { if (token === files.scopeToken) files.unpin(id); });
-  }}><Download size={20} /></ActionIcon>;
-  if (access !== "online" || !files.canFetch) return null;
-  return <ActionIcon {...attrs} disabled={downloadBlocked(files, id)} onClick={() => {
-    if (files.scopeToken === token) void scope.save(files, file);
-  }}>{retry ? <RefreshCw size={20} /> : <Download size={20} />}</ActionIcon>;
+  return <FileDownloadButton file={file} files={files} name={state?.fileName ?? file.file_name}
+    pending={fileDownloadPending(files, id, state, scope)} error={fileDownloadError(files, id, state, scope)}
+    canFetch={access === "online" && files.canFetch} named={list} saveLabel={reader || state?.stage ? t.files.save : t.files.download}
+    downloadLabel={reader ? t.files.save : undefined}
+    className={reader || list ? "pwa-icon-button" : "pwa-published-icon-action"} />;
 }

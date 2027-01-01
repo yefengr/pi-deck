@@ -1,5 +1,5 @@
 import {
-  clientFrameSchema, fileChunkFrameSchema, fileErrorFrameSchema, fileOpenedFrameSchema,
+  clientFrameSchema, fileDigestResultFrameSchema, fileErrorFrameSchema, fileOpenedFrameSchema,
   protocolErrorFrameSchema, type ServerFrame,
 } from "@pi-air/protocol/session";
 import { ControlClientError, ControlResponseError } from "../control/control-client";
@@ -9,15 +9,17 @@ import {
 } from "./file-transfer-types";
 
 const REQUEST_TIMEOUT_MS = 15_000;
+const DIGEST_TIMEOUT_MS = 90_000;
 const RETIRED_OPEN_LIMIT = 8;
 const LOCAL_PROTOCOL_ERRORS: Readonly<Record<string, FileTransferErrorCode>> = {
   unsupported_type: "unsupported", invalid_message: "invalid_message", too_large: "too_large", internal_error: "io_error",
 };
 export function isOpenRequest(request: FileTransferRequest): request is FileOpenRequest {
-  return request.type !== "file_read";
+  return request.type !== "file_digest";
 }
 /** 打开回执必须回显同一来源；三类来源互不承认。 */
 function echoesSource(request: FileOpenRequest, opened: FileOpened): boolean {
+  if (request.resume_anchor && request.resume_anchor !== opened.resume_anchor) return false;
   if (request.type === "file_reference_open") {
     return "reference" in opened && opened.reference.event_id === request.reference.event_id
       && opened.reference.block_index === request.reference.block_index && opened.reference.offset === request.reference.offset;
@@ -67,7 +69,7 @@ export class FileTransferRequests {
       return Promise.reject(new FileTransferError("invalid_message"));
     }
     return new Promise((resolve, reject) => {
-      const timer = this.timers.setTimeout(onTimeout, REQUEST_TIMEOUT_MS);
+      const timer = this.timers.setTimeout(onTimeout, isOpenRequest(frame) ? REQUEST_TIMEOUT_MS : DIGEST_TIMEOUT_MS);
       const pending = this.pending = { request: frame, resolve, reject, timer };
       const fail = (error: unknown) => {
         if (this.pending === pending) this.cancel(controlError(error));
@@ -93,7 +95,7 @@ export class FileTransferRequests {
       this.cancel(code);
       return true;
     }
-    if (input.type !== "file_opened" && input.type !== "file_chunk" && input.type !== "file_error") return false;
+    if (input.type !== "file_opened" && input.type !== "file_digest_result" && input.type !== "file_error") return false;
     if (input.target_channel_id !== request.channel_id || input.session_id !== request.session_id) return false;
     if (input.type === "file_error") {
       if (!fileErrorFrameSchema.safeParse(input).success) return false;
@@ -104,8 +106,8 @@ export class FileTransferRequests {
     if (isOpenRequest(request)) {
       if (input.type !== "file_opened" || !fileOpenedFrameSchema.safeParse(input).success
         || !echoesSource(request, input)) return false;
-    } else if (input.type !== "file_chunk" || input.transfer_id !== request.transfer_id
-      || input.offset !== request.offset || !fileChunkFrameSchema.safeParse(input).success) return false;
+    } else if (input.type !== "file_digest_result" || input.transfer_id !== request.transfer_id
+      || !fileDigestResultFrameSchema.safeParse(input).success) return false;
     this.pending = undefined;
     this.timers.clearTimeout(pending.timer);
     pending.resolve(input);

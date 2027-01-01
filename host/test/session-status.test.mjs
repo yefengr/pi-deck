@@ -42,7 +42,7 @@ test('session status pushes model and thinking-only changes without resending id
     sent.push(decodeServerFrameV2(encodeServerFrameV2(frame)));
     return true;
   });
-  binding.subscribe({ protocol_version: 2, type: 'session_status_subscribe', id: 'status-1',
+  binding.subscribe({ protocol_version: 3, type: 'session_status_subscribe', id: 'status-1',
     channel_id: 'viewer', session_id: 'session', leaf_id: 'leaf' });
   assert.equal(sent.length, 1);
   assert.equal(sent[0].in_reply_to, 'status-1');
@@ -68,7 +68,7 @@ test('session status pushes model and thinking-only changes without resending id
   assert.equal(sent.length, 3);
 });
 
-const subscribe = (binding, channel) => binding.subscribe({ protocol_version: 2, type: 'session_status_subscribe',
+const subscribe = (binding, channel) => binding.subscribe({ protocol_version: 3, type: 'session_status_subscribe',
   id: `status-${channel}`, channel_id: channel, session_id: 'session', leaf_id: 'leaf' });
 
 test('切组期间废弃已在读的状态，不采样中间值，切组结束后向原订阅和新订阅发布实际值', async (t) => {
@@ -143,7 +143,7 @@ test('采样丢弃和配置代际变化都会重算；真实读取失败仍报�
 
   service.changed();
   t.mock.timers.tick(500);
-  assert.deepEqual(sent[1], { protocol_version: 2, type: 'protocol_error', target_channel_id: 'viewer',
+  assert.deepEqual(sent[1], { protocol_version: 3, type: 'protocol_error', target_channel_id: 'viewer',
     in_reply_to: 'status-viewer', code: 'internal_error', message: 'Session status is unavailable.' });
   service.changed();
   t.mock.timers.tick(500);

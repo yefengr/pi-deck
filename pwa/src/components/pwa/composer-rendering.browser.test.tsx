@@ -116,7 +116,7 @@ test("attachment snapshots stay stable on unrelated updates and refresh on real 
     expect(attachmentApi.items).toBe(initial);
     flushSync(() => attachmentApi.composer.connect({ deviceId: "device", endpointId: "endpoint", runtimeInstanceId: "runtime", sessionId: "session", leafId: null, selfSenderRef: "self", channelId: "channel" }, frame => {
       if (frame.type === "attachment_capabilities_request") queueMicrotask(() => attachmentApi.composer.receive({
-        protocol_version: 2, type: "attachment_capabilities", in_reply_to: frame.id,
+        protocol_version: 3, type: "attachment_capabilities", in_reply_to: frame.id,
         target_channel_id: frame.channel_id, session_id: frame.session_id, upload_scope: "upload-scope",
         max_file_bytes: ATTACHMENT_MAX_FILE_BYTES, max_message_bytes: ATTACHMENT_MAX_MESSAGE_BYTES,
         max_attachments: ATTACHMENT_MAX_COUNT, chunk_bytes: ATTACHMENT_CHUNK_BYTES, max_in_flight: ATTACHMENT_MAX_IN_FLIGHT,

@@ -1,7 +1,8 @@
 import clip from "@/test/fixtures/320x180.mp4?url";
 import { createRef, useSyncExternalStore } from "react";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { FILE_CHUNK_BYTES, PUBLISHED_FILE_TYPE, type ClientFrame, type ServerFrame } from "@pi-air/protocol/session";
+import { FILE_BLOCK_BYTES } from "@pi-air/protocol/outer";
+import { PUBLISHED_FILE_TYPE, type ClientFrame, type ServerFrame } from "@pi-air/protocol/session";
 import { MessageList } from "@/components/pwa/message-list";
 import { ReaderLayoutContext } from "@/components/pwa/reader-layout";
 import { PublishedFilesProvider } from "@/components/pwa/published-files-context";
@@ -11,7 +12,6 @@ import { writeOriginal } from "./original-cache";
 import { makePwaDeviceId, openPwaDatabase, removePwaDeviceData } from "./db";
 import { FileTransferController } from "./file-transfer";
 import { fileKey, type FileSource } from "./file-source";
-import { attachmentBytesToBase64 } from "./attachment-upload-prepare";
 import { loadOriginal, originalKey, rememberUpload } from "./transfer-original";
 import { FILE_TEXT_RENDER_CHARACTERS } from "./file-preview";
 
@@ -21,11 +21,16 @@ const metadata = { file_name: "notes.txt", mime_type: "text/plain" };
 const publication = { ...metadata, publication_id: "notes", tool_call_id: "publish", byte_length: 5 };
 const controllers: FileTransferController[] = [];
 const frames: ClientFrame[] = [];
+const blocks: Array<{ offset: number; length: number }> = [];
+const fileVersion = "a".repeat(64);
+const resumeAnchor = "12345678-1234-4234-8234-123456789abc";
+const transferId = "transfer";
 const clear = () => removePwaDeviceData(device.deviceId, device.id);
 beforeEach(async () => { await clear(); await (await openPwaDatabase()).devices.put(device); });
 afterEach(async () => {
   controllers.splice(0).forEach(controller => controller.dispose());
   frames.length = 0;
+  blocks.length = 0;
   await clear();
 });
 
@@ -35,27 +40,33 @@ async function payload(text: string) {
   return { bytes, sha256: Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("") };
 }
 
-async function connect(text: string, target = scope, version: string | null = "a".repeat(64)) {
+async function connect(text: string, target = scope, version: string | null = fileVersion) {
   const { bytes, sha256 } = await payload(text);
   const controller = new FileTransferController();
   controllers.push(controller);
   controller.connect(target, frame => {
     frames.push(frame);
-    const base = { protocol_version: 2, in_reply_to: frame.id, target_channel_id: target.channelId, session_id: target.sessionId, transfer_id: "transfer" } as const;
+    const base = { protocol_version: 3, in_reply_to: frame.id, target_channel_id: target.channelId, session_id: target.sessionId, transfer_id: transferId } as const;
     const reply = (message: ServerFrame) => queueMicrotask(() => controller.receive(message));
+    const opened = { ...base, ...metadata, type: "file_opened", file_version: version ?? fileVersion,
+      resume_anchor: resumeAnchor, byte_length: bytes.length, preview: { kind: "text" } } as const;
     if (frame.type === "file_open" || frame.type === "file_attachment_open") {
       const source = frame.type === "file_open" ? { publication_id: frame.publication_id } : { attachment_id: frame.attachment_id };
-      reply({ ...base, ...source, ...metadata, type: "file_opened", byte_length: bytes.length, preview: { kind: "text" } });
+      reply({ ...opened, ...source });
     }
     if (frame.type === "file_reference_open") {
-      if (!version) reply({ protocol_version: 2, in_reply_to: frame.id, target_channel_id: target.channelId, session_id: target.sessionId, type: "file_error", code: "not_available" });
-      else reply({ ...base, ...metadata, type: "file_opened", reference: frame.reference, file_version: version, byte_length: bytes.length, preview: { kind: "text" } });
+      if (!version) reply({ protocol_version: 3, in_reply_to: frame.id, target_channel_id: target.channelId, session_id: target.sessionId, type: "file_error", code: "not_available" });
+      else reply({ ...opened, reference: frame.reference });
     }
-    if (frame.type !== "file_read") return;
-    const chunk = bytes.subarray(frame.offset, frame.offset + FILE_CHUNK_BYTES);
-    reply({ ...base, type: "file_chunk", offset: frame.offset, data_base64: attachmentBytesToBase64(chunk),
-      ...(frame.offset + chunk.length === bytes.length ? { final: true, total_bytes: bytes.length, sha256 } : { final: false }) });
-  }, device.pairedAt);
+    if (frame.type === "file_digest") {
+      reply({ ...base, type: "file_digest_result", file_version: opened.file_version, byte_length: bytes.length, sha256 });
+    }
+  }, device.pairedAt, async (id, offset, length, signal) => {
+    blocks.push({ offset, length });
+    signal.throwIfAborted();
+    expect(id).toBe(transferId);
+    return bytes.subarray(offset, offset + length);
+  });
   return controller;
 }
 
@@ -67,7 +78,8 @@ async function preview(controller: FileTransferController, source: FileSource) {
   return { text: entry!.result!.text, saved: await response.text() };
 }
 
-const reads = () => frames.filter(frame => frame.type === "file_read").length;
+const reads = () => blocks.length;
+const digests = () => frames.filter(frame => frame.type === "file_digest").length;
 
 test("validated empty-MIME upload without a cover opens locally as MP4, including after reload", async () => {
   const original = new File([await (await fetch(clip)).blob()], "clip.mp4");
@@ -132,7 +144,7 @@ test("two cached 40 MiB movies hand off the reader pin before switching or immed
     target.querySelector<HTMLButtonElement>(".pwa-tool-reader-close")!.click();
     await controller.open(sources[0], "download");
     expect(last.paused && !last.hasAttribute("src")).toBe(true);
-    expect(controller.snapshot().files.get("first")?.phase).toBe("ready");
+    expect(controller.snapshot().files.get("first")).toMatchObject({ phase: "ready", receivedBytes: byte_length });
     expect(frames).toEqual([]);
     await screen.unmount();
   } finally { target.remove(); }
@@ -146,6 +158,7 @@ test("a reference always reopens, closes cache hits, and never falls back after 
   await preview(await connect("first"), source);
   expect(frames.filter(frame => frame.type === "file_reference_open")).toHaveLength(3);
   expect(frames.filter(frame => frame.type === "file_close")).toHaveLength(3);
+  expect(digests()).toBe(1);
   expect(reads()).toBe(1);
   const newer = await connect("other", scope, "b".repeat(64));
   expect((await preview(newer, source)).saved).toBe("other");
@@ -155,17 +168,50 @@ test("a reference always reopens, closes cache hits, and never falls back after 
   await denied.open(source, "view");
   expect(denied.snapshot().files.get(fileKey(source))?.phase).toBe("error");
   expect(denied.snapshot().files.get(fileKey(source))?.result).toBeUndefined();
+  expect(digests()).toBe(3);
+  expect(reads()).toBe(3);
+});
+
+test.each([64, 5])('cached audio gets its own playback lease alongside a pending download (budget %i)', async cacheBytes => {
+  const sample = await payload('voice');
+  const file = { ...publication, publication_id: 'audio', file_name: 'clip.wav', mime_type: 'audio/wav' };
+  const stored = await writeOriginal({ ...scope, pairedAt: device.pairedAt }, originalKey(file), {
+    ...file, blob: new Blob([sample.bytes]), sha256: sample.sha256, preview: { kind: 'audio' },
+  });
+  expect(stored).toBeDefined();
+  const controller = new FileTransferController({ cacheBytes });
+  controllers.push(controller);
+  const sent: ClientFrame[] = [];
+  controller.connect(scope, frame => { sent.push(frame); }, device.pairedAt, async () => new Uint8Array(0));
+  const pending = controller.open(publication, 'download');
+  await expect.poll(() => sent[0]?.type).toBe('file_open');
+  controller.receive({ type: 'file_opened', protocol_version: 3, target_channel_id: scope.channelId, in_reply_to: sent[0].id,
+    session_id: scope.sessionId, publication_id: publication.publication_id, transfer_id: transferId, file_version: fileVersion,
+    resume_anchor: resumeAnchor, ...metadata, byte_length: 5, preview: { kind: 'text' } });
+  await expect.poll(() => sent[1]?.type).toBe('file_digest');
+  controller.listen(file);
+  await expect.poll(() => controller.playback(file.publication_id)?.localUrl).toMatch(/^blob:/);
+  const url = controller.playback(file.publication_id)!.localUrl!;
+  expect(await (await fetch(url)).text()).toBe('voice');
+  expect(controller.snapshot().activeKey).toBe(publication.publication_id);
+  expect(sent.map(f => f.type)).toEqual(['file_open', 'file_digest']);
+  controller.stopMedia();
+  expect(controller.snapshot().active).toBe(true);
+  controller.cancel(publication.publication_id, 'card');
+  await pending;
+  expect(sent.map(f => f.type)).toEqual(['file_open', 'file_digest', 'file_close']);
 });
 
 test("a publication pins the first complete original across controllers, including the unrendered tail", async () => {
-  const original = "a".repeat(FILE_TEXT_RENDER_CHARACTERS + 100);
+  const original = "a".repeat(FILE_BLOCK_BYTES + 100);
   const first = await connect(original);
   expect(await preview(first, publication)).toEqual({ text: original.slice(0, FILE_TEXT_RENDER_CHARACTERS), saved: original });
-  expect(reads()).toBe(2);
+  expect(blocks).toEqual([{ offset: 0, length: FILE_BLOCK_BYTES }, { offset: FILE_BLOCK_BYTES, length: 100 }]);
   first.dispose();
   const reopened = await connect("b".repeat(original.length), { ...scope, channelId: "other", runtimeInstanceId: "reopened" });
   expect((await preview(reopened, publication)).saved).toBe(original);
   expect(frames.filter(frame => frame.type === "file_open")).toHaveLength(1);
+  expect(digests()).toBe(1);
   expect(reads()).toBe(2);
   const otherSession = await connect("other", { ...scope, sessionId: "different" });
   expect((await preview(otherSession, publication)).saved).toBe("other");
@@ -213,8 +259,10 @@ test("verified upload originals skip the first fetch; another attachment needs o
   const foreign = { ...attachment, attachment_id: "other" };
   expect((await preview(reopened, foreign)).saved).toBe("local");
   expect((await preview(await connect("wrong"), foreign)).saved).toBe("local");
+  expect(digests()).toBe(1);
   expect(reads()).toBe(1);
   await reopened.open({ ...foreign, sha256: "a".repeat(64) }, "view");
   expect(reopened.snapshot().files.get(fileKey(foreign))?.error).toBe("integrity_mismatch");
-  expect(reads()).toBe(2);
+  expect(digests()).toBe(2);
+  expect(reads()).toBe(1);
 });

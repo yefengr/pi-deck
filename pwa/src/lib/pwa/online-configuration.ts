@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from "@pi-air/protocol/session";
 import type { ProviderBinding, ProviderSelection } from '@pi-air/protocol/control';
 import type { ClientFrame, ServerFrame, SessionStatus, ThinkingLevel, WireModel } from '@pi-air/protocol/session';
 import { sameLaunchModel, type LaunchConfigReply } from './launch-configuration';
@@ -59,6 +60,7 @@ export class OnlineConfiguration {
   get grouping() { return this.op?.write?.action === 'provider_select'; }
   get changing() { return !!(this.choice || this.op?.verify || this.op?.write); }
   get unverified() { return this.unknown; }
+  get readback() { return this.status === 'success' && !this.op && !this.unknown ? this.list : undefined; }
   get view(): OnlineView {
     const models = this.list?.models ?? [];
     const choice = this.choice;
@@ -87,7 +89,7 @@ export class OnlineConfiguration {
     this.reset();
     if (!read) this.lastConflict = undefined;
     this.op = op;
-    const base = { protocol_version: 2 as const, id: op.id, channel_id: scope.channelId, session_id: scope.sessionId, leaf_id: scope.leafId };
+    const base = { protocol_version: WIRE_SESSION_VERSION, id: op.id, channel_id: scope.channelId, session_id: scope.sessionId, leaf_id: scope.leafId };
     let frame: ClientFrame;
     if (read || !write) {
       frame = { ...base, type: 'list_models' };

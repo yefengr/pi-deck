@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { downloadUrl } from "@pi-air/protocol/release";
 import { RELEASE_REPO } from "./repository";
 import { confirmedCacheKey, LEGACY_WINDOW_MESSAGE, RELEASE_SHELL_MESSAGE } from "./resource-paths";
+import { APP_WORKER_ACTIVATE, APP_WORKER_CAPABILITIES, APP_WORKER_PREPARE, APP_WORKER_RESPONSE_MS } from "./worker-update-protocol";
 
 const origin = "http://127.0.0.1:4173";
 const cacheName = "pi-air-release-build-1-checked";
@@ -36,16 +37,19 @@ async function harness() {
     match: async (key: string | Request, options: MultiCacheQueryOptions) =>
       cacheMap.has(options.cacheName!) ? (await open(options.cacheName!)).match(key, options) : undefined,
   });
+  const serviceWorker = { state: "installed" };
   vi.stubGlobal("self", {
     location: { origin },
     clients: { matchAll: clientList, claim },
+    serviceWorker,
+    registration: { waiting: serviceWorker },
     skipWaiting,
     addEventListener: (type: string, listener: (event: Record<string, unknown>) => void) => handlers.set(type, listener),
   });
   await import("./shell-worker");
   const dispatch = async (type: string, properties: Record<string, unknown> = {}) => {
     let result: Promise<Response> | undefined;
-    handlers.get(type)?.({ ...properties, waitUntil: (task: Promise<Response>) => { result = task; },
+    handlers.get(type)?.({ stopImmediatePropagation: vi.fn(), ...properties, waitUntil: (task: Promise<Response>) => { result = task; },
       respondWith: (task: Promise<Response>) => { result = task; } });
     return result;
   };
@@ -70,7 +74,7 @@ describe("versioned shell worker", () => {
     await dispatch("install");
     expect(skipWaiting).not.toHaveBeenCalled();
     await dispatch("activate");
-    expect(claim).toHaveBeenCalledOnce();
+    expect(claim).not.toHaveBeenCalled();
     expect(await (await load("/app/settings?tab=devices", { mode: "navigate" }))?.text()).toBe(shell);
     expect(await load("/app-settings", { mode: "navigate" })).toBeUndefined();
   });
@@ -126,10 +130,50 @@ describe("versioned shell worker", () => {
     await dispatch("message", { ...props, data: { type: LEGACY_WINDOW_MESSAGE } });
     expect(clientList).toHaveBeenCalledWith({ type: "window", includeUncontrolled: true });
     expect(postMessage).toHaveBeenLastCalledWith(true);
-    clientList.mockResolvedValue([page, { id: "legacy", url: `${origin}/app` }]);
+    clientList.mockResolvedValue([page, { ...page, id: "legacy", url: `${origin}/app` }]);
     await dispatch("message", { ...props, data: { type: LEGACY_WINDOW_MESSAGE } });
     expect(postMessage).toHaveBeenLastCalledWith(false);
-    await dispatch("message", { ...props, data: { type: "SKIP_WAITING" } });
+    const stopImmediatePropagation = vi.fn();
+    await dispatch("message", { ...props, stopImmediatePropagation, data: { type: "SKIP_WAITING" } });
+    expect(stopImmediatePropagation).toHaveBeenCalledOnce();
+    expect(skipWaiting).not.toHaveBeenCalled();
+  });
+
+  it("requires the original sole app window again before using a one-shot activation token", async () => {
+    const { dispatch, clientList, skipWaiting } = await harness();
+    const postMessage = vi.fn();
+    const other = { ...page, id: "other" };
+    const send = (type: string, source = page, extra = {}) => dispatch("message", {
+      source, ports: [{ postMessage }], data: { type, ...extra },
+    });
+    const token = () => postMessage.mock.lastCall?.[0];
+    const activate = (value: unknown, source?: typeof page) => send(APP_WORKER_ACTIVATE, source, {
+      token: value, deadline: Date.now() + APP_WORKER_RESPONSE_MS,
+    });
+    await send(APP_WORKER_CAPABILITIES);
+    expect(token()).toEqual({ type: APP_WORKER_CAPABILITIES, media: 1 });
+    clientList.mockResolvedValue([page, other]);
+    await send(APP_WORKER_PREPARE);
+    expect(token()).toBe(false);
+    clientList.mockResolvedValue([page, { ...other, url: `${origin}/not-app` }]);
+    await send(APP_WORKER_PREPARE);
+    const original = token();
+    expect(typeof original).toBe("string");
+    await activate(original, other);
+    expect(token()).toBe(false);
+    clientList.mockResolvedValue([page, other]);
+    await activate(original);
+    expect(token()).toBe(false);
+    expect(skipWaiting).not.toHaveBeenCalled();
+    clientList.mockResolvedValue([page]);
+    await activate(original);
+    expect(token()).toBe(false);
+    await send(APP_WORKER_PREPARE);
+    const fresh = token();
+    await activate(fresh);
+    expect(token()).toBe(true);
+    await activate(fresh);
+    expect(token()).toBe(false);
     expect(skipWaiting).toHaveBeenCalledOnce();
   });
 });

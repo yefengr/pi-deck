@@ -1,13 +1,12 @@
-import { accessSync, constants, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync,
+import { accessSync, constants, linkSync, lstatSync, mkdirSync, readdirSync, readlinkSync,
   realpathSync, statSync, unlinkSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { must } from './air-mac.mjs';
 import { fetchSearch } from './channel-mac-fetch.mjs';
-import { fileSummary, readManifest, SEARCH_TOOLS } from './channel-mac-format.mjs';
+import { fileSummary, readManifest, readVerifiedIndex, SEARCH_TOOLS } from './channel-mac-format.mjs';
 
 const BUDGET = 30_000;
-const MAX_INDEX = 16 * 1024 * 1024;
 const UNSAFE = '搜索工具目录或入口变化';
 const stat = path => lstatSync(path, { throwIfNoEntry: false });
 const real = realpathSync.native;
@@ -78,9 +77,8 @@ function legacyEvidence(ctx, app, name, manifest) {
   must(info?.isFile() && info.uid === ctx.uid && info.dev === ctx.dev && (info.mode & 0o7777) === 0o700, UNSAFE);
   const prior = readManifest(app);
   must(!manifest || isDeepStrictEqual(prior, manifest), UNSAFE);
-  const index = join(app, 'files.json');
-  must(stat(index)?.size <= MAX_INDEX && fileSummary(index).sha256 === prior.files, UNSAFE);
-  const rows = JSON.parse(readFileSync(index, 'utf8')).app.filter(([path]) => path === oldPath(name));
+  const index = readVerifiedIndex(app, prior);
+  const rows = index.app.filter(([path]) => path === oldPath(name));
   must(rows.length === 1 && rows[0][1] === true && rows[0][2] === fileSummary(target).sha256, UNSAFE);
   return { dirs, parents: agentDirs(ctx), link: fingerprint(link), target: fingerprint(info), files: prior.files };
 }

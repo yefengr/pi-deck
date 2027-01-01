@@ -3,7 +3,7 @@ import { actionReply, blockingSessionAction, stopStillPending, reloadBlocksChat,
 import type { TimelineViewItem } from "./timeline-runtime";
 
 const fresh = (): PendingSessionAction => ({ id: "request", sessionId: "source", action: "session_compact", phase: "pending", startedAt: 1 });
-const result = { protocol_version: 2 as const, type: "action_ok" as const, target_channel_id: "channel", in_reply_to: "request", action: "session_compact" as const, phase: "completed" as const };
+const result = { protocol_version: 3 as const, type: "action_ok" as const, target_channel_id: "channel", in_reply_to: "request", action: "session_compact" as const, phase: "completed" as const };
 
 test("mismatched id or action cannot settle a pending operation", () => {
   const pending = fresh();
@@ -70,7 +70,7 @@ function runItem(group: string, end = false): TimelineViewItem {
 const stop: PendingStop = { id: "stop", groupId: "first", sessionId: "session", leafId: "leaf", startedAt: 1, unknown: false };
 
 test("only the same active execution keeps the stop pending, regardless of timeline or background overlap", () => {
-  const background = { type: "execution_state", protocol_version: 2, session_id: "session", leaf_id: "next", background_active: true } as const;
+  const background = { type: "execution_state", protocol_version: 3, session_id: "session", leaf_id: "next", background_active: true } as const;
   const first = { ...background, group_id: "first" };
   expect(stopStillPending(stop, first)).toBe(true);
   expect(stopStillPending(stop, { ...first, background_active: false })).toBe(true);

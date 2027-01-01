@@ -3,7 +3,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import type { AttachmentDescriptor } from "@pi-air/protocol/session";
 import { renderPwa } from "@/test/browser/render";
-import { fileKey, type FileSourceDescriptor } from "@/lib/pwa/file-source";
+import { fileKey, type FileSource, type FileSourceDescriptor } from "@/lib/pwa/file-source";
 import { PublishedFilesProvider, type PublishedFilesView, type PublishedFileViewState } from "./published-files-context";
 import { SentAttachmentCards } from "./sent-attachment-cards";
 import { UserMessage } from "./user-message";
@@ -13,43 +13,46 @@ const archive: AttachmentDescriptor = { attachment_id: "zip-1", file_name: "bund
 const PIXEL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 afterEach(async () => { await page.viewport(1280, 900); });
 
-function Harness({ attachments, canFetch = true, initial = new Map<string, PublishedFileViewState>(), onRead, open }: {
+function Harness({ attachments, canFetch = true, initial = new Map<string, PublishedFileViewState>(), onRead, download }: {
   attachments: AttachmentDescriptor[]; canFetch?: boolean; initial?: Map<string, PublishedFileViewState>;
-  onRead: (file: FileSourceDescriptor, trigger: HTMLButtonElement) => void; open: (file: FileSourceDescriptor, intent: string) => PublishedFileViewState;
+  onRead: (file: FileSourceDescriptor, trigger: HTMLButtonElement) => void; download: (file: FileSource, consumer?: string) => PublishedFileViewState;
 }) {
   const [states, setStates] = useState(initial);
   const [scopeToken] = useState(() => ({}));
   const view: PublishedFilesView = {
     scopeToken, canFetch, active: false, getState: (id) => states.get(id),
-    open: async (file, intent) => {
-      const next = new Map(states);
-      next.set(fileKey(file), open(file, intent));
-      setStates(next);
-      // 真实门面的 getState 读取 controller 的即时快照；点击时捕获的旧门面也要看到结果。
-      states.set(fileKey(file), next.get(fileKey(file))!);
+    open: async () => { throw new Error("Attachment downloads must go through download"); },
+    download: async (file, consumer) => {
+      states.set(fileKey(file), { ...download(file, consumer), intent: "download", stage: "save_ready" });
+      setStates(new Map(states));
     },
     cancel: () => {}, pin: () => {}, unpin: () => {},
   };
   return <PublishedFilesProvider value={view}><div style={{ width: "min(680px, calc(100vw - 32px))", margin: "16px" }}><SentAttachmentCards attachments={attachments} onRead={onRead} /></div></PublishedFilesProvider>;
 }
 
-test("hands off the whole preview card immediately without fetching or saving on the card", async () => {
+test("preview opens the reader without triggering the separate download button", async () => {
   const onRead = vi.fn();
-  const open = vi.fn(() => ({ phase: "ready" as const, receivedBytes: 2048, preview: { kind: "image" as const, width: 1, height: 1 }, url: PIXEL }));
-  const screen = await renderPwa(<Harness attachments={[image]} onRead={onRead} open={open} />);
+  const download = vi.fn(() => ({ phase: "ready" as const, receivedBytes: 2048, preview: { kind: "image" as const, width: 1, height: 1 }, url: PIXEL }));
+  const screen = await renderPwa(<Harness attachments={[image]} onRead={onRead} download={download} />);
   await screen.getByRole("button", { name: "View photo.png" }).click();
-  expect(open).not.toHaveBeenCalled();
+  expect(download).not.toHaveBeenCalled();
   await vi.waitFor(() => expect(onRead).toHaveBeenCalledTimes(1));
   expect(onRead.mock.calls[0][0]).toMatchObject({ attachment_id: "image-1" });
   expect(onRead.mock.calls[0][1]).toBe(document.querySelector(".pwa-attachment-open"));
-  expect(document.querySelector(".pwa-attachment-card a, .pwa-attachment-actions")).toBeNull();
+  const original = screen.getByRole("button", { name: "Download photo.png" });
+  await expect.element(original).toBeVisible();
+  await original.click();
+  expect(download).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ attachment_id: "image-1" }), "card");
+  await expect.element(screen.getByRole("link", { name: "Save photo.png" })).toHaveAttribute("download", "photo.png");
+  expect(onRead).toHaveBeenCalledTimes(1);
   await screen.unmount();
 });
 
-test.each([320, 1440])("keeps 58px cards with 44px targets and only downloads non-previewable files at %i", async (width) => {
+test.each([320, 1440])("keeps 58px cards with 44px targets and no preview for archives at %i", async (width) => {
   await page.viewport(width, 900);
-  const open = vi.fn(() => ({ phase: "ready" as const, receivedBytes: 4096, preview: { kind: "none" as const }, url: "blob:zip" }));
-  const screen = await renderPwa(<Harness attachments={[image, archive]} onRead={vi.fn()} open={open} />);
+  const download = vi.fn(() => ({ phase: "ready" as const, receivedBytes: 4096, preview: { kind: "none" as const }, url: "blob:zip" }));
+  const screen = await renderPwa(<Harness attachments={[image, archive]} onRead={vi.fn()} download={download} />);
   const cards = [...document.querySelectorAll<HTMLElement>(".pwa-attachment-card")];
   for (const card of cards) {
     expect(Math.round(card.getBoundingClientRect().height)).toBe(58);
@@ -60,7 +63,7 @@ test.each([320, 1440])("keeps 58px cards with 44px targets and only downloads no
   }
   expect(cards[1].querySelector(".pwa-attachment-open")).toBeNull();
   await screen.getByRole("button", { name: "Download bundle.zip" }).click();
-  expect(open).toHaveBeenCalledWith(expect.objectContaining({ attachment_id: "zip-1" }), "download");
+  expect(download).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ attachment_id: "zip-1" }), "card");
   await vi.waitFor(() => expect(screen.getByRole("link", { name: "Save bundle.zip" }).element().getAttribute("download")).toBe("bundle.zip"));
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
   await screen.unmount();
@@ -71,7 +74,7 @@ test("shows the upgrade and changed-original failures in the status slot", async
     [fileKey({ ...image }), { phase: "error", receivedBytes: 0, error: "unsupported" }],
     [fileKey({ ...archive }), { phase: "error", receivedBytes: 0, error: "integrity_mismatch" }],
   ]);
-  const screen = await renderPwa(<Harness attachments={[image, archive]} initial={initial} onRead={vi.fn()} open={vi.fn()} />);
+  const screen = await renderPwa(<Harness attachments={[image, archive]} initial={initial} onRead={vi.fn()} download={vi.fn()} />);
   const alerts = [...document.querySelectorAll('[role="alert"]')].map((element) => element.textContent);
   expect(alerts).toEqual(["The original was changed on the computer and can't be fetched."]);
   expect(document.querySelectorAll('.pwa-attachment-card[data-status="failed"]')).toHaveLength(1);

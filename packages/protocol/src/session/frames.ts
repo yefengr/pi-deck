@@ -1,6 +1,6 @@
 import {providerSelectionSchema,providerBindingSchema} from "../control/providers.js";
 import { z } from "zod";
-import { displayNameSchema } from "../outer/fields.js";
+import { displayNameSchema, uuidSchema } from "../outer/fields.js";
 import {
   actionNameSchema,
   byeReasonSchema,
@@ -46,7 +46,6 @@ import {
   ATTACHMENT_MAX_IN_FLIGHT,
   ATTACHMENT_MAX_MESSAGE_BYTES,
   attachmentByteLengthSchema,
-  attachmentChunkDataSchema,
   attachmentDescriptorSchema,
   attachmentFileNameSchema,
   attachmentIdsSchema,
@@ -54,15 +53,13 @@ import {
   attachmentSha256Schema,
 } from "./attachments.js";
 import {
-  FILE_MAX_BYTES,
   canonicalBase64ByteLength,
   fileByteLengthSchema,
-  fileChunkDataSchema,
   fileErrorCodeSchema,
   fileFileNameSchema,
   fileMimeSchema,
-  fileOffsetSchema,
   filePreviewSchema,
+  isPublishedAudioMime,
   fileReferenceSchema,
   fileSha256Schema,
 } from "./files.js";
@@ -77,9 +74,12 @@ const directResponse = { ...protocol, target_channel_id: channelIdSchema };
 const ownerBroadcast = { ...protocol, session_id: idSchema, leaf_id: leafIdSchema };
 const attachmentUploadRequest = { ...protocol, channel_id: channelIdSchema, session_id: idSchema, upload_scope: idSchema };
 const attachmentUploadResponse = { ...directResponse, in_reply_to: idSchema, session_id: idSchema, upload_scope: idSchema };
-// Published-file reads are scoped to channel/session only: they never carry leaf or upload_scope.
-const fileChannelRequest = { ...protocol, channel_id: channelIdSchema, session_id: idSchema };
+// 文件请求只携带通道和会话，不携带 leaf 或 upload_scope。
+const fileChannelRequest = { ...protocol, id: idSchema, channel_id: channelIdSchema, session_id: idSchema };
+const fileOpenRequest = { ...fileChannelRequest, resume_anchor: uuidSchema.optional() };
+const fileTransferRequest = { ...fileChannelRequest, transfer_id: idSchema };
 const fileResponse = { ...directResponse, in_reply_to: idSchema, session_id: idSchema };
+const fileTransferResponse = { ...fileResponse, transfer_id: idSchema };
 const safeOffsetSchema = z.number().int().nonnegative().finite().max(Number.MAX_SAFE_INTEGER);
 
 const modelTarget = { provider: idSchema, model_id: idSchema };
@@ -121,19 +121,18 @@ export const approveToolFrameSchema = strictObject({ ...protocol, type: z.litera
 
 export const attachmentCapabilitiesRequestFrameSchema = strictObject({ ...protocol, type: z.literal("attachment_capabilities_request"), id: idSchema, ...channelRequest });
 export const attachmentBeginFrameSchema = strictObject({ ...protocol, type: z.literal("attachment_begin"), id: idSchema, ...attachmentUploadRequest, upload_id: idSchema, file_name: attachmentFileNameSchema, mime_type: imageMimeSchema, byte_length: attachmentByteLengthSchema, sha256: attachmentSha256Schema, preview: attachmentPreviewSchema.optional() });
-export const attachmentChunkFrameSchema = strictObject({ ...protocol, type: z.literal("attachment_chunk"), id: idSchema, ...attachmentUploadRequest, upload_id: idSchema, offset: safeOffsetSchema, data_base64: attachmentChunkDataSchema });
 export const attachmentFinishFrameSchema = strictObject({ ...protocol, type: z.literal("attachment_finish"), id: idSchema, ...attachmentUploadRequest, upload_id: idSchema });
 export const attachmentStatusRequestFrameSchema = strictObject({ ...protocol, type: z.literal("attachment_status_request"), id: idSchema, ...attachmentUploadRequest, upload_id: idSchema });
 export const attachmentCancelFrameSchema = strictObject({ ...protocol, type: z.literal("attachment_cancel"), id: idSchema, ...attachmentUploadRequest, upload_id: idSchema });
 
 export const attachmentDiscardFrameSchema = strictObject({ ...protocol, type: z.literal("attachment_discard"), id: idSchema, ...attachmentUploadRequest, attachment_id: idSchema });
 
-export const fileOpenFrameSchema = strictObject({ ...fileChannelRequest, type: z.literal("file_open"), id: idSchema, publication_id: idSchema });
+export const fileOpenFrameSchema = strictObject({ ...fileOpenRequest, type: z.literal("file_open"), publication_id: idSchema });
 /** Opens a sent attachment original; the id is only a lookup key, never a path component. */
-export const fileAttachmentOpenFrameSchema = strictObject({ ...fileChannelRequest, type: z.literal("file_attachment_open"), id: idSchema, attachment_id: idSchema });
-export const fileReferenceOpenFrameSchema = strictObject({ ...fileChannelRequest, type: z.literal("file_reference_open"), id: idSchema, reference: fileReferenceSchema });
-export const fileReadFrameSchema = strictObject({ ...fileChannelRequest, type: z.literal("file_read"), id: idSchema, transfer_id: idSchema, offset: fileOffsetSchema });
-export const fileCloseFrameSchema = strictObject({ ...fileChannelRequest, type: z.literal("file_close"), id: idSchema, transfer_id: idSchema });
+export const fileAttachmentOpenFrameSchema = strictObject({ ...fileOpenRequest, type: z.literal("file_attachment_open"), attachment_id: idSchema });
+export const fileReferenceOpenFrameSchema = strictObject({ ...fileOpenRequest, type: z.literal("file_reference_open"), reference: fileReferenceSchema });
+export const fileDigestFrameSchema = strictObject({ ...fileTransferRequest, type: z.literal("file_digest") });
+export const fileCloseFrameSchema = strictObject({ ...fileTransferRequest, type: z.literal("file_close") });
 
 const executionState = { group_id: idSchema.optional(), background_active: z.boolean() };
 export const executionStateFrameSchema = strictObject({ ...ownerBroadcast, type: z.literal("execution_state"), ...executionState });
@@ -276,9 +275,10 @@ export const attachmentErrorFrameSchema = strictObject({ ...attachmentUploadResp
 });
 
 const fileOpenedFields = {
-  ...fileResponse,
+  ...fileTransferResponse,
   type: z.literal("file_opened"),
-  transfer_id: idSchema,
+  resume_anchor: uuidSchema,
+  file_version: fileSha256Schema,
   file_name: fileFileNameSchema,
   mime_type: fileMimeSchema,
   byte_length: fileByteLengthSchema,
@@ -288,41 +288,18 @@ const fileOpenedFields = {
 export const fileOpenedFrameSchema = z.union([
   strictObject({ ...fileOpenedFields, publication_id: idSchema }),
   strictObject({ ...fileOpenedFields, attachment_id: idSchema }),
-  strictObject({ ...fileOpenedFields, reference: fileReferenceSchema, file_version: z.string().regex(/^[0-9a-f]{64}$/) }),
-]).refine(frame => frame.preview.kind !== "video" || frame.mime_type === "video/mp4", { path: ["preview"] });
+  strictObject({ ...fileOpenedFields, reference: fileReferenceSchema }),
+]).refine(frame => frame.preview.kind !== "video" || frame.mime_type === "video/mp4", { path: ["preview"] })
+  .refine(frame => frame.preview.kind !== 'audio' || 'publication_id' in frame && isPublishedAudioMime(frame.mime_type), { path: ['preview'] });
 
-const fileChunkFields = {
-  ...fileResponse,
-  type: z.literal("file_chunk"),
-  transfer_id: idSchema,
-  offset: fileOffsetSchema,
-};
-/** Final chunks carry the transfer digest; only a zero-length file has an empty final chunk. */
-export const fileChunkFrameSchema = z.union([
-  strictObject({ ...fileChunkFields, data_base64: fileChunkDataSchema, final: z.literal(false) }),
-  strictObject({ ...fileChunkFields, data_base64: fileChunkDataSchema, final: z.literal(true), total_bytes: fileByteLengthSchema, sha256: fileSha256Schema }),
-]).superRefine((frame, ctx) => {
-  const decoded = canonicalBase64ByteLength(frame.data_base64);
-  if (decoded === null) {
-    ctx.addIssue({ code: "custom", path: ["data_base64"], message: "data_base64 must be canonical Base64" });
-    return;
-  }
-  if (frame.final) {
-    if (decoded === 0 && (frame.offset !== 0 || frame.total_bytes !== 0)) {
-      ctx.addIssue({ code: "custom", path: ["data_base64"], message: "empty final chunk requires offset 0 and total_bytes 0" });
-    }
-    if (frame.offset + decoded !== frame.total_bytes) {
-      ctx.addIssue({ code: "custom", path: ["total_bytes"], message: "final chunk must end at total_bytes" });
-    }
-  } else if (decoded < 1) {
-    ctx.addIssue({ code: "custom", path: ["data_base64"], message: "non-final chunk data must be at least 1 byte" });
-  }
-  if (frame.offset + decoded > FILE_MAX_BYTES) {
-    ctx.addIssue({ code: "custom", path: ["offset"], message: `chunk must not exceed ${FILE_MAX_BYTES} bytes` });
-  }
+export const fileDigestResultFrameSchema = strictObject({
+  ...fileTransferResponse,
+  type: z.literal("file_digest_result"),
+  file_version: fileSha256Schema,
+  byte_length: fileByteLengthSchema,
+  sha256: fileSha256Schema,
 });
-
-export const fileClosedFrameSchema = strictObject({ ...fileResponse, type: z.literal("file_closed"), transfer_id: idSchema });
+export const fileClosedFrameSchema = strictObject({ ...fileTransferResponse, type: z.literal("file_closed") });
 export const fileErrorFrameSchema = strictObject({ ...fileResponse, type: z.literal("file_error"), transfer_id: idSchema.optional(), code: fileErrorCodeSchema });
 
 export const toolDetailsOpenFrameSchema = strictObject({ ...channelRequest, type: z.literal("tool_details_open"), id: idSchema, group_id: idSchema, tool_ref: toolRefSchema });
@@ -345,8 +322,8 @@ export const sessionStatusFrameSchema = strictObject({
   subscription_id: idSchema, in_reply_to: idSchema.optional(), status: sessionStatusSchema,
 }).refine((frame) => frame.in_reply_to === undefined || frame.in_reply_to === frame.subscription_id, { path: ["in_reply_to"], message: "must match subscription_id" });
 
-export const clientFrameSchema = z.union([sessionHelloFrameSchema, extensionInfoRequestFrameSchema, userMessageFrameSchema, userMessageStatusRequestFrameSchema, userMessageObservedFrameSchema, sessionSyncFrameSchema, pingFrameSchema, cancelFrameSchema, sessionCompactFrameSchema, sessionNameSetFrameSchema, sessionReloadFrameSchema, sessionMessageWithdrawFrameSchema, modelSetFrameSchema, strictObject({...protocol,type:z.literal("provider_select"),id:idSchema,...channelRequest,provider_selection:providerSelectionSchema}), thinkingSetFrameSchema, listModelsFrameSchema, listCommandsFrameSchema, queuedMessageSetFrameSchema, queuedMessageClearFrameSchema, queuedMessageSteerFrameSchema, approveToolFrameSchema, attachmentCapabilitiesRequestFrameSchema, attachmentBeginFrameSchema, attachmentChunkFrameSchema, attachmentFinishFrameSchema, attachmentStatusRequestFrameSchema, attachmentCancelFrameSchema, attachmentDiscardFrameSchema, fileOpenFrameSchema, fileAttachmentOpenFrameSchema, fileReferenceOpenFrameSchema, fileReadFrameSchema, fileCloseFrameSchema, toolDetailsOpenFrameSchema, toolDetailsCloseFrameSchema, sessionStatusSubscribeFrameSchema, retrySubscribeFrameSchema, retryCancelFrameSchema]);
-export const serverFrameSchema = z.union([sessionReadyFrameSchema, executionStateFrameSchema, sessionNameChangedFrameSchema, sessionReloadedFrameSchema, workspaceSwitchFrameSchema, extensionInfoFrameSchema, userMessageStartedFrameSchema, userMessageStatusFrameSchema, timelineEventFrameSchema, timelinePartialFrameSchema, timelineEventFragmentFrameSchema, sessionHistoryChunkFrameSchema, protocolErrorFrameSchema, resetFrameSchema, pongFrameSchema, cancelledFrameSchema, actionOkFrameSchema, actionErrorFrameSchema, compactionActivityFrameSchema, modelsListFrameSchema, commandsListFrameSchema, queuedMessageStateFrameSchema, queuedMessageResultFrameSchema, byeFrameSchema, attachmentCapabilitiesFrameSchema, attachmentStateFrameSchema, attachmentErrorFrameSchema, attachmentDiscardedFrameSchema, fileOpenedFrameSchema, fileChunkFrameSchema, fileClosedFrameSchema, fileErrorFrameSchema, toolDetailsChunkFrameSchema, toolDetailsErrorFrameSchema, sessionStatusFrameSchema, retryStateFrameSchema, retryCancelResultFrameSchema]);
+export const clientFrameSchema = z.union([sessionHelloFrameSchema, extensionInfoRequestFrameSchema, userMessageFrameSchema, userMessageStatusRequestFrameSchema, userMessageObservedFrameSchema, sessionSyncFrameSchema, pingFrameSchema, cancelFrameSchema, sessionCompactFrameSchema, sessionNameSetFrameSchema, sessionReloadFrameSchema, sessionMessageWithdrawFrameSchema, modelSetFrameSchema, strictObject({...protocol,type:z.literal("provider_select"),id:idSchema,...channelRequest,provider_selection:providerSelectionSchema}), thinkingSetFrameSchema, listModelsFrameSchema, listCommandsFrameSchema, queuedMessageSetFrameSchema, queuedMessageClearFrameSchema, queuedMessageSteerFrameSchema, approveToolFrameSchema, attachmentCapabilitiesRequestFrameSchema, attachmentBeginFrameSchema, attachmentFinishFrameSchema, attachmentStatusRequestFrameSchema, attachmentCancelFrameSchema, attachmentDiscardFrameSchema, fileOpenFrameSchema, fileAttachmentOpenFrameSchema, fileReferenceOpenFrameSchema, fileDigestFrameSchema, fileCloseFrameSchema, toolDetailsOpenFrameSchema, toolDetailsCloseFrameSchema, sessionStatusSubscribeFrameSchema, retrySubscribeFrameSchema, retryCancelFrameSchema]);
+export const serverFrameSchema = z.union([sessionReadyFrameSchema, executionStateFrameSchema, sessionNameChangedFrameSchema, sessionReloadedFrameSchema, workspaceSwitchFrameSchema, extensionInfoFrameSchema, userMessageStartedFrameSchema, userMessageStatusFrameSchema, timelineEventFrameSchema, timelinePartialFrameSchema, timelineEventFragmentFrameSchema, sessionHistoryChunkFrameSchema, protocolErrorFrameSchema, resetFrameSchema, pongFrameSchema, cancelledFrameSchema, actionOkFrameSchema, actionErrorFrameSchema, compactionActivityFrameSchema, modelsListFrameSchema, commandsListFrameSchema, queuedMessageStateFrameSchema, queuedMessageResultFrameSchema, byeFrameSchema, attachmentCapabilitiesFrameSchema, attachmentStateFrameSchema, attachmentErrorFrameSchema, attachmentDiscardedFrameSchema, fileOpenedFrameSchema, fileDigestResultFrameSchema, fileClosedFrameSchema, fileErrorFrameSchema, toolDetailsChunkFrameSchema, toolDetailsErrorFrameSchema, sessionStatusFrameSchema, retryStateFrameSchema, retryCancelResultFrameSchema]);
 
 export const ClientFrameSchema = clientFrameSchema;
 export const ServerFrameSchema = serverFrameSchema;

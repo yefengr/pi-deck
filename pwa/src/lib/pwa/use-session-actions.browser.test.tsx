@@ -18,7 +18,7 @@ afterEach(() => vi.useRealTimers());
 test("compaction settles only its correlated final receipt and ignores duplicates", async () => {
   let actions!: Actions;
   const screen = await renderPwa(<Harness expose={value => { actions = value; }} />);
-  const result = { protocol_version: 2 as const, type: "action_ok" as const, target_channel_id: "channel", in_reply_to: "compact", action: "session_compact" as const, phase: "completed" as const };
+  const result = { protocol_version: 3 as const, type: "action_ok" as const, target_channel_id: "channel", in_reply_to: "compact", action: "session_compact" as const, phase: "completed" as const };
   try {
     actions.setPendingAction({ id: "compact", sessionId: "source", action: "session_compact", phase: "pending", startedAt: Date.now() });
     actions.receiveAction({ ...result, in_reply_to: "other" });
@@ -42,7 +42,7 @@ test("accepted reload keeps its original confirmation deadline", async () => {
     actions.setPendingAction({ id: "reload", sessionId: "source", action: "session_reload", phase: "pending", startedAt });
     await expect.element(hint).toBeVisible();
     await vi.advanceTimersByTimeAsync(OPERATION_CONFIRMATION_TIMEOUT_MS - 500);
-    actions.receiveAction({ protocol_version: 2, type: "action_ok", target_channel_id: "channel", in_reply_to: "reload", action: "session_reload", session_id: "source", phase: "accepted" });
+    actions.receiveAction({ protocol_version: 3, type: "action_ok", target_channel_id: "channel", in_reply_to: "reload", action: "session_reload", session_id: "source", phase: "accepted" });
     expect(actions.pendingActionRef.current).toMatchObject({ phase: "accepted", startedAt });
     await vi.advanceTimersByTimeAsync(500);
     await expect.element(screen.getByTestId("action")).toHaveTextContent("unknown");
@@ -97,7 +97,7 @@ test("disconnect marks pending operations unknown; explicit scope reset rejects 
     expect(actions.pendingActionRef.current).toMatchObject({ phase: "unknown", sessionId: "session" });
     expect(actions.stopRequestRef.current?.unknown).toBe(true);
     actions.resetActions();
-    actions.receiveAction({ protocol_version: 2, type: "action_ok", target_channel_id: "channel", in_reply_to: "compact", action: "session_compact", phase: "completed" });
+    actions.receiveAction({ protocol_version: 3, type: "action_ok", target_channel_id: "channel", in_reply_to: "compact", action: "session_compact", phase: "completed" });
     await expect.element(screen.getByTestId("action")).toHaveTextContent("none");
     await expect.element(screen.getByTestId("stop")).toHaveTextContent("none");
     expect(actions.pendingActionRef.current).toBeNull();

@@ -8,12 +8,13 @@ type Selection = { file: PublishedFileDescriptor; activated: boolean; first: boo
 type Lease = { files: PublishedFilesView; scope: object; id: string; pinned: boolean };
 
 export function mediaVideoUrl(state: PublishedFileViewState | undefined) {
+  if (state?.stream) return state.stream.playback?.url;
   return state?.phase === "ready" && state.preview?.kind === "video" && state.mimeType === "video/mp4" ? state.url : undefined;
 }
 
 function available(files: PublishedFilesView, id: string, access: ReturnType<typeof useMediaAccess>) {
   const state = files.getState(id);
-  return access === "retained" && state?.phase !== "ready" ? undefined : state;
+  return access === "retained" && state?.phase !== "ready" && !state?.stream ? undefined : state;
 }
 
 function hold(lease: Lease) {
@@ -78,7 +79,7 @@ export function useMediaReader(initial: PublishedFileDescriptor, media: readonly
     if (valid && !closing && !dismissed) return;
     const previous = lease.current;
     // 就绪原件仍在绘制回源动画，卸载时再解锁。未完成的读取应立即退订。
-    if (valid && previous?.files.getState(previous.id)?.phase === "ready") return;
+    if (valid && previous?.files.getState(previous.id)?.phase === "ready" && !previous.files.getState(previous.id)?.stream) return;
     lease.current = null;
     release(previous);
   }, [valid, closing, dismissed]);
@@ -88,11 +89,14 @@ export function useMediaReader(initial: PublishedFileDescriptor, media: readonly
     if (!previous) return;
     unhold(previous);
     // StrictMode 会在同一轮重新接管首次 view；真实卸载才撤销 reader 消费。
-    queueMicrotask(() => { if (!lease.current && previous.files.getState(previous.id)?.phase !== "ready") cancel(previous); });
+    queueMicrotask(() => {
+      const state = previous.files.getState(previous.id);
+      if (!lease.current && (state?.stream || state?.phase !== 'ready')) cancel(previous);
+    });
   }, []);
 
   // 失联后未就绪的视频必须再次主动播放，不能由后来的下载或重连自动挂载播放器。
-  if (selection.activated && !closing && !dismissed && (!canFetch && state?.phase !== "ready"
+  if (selection.activated && !closing && !dismissed && !state?.stream && (!canFetch && state?.phase !== "ready"
     || state?.phase === "error" || state?.preview && info?.kind !== "video")) {
     setSelection({ ...selection, activated: false });
   }
@@ -145,6 +149,8 @@ export function useMediaReader(initial: PublishedFileDescriptor, media: readonly
   const dismiss = () => {
     if (dismissedNow.current) return;
     dismissedNow.current = true;
+    // 视频关闭后立即停播，退场只用封面；同步交还预算给同一轮点击的下载。
+    if (info?.kind === "video" && lease.current) unhold(lease.current);
     setDismissed(true);
     setExitState(state);
   };

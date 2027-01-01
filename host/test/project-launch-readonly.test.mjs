@@ -113,7 +113,7 @@ for (const existingAuth of [true, false]) {
     let responses;
     try {
       responses = await Promise.all(['inspect_project_launch', 'list_project_models', 'list_project_commands'].map((type) => inspector.execute({
-        type, project_id, control_version: 2, request_id: 'readonly', channel_id: 'readonly',
+        type, project_id, control_version: 3, request_id: 'readonly', channel_id: 'readonly',
       })));
     } finally {
       assert.equal(fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8') : '', '', '子进程不应尝试任何被拦截的操作');

@@ -8,7 +8,7 @@ const scope: TimelineScope = { deviceId: "device", endpointId: "endpoint", runti
 const pending: TimelinePending = { kind: "pending", id: "draft", clientRequestId: "draft", requestId: "send", text: "Hello", createdAt: 1, delivery: "pending" };
 const turn = { session_id: scope.sessionId, leaf_id: null, group_id: "turn" };
 const formal = { ...turn, event_id: "output", event_seq: 2, timestamp: 1 };
-const partial = { ...turn, protocol_version: 2, type: "timeline_partial", partial_id: "output", status: "running" } as const;
+const partial = { ...turn, protocol_version: 3, type: "timeline_partial", partial_id: "output", status: "running" } as const;
 
 async function mount() {
   let state!: ReturnType<typeof useFirstOutput>;

@@ -21,7 +21,7 @@ const toolEvent = (id: string, group = "g1", status: "complete" | "error" = "com
 const tool = (id: string, group = "g1", status: "complete" | "error" = "complete"): TimelineViewItem => ({ kind: "event", event: toolEvent(id, group, status) });
 const runningTool = (id: string, group = "g1"): TimelineViewItem => ({
   kind: "partial", createdAt: 0,
-  partial: { protocol_version: 2, type: "timeline_partial", ...scope, group_id: group, partial_id: `tool:${id}`, kind: "tool",
+  partial: { protocol_version: 3, type: "timeline_partial", ...scope, group_id: group, partial_id: `tool:${id}`, kind: "tool",
     tool_call_id: id, tool: "bash", args: { command: id }, status: "running" } satisfies ToolPartial,
 });
 const thinkingEvent = (id: string, group = "g1", text = `Think ${id}`): Extract<TimelineEvent, { kind: "assistant" }> => ({

@@ -6,12 +6,13 @@ import { z } from 'zod';
 import type { AgentSession, AgentSessionRuntime } from '@earendil-works/pi-coding-agent';
 import { displayNameSchema, identitySchema } from '@pi-air/protocol/outer';
 import { encodeServerFrameV2, type ServerFrame } from '@pi-air/protocol/session';
-import { delegationSchema, idleLockSchema, idleReleaseSchema, resourceSnapshotRequestSchema, SESSION_BYTES, worktreeTaskSchema,
-  type ParentMessage, type WorkerMessage } from '../daemon/supervisor-ipc.js';
+import { delegationSchema, idleLockSchema, idleReleaseSchema, ownsUploadBytes, parentTaskSchema, resourceSnapshotRequestSchema,
+  SESSION_BYTES, revokeSchema, worktreeTaskSchema, type ParentMessage, type ParentTask, type UploadChunk, type WorkerMessage } from '../daemon/supervisor-ipc.js';
 import { environmentQuery, type EnvironmentQuery } from '../environment-ipc.js';
 import { environmentReport } from './environment-report.js';
 import { initializeEnvironment, ShellInitError } from './login-environment.js';
 import { idleSnapshot, pristineLeaf, SessionIdle, sessionWork } from './session-idle.js';
+import { attachmentError, isAttachmentFrame } from './session-resources.js';
 import { parseSessionCreatedAt } from '../daemon/session-header.js';
 import { managers, bindRuntime, createRuntime, matchesDelegation, MissingCredentials, planSession, type Sdk, type WorkerInit } from './runtime.js';
 import { decodeSession, executeSession, sessionError } from './session.js';
@@ -26,8 +27,7 @@ import { QUOTA_AUTH_THREAD, runQuotaAuthThread } from './provider-quota-auth.js'
 
 const pathname = z.string().min(1).max(4096);
 const token = z.string().min(1).max(96);
-const ownerId = z.string().length(44);
-const ipc = z.discriminatedUnion('type', [
+const ipc = z.union([z.discriminatedUnion('type', [
   idleLockSchema, idleReleaseSchema, resourceSnapshotRequestSchema, environmentQuery,
   z.strictObject({ type: z.literal('init'), dev: token, ino: token, modelChoice: projectModelChoiceSchema.optional(), providerSelection: providerSelectionSchema.optional(), cwd: pathname, agentDir: pathname, sessionId: z.uuid(), sessionPath: pathname.optional(),
     delegation: delegationSchema.optional() }),
@@ -35,20 +35,18 @@ const ipc = z.discriminatedUnion('type', [
     details: z.record(z.string(), z.unknown()).optional() }),
   z.strictObject({ type: z.literal('worktree_prompt'), id: z.uuid(), ownerId: identitySchema, sessionId: z.uuid(), task: worktreeTaskSchema, sessionName: displayNameSchema.optional() }),
   z.strictObject({ type: z.literal('grant'), sessionPath: pathname }),
-  z.strictObject({ type: z.literal('task'), id: token, ownerId, ct: z.string().min(1).max(SESSION_BYTES), trafficClass: z.enum(['normal', 'bulk']) }),
   z.strictObject({ type: z.literal('permit'), id: token, allowed: z.boolean() }),
   z.strictObject({ type: z.literal('output_ack'), id: token, seq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), accepted: z.boolean() }),
   z.strictObject({ type: z.literal('push_ack'), id: token, accepted: z.boolean() }),
   z.strictObject({ type: z.literal('turn_permit'), id: token, allowed: z.boolean() }),
   z.strictObject({ type: z.literal('workspace_grant'), id: token, allowed: z.boolean(), sessionId: z.string().uuid().optional(),
     cwd: pathname.optional(), workspaceName: displayNameSchema.optional(), code: z.enum(['unavailable', 'occupied', 'denied']).optional() }),
-  z.strictObject({ type: z.literal('revoke'), ownerId }),
+  revokeSchema,
   z.strictObject({ type: z.literal('stop') }),
-]);
-type Task = Extract<z.infer<typeof ipc>, { type: 'task' }>;
+]), parentTaskSchema]);
 const OUTPUT_ACK_TIMEOUT_MS = 3_000;
 const STREAMED = new Set(['session_sync', 'user_message_observed', 'session_status_subscribe', 'queued_message_steer']);
-type Active = { task: Task; cancelled: boolean; unsupportedUi: boolean; run?: Promise<void>;
+type Active = { task: ParentTask; cancelled: boolean; unsupportedUi: boolean; run?: Promise<void>;
   outputSeq: number; output?: { seq: number; complete: (accepted: boolean) => void };
   sdkOwned?: boolean };
 
@@ -57,6 +55,7 @@ class Worker {
   private leasedPath?: string;
   private conversation?: WorkerConversation;
   private idle?: SessionIdle;
+  private readonly revoked = new Map<string, number>();
   private readonly pushes = new PushQueue((message) => this.send(message));
   private readonly workspace = new WorkspaceLifecycle({
     current: () => this.ready && !this.stopping && this.runtime && this.conversation
@@ -142,9 +141,7 @@ class Worker {
         return;
       }
       case 'task':
-        if (!this.ready || this.idle?.locked || this.active || Buffer.byteLength(msg.ct) > SESSION_BYTES) { void this.send({ type: 'result', id: msg.id }); return; }
-        this.active = { task: msg, cancelled: false, unsupportedUi: false, outputSeq: 0 };
-        void this.send({ type: 'admit', id: msg.id });
+        this.acceptTask(msg);
         return;
       case 'permit': {
         const active = this.active;
@@ -164,15 +161,30 @@ class Worker {
         if (this.turn?.id === msg.id) this.turn.finishPermit?.(msg.allowed);
         return;
       case 'revoke':
-        this.pushes.cancel(msg.ownerId);
-        // 撤权只关闭来源端输出；已交接的轮次与受管工具仍由 Host 控制。
-        if (this.turn?.owner === msg.ownerId) this.turn.outputClosed = true;
-        this.workspace.unsubscribe(msg.ownerId);
-        this.conversation?.revoke(msg.ownerId);
-        if (this.active?.task.ownerId === msg.ownerId) this.cancel(this.active);
+        if ((this.revoked.get(msg.ownerId) ?? 0) < msg.serial) {
+          this.pushes.cancel(msg.ownerId);
+          // 撤权只关闭来源端输出；已交接的轮次与受管工具仍由 Host 控制。
+          if (this.turn?.owner === msg.ownerId) this.turn.outputClosed = true;
+          this.workspace.unsubscribe(msg.ownerId);
+          this.conversation?.revoke(msg.ownerId);
+          if (this.active?.task.ownerId === msg.ownerId) this.cancel(this.active);
+          this.revoked.set(msg.ownerId, msg.serial);
+        }
+        void this.send({ type: 'revoke_ack', ownerId: msg.ownerId, serial: msg.serial });
         return;
       case 'stop': void this.stop();
     }
+  }
+
+  private acceptTask(task: ParentTask): void {
+    if (!this.ready || this.idle?.locked || this.active || ('ct' in task && Buffer.byteLength(task.ct) > SESSION_BYTES)) {
+      void this.send({ type: 'result', id: task.id });
+      return;
+    }
+    // Node advanced 可能把解码后的视图放在 IPC 缓冲内；进入业务前只保留声明的块。
+    if ('upload' in task && !ownsUploadBytes(task.upload.bytes)) task.upload.bytes = new Uint8Array(task.upload.bytes);
+    this.active = { task, cancelled: false, unsupportedUi: false, outputSeq: 0 };
+    void this.send({ type: 'admit', id: task.id });
   }
 
   private async inspect(query: EnvironmentQuery): Promise<void> {
@@ -285,8 +297,13 @@ class Worker {
     let ct: string | undefined;
     let finishConfigurationChange: (() => void) | undefined;
     try {
-      const frame = decodeSession(active.task.ct);
       if (!this.runtime || this.stopping || active.cancelled) return;
+      if ('upload' in active.task) {
+        const reply = await this.executeUpload(active.task.upload, active.task.ownerId);
+        if (reply && !active.cancelled && !this.stopping) ct = Buffer.from(encodeServerFrameV2(reply)).toString('base64');
+        return;
+      }
+      const frame = decodeSession(active.task.ct);
       if (sessionWork(frame)) this.idle?.changed();
       const conversation = this.conversation;
       const owner = active.task.ownerId;
@@ -304,7 +321,8 @@ class Worker {
           result = frame.type === 'user_message'
             ? { ...conversation!.replyScope(frame), type: 'user_message_status', session_id: frame.session_id, leaf_id: frame.leaf_id,
                 client_request_id: frame.client_request_id, status: 'rejected', code: 'unavailable', retryable: true }
-            : sessionError(frame, 'reset_required', '工作区正在切换');
+            : isAttachmentFrame(frame) && 'upload_scope' in frame ? attachmentError(frame, 'busy', true)
+              : sessionError(frame, 'reset_required', '工作区正在切换');
         } else result = await conversation?.handle(frame, owner, emit);
         if (!result && (!advanced || !STREAMED.has(frame.type))) {
           const runtime = this.runtime;
@@ -321,20 +339,36 @@ class Worker {
             result = await executeSession(runtime, frame, owner, advanced && 'leaf_id' in frame ? frame.leaf_id : null, advanced);
           }
         }
-      } catch { result = sessionError(frame, 'internal_error', '会话操作未完成'); }
+      } catch {
+        result = isAttachmentFrame(frame) && 'upload_scope' in frame ? attachmentError(frame, 'io_error', true)
+          : sessionError(frame, 'internal_error', '会话操作未完成');
+      }
       if (result?.type === 'action_ok') await this.reportProvider();
       else if (providerMayHaveChanged && (result?.type === 'action_error' ||
         (result?.type === 'protocol_error' && result.code === 'internal_error'))) {
         // 切组和模型写入都可能先修改实际配置、再于 SDK 后续步骤报错。
         await this.reportProvider().catch(() => undefined);
       }
-      if (active.unsupportedUi) result = sessionError(frame, 'unsupported_type', 'extension_ui_unsupported');
+      if (active.unsupportedUi) result = isAttachmentFrame(frame) && 'upload_scope' in frame ? attachmentError(frame, 'io_error', true)
+        : sessionError(frame, 'unsupported_type', 'extension_ui_unsupported');
       if (result && !active.cancelled && !this.stopping) ct = Buffer.from(encodeServerFrameV2(result)).toString('base64');
     } catch {
       // 不解码未知域、不输出正文或 SDK 错误详情。
     } finally {
       finishConfigurationChange?.();
       await this.finish(active, ct);
+    }
+  }
+
+  private async executeUpload(upload: UploadChunk, owner: string): Promise<ServerFrame | undefined> {
+    this.idle?.changed();
+    if (this.workspace.switching) return attachmentError(upload.header, 'busy', true);
+    const conversation = this.conversation;
+    try {
+      const result = await conversation?.handleUpload(upload, owner);
+      if (this.conversation === conversation) return result;
+    } catch {
+      return attachmentError(upload.header, 'io_error', true);
     }
   }
 

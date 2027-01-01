@@ -1,8 +1,9 @@
-import { LIMITS, PROTOCOL_VERSION } from "@pi-air/protocol/outer";
+import { FileRoutes, type FileCallbacks, type FileReply } from "./file-route";
+import { decodeFilePayload, decodeFileRoute, rejectedFileReply, type FileFrame, LIMITS, PROTOCOL_VERSION } from "@pi-air/protocol/outer";
 import type { OuterFrame, OwnerRoute, RouteToOwner } from "@pi-air/protocol/outer";
 import { signChallenge, publicKeyToRelayId } from "./crypto";
 import { decodeRelayFrame, encodeOwnerFrame } from "./protocol";
-import { decodeUtf8, managedRelayWebSocketUrl, toWebSocketUrl, truncateUtf8 } from "./encoding";
+import { managedRelayWebSocketUrl, toWebSocketUrl, truncateUtf8 } from "./encoding";
 import { isIncompatibleHost, lastDeviceProtocol, reduceDeviceDiscovery, type DiscoveredDevice } from "./device-discovery";
 import type {
   ControlFrame,
@@ -17,7 +18,9 @@ export interface WebSocketLike {
   onmessage: ((event: MessageEvent<unknown>) => void) | null;
   onerror: ((event: Event) => void) | null;
   onclose: ((event: CloseEvent) => void) | null;
-  send(data: string): void;
+  binaryType?: BinaryType;
+  readonly bufferedAmount?: number;
+  send(data: string | Uint8Array<ArrayBuffer>): void;
   close(code?: number, reason?: string): void;
 }
 export type WebSocketFactory = (url: string) => WebSocketLike;
@@ -26,6 +29,8 @@ export interface RelayClientEventMap {
   state: (state: RelayClientState) => void;
   authenticated: () => void;
   route: (route: RouteToOwner) => void;
+  file: (frame: FileReply) => void;
+  fileInvalid: (value: { route: FileReply["route"]; in_reply_to: string }) => void;
   control: (frame: ControlFrame) => void;
   routeAck: (frame: RouteAck) => void;
   error: (error: Error) => void;
@@ -48,6 +53,7 @@ const MAX_PENDING_ROUTE_ACKS = 256;
 /** Browser-native authenticated Owner connection for device discovery and routes. */
 export class RelayClient {
   private socket: WebSocketLike | null = null;
+  private fileRoutes?: FileRoutes;
   private authenticated = false;
   private authenticationPhase: "challenge" | "signing" | "confirmation" = "challenge";
   private connectPromise: Promise<void> | null = null;
@@ -58,7 +64,7 @@ export class RelayClient {
   private readonly pendingRouteAcks = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly discovered = new Map<string, ReadonlyMap<string, DiscoveredDevice>>();
   private readonly listeners: { [K in EventName]: Set<EventCallback<K>> } = {
-    state: new Set(), authenticated: new Set(), route: new Set(), control: new Set(), routeAck: new Set(), error: new Set(), close: new Set(),
+    state: new Set(), authenticated: new Set(), route: new Set(), file: new Set(), fileInvalid: new Set(), control: new Set(), routeAck: new Set(), error: new Set(), close: new Set(),
   } as { [K in EventName]: Set<EventCallback<K>> };
 
   constructor(private readonly options: RelayClientOptions) {}
@@ -82,7 +88,9 @@ export class RelayClient {
         const { relayUrl, expectedRelayBuild } = this.options;
         socket = factory(expectedRelayBuild === undefined ? toWebSocketUrl(relayUrl) : managedRelayWebSocketUrl(relayUrl, expectedRelayBuild));
       } catch (error) { this.setState("closed"); reject(error); return; }
+      socket.binaryType = "arraybuffer";
       this.socket = socket;
+      this.fileRoutes = new FileRoutes(socket);
       this.authenticated = false;
       const isCurrent = () => this.socket === socket && this.connectionGeneration === generation;
       this.connectionTimer = setTimeout(() => {
@@ -139,6 +147,12 @@ export class RelayClient {
     this.trackRouteAck(route.route_id);
     return true;
   }
+  sendFile(frame: FileFrame<"ownerToRelay">, callbacks: FileCallbacks, valid: () => boolean): boolean {
+    const socket = this.socket;
+    if (!socket || !this.fileRoutes) return false;
+    return this.fileRoutes.send(frame, callbacks, () => this.socket === socket && socket.readyState === OPEN &&
+      this.authenticated && !this.blocksDevice(frame.route.device_id) && valid());
+  }
   subscribeDevices(deviceIds: string[]): boolean {
     return this.sendControl({ type: "subscribe_devices", device_ids: [...new Set(deviceIds)] });
   }
@@ -166,8 +180,29 @@ export class RelayClient {
   }
   private async handleMessage(socket: WebSocketLike, generation: number, raw: unknown, resolve: () => void, reject: (reason?: unknown) => void): Promise<void> {
     const phase = this.authenticationPhase;
-    const text = await toText(raw);
-    if (text === undefined || this.socket !== socket || this.connectionGeneration !== generation) return;
+    if (this.socket !== socket || this.connectionGeneration !== generation) return;
+    if (typeof raw !== "string") {
+      if (!this.authenticated || !(raw instanceof ArrayBuffer)) return this.failConnection(socket, new Error("Unexpected binary frame"), reject);
+      try {
+        const envelope = decodeFileRoute("relayToOwner", new Uint8Array(raw));
+        const { route } = envelope;
+        try {
+          if (route.target_owner_id !== this.ownerId || this.blocksDevice(route.device_id)) return;
+          let frame: FileReply;
+          try { frame = decodeFilePayload<"relayToOwner">(envelope); }
+          catch (error) {
+            const id = rejectedFileReply(envelope.header);
+            if (id) this.emit("fileInvalid", { route, in_reply_to: id });
+            throw error;
+          }
+          this.emit("file", frame);
+        } finally {
+          if (this.socket === socket && this.connectionGeneration === generation) this.sendCredit(route.delivery_id);
+        }
+      } catch (error) { this.emitError(error); }
+      return;
+    }
+    const text = raw;
     if (!this.authenticated) {
       if (phase === "confirmation" && this.authenticationPhase === "confirmation") {
         let frame: OuterFrame<"relayToOwner">;
@@ -218,6 +253,7 @@ export class RelayClient {
       return;
     }
     if (frame.type === "route_ack") {
+      this.fileRoutes?.ack(frame);
       this.settleRouteAck(frame.route_id);
       this.emit("routeAck", frame);
     }
@@ -280,6 +316,9 @@ export class RelayClient {
     this.authenticated = false;
     this.authenticationPhase = "challenge";
     this.socket = null;
+    const files = this.fileRoutes;
+    this.fileRoutes = undefined;
+    files?.close();
   }
   private clearConnectionTimer(): void {
     if (this.connectionTimer !== null) clearTimeout(this.connectionTimer);
@@ -287,11 +326,4 @@ export class RelayClient {
   }
   private setState(state: RelayClientState): void { if (this.currentState !== state) { this.currentState = state; this.emit("state", state); } }
   private emit<K extends EventName>(event: K, ...args: Parameters<RelayClientEventMap[K]>): void { for (const callback of this.listeners[event]) (callback as (...values: Parameters<RelayClientEventMap[K]>) => void)(...args); }
-}
-async function toText(raw: unknown): Promise<string | undefined> {
-  if (typeof raw === "string") return raw;
-  if (raw instanceof ArrayBuffer) return decodeUtf8(new Uint8Array(raw));
-  if (raw instanceof Uint8Array) return decodeUtf8(raw);
-  if (typeof Blob !== "undefined" && raw instanceof Blob) return decodeUtf8(new Uint8Array(await raw.arrayBuffer()));
-  return undefined;
 }

@@ -65,7 +65,7 @@ test('正式目录满载多字节描述与 JSON 转义名称仍在 Worker 输出
   const list = listCommands(session([], prompts));
   assert.equal(list.commands.length, MAX_COMMANDS);
   assert.equal(list.truncated, false);
-  const encoded = encodeServerFrameV2({ protocol_version: 2, type: 'commands_list', target_channel_id: 'channel', in_reply_to: 'list', ...list });
+  const encoded = encodeServerFrameV2({ protocol_version: 3, type: 'commands_list', target_channel_id: 'channel', in_reply_to: 'list', ...list });
   assert.ok(encoded.byteLength <= OUTPUT_BYTES);
   assert.ok(Buffer.from(encoded).toString('base64').length + LIMITS.envelopeBytes < LIMITS.sessionBytes);
 });

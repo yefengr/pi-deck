@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { canonicalBase64ByteLength } from "./base64.js";
 import {
   idSchema,
   imageMimeSchema,
@@ -7,12 +8,12 @@ import {
 } from "./schema.js";
 
 /** Hard per-file upload ceiling; also the maximum decoded original size. */
-export const ATTACHMENT_MAX_FILE_BYTES = 50 * 1024 * 1024;
+export const ATTACHMENT_MAX_FILE_BYTES = 200 * 1024 * 1024;
 /** Hard per-message ceiling across every descriptor in one metadata record. */
-export const ATTACHMENT_MAX_MESSAGE_BYTES = 100 * 1024 * 1024;
-export const ATTACHMENT_MAX_COUNT = 10;
-export const ATTACHMENT_CHUNK_BYTES = 64 * 1024;
-export const ATTACHMENT_MAX_IN_FLIGHT = 2;
+export const ATTACHMENT_MAX_MESSAGE_BYTES = 400 * 1024 * 1024;
+export const ATTACHMENT_MAX_COUNT = 20;
+export { FILE_BLOCK_BYTES as ATTACHMENT_CHUNK_BYTES } from "../outer/file-limits.js";
+export const ATTACHMENT_MAX_IN_FLIGHT = 4;
 export const ATTACHMENT_PREVIEW_MAX_BYTES = 32 * 1024;
 export const ATTACHMENT_PREVIEW_MAX_DIMENSION = 320;
 
@@ -21,66 +22,7 @@ export const ATTACHMENT_METADATA_TYPE = "pi-air:attachments-v1" as const;
 /** custom_type used by the branch-anchored metadata/message binding custom event payload. */
 export const ATTACHMENT_MESSAGE_TYPE = "pi-air:attachment-message-v1" as const;
 
-const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-const BINARY_STRING_CHUNK = 8192;
-
-function toBinaryString(bytes: Uint8Array): string {
-  let binary = "";
-  for (let offset = 0; offset < bytes.byteLength; offset += BINARY_STRING_CHUNK) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + BINARY_STRING_CHUNK));
-  }
-  return binary;
-}
-
-function encodeCanonicalBase64(bytes: Uint8Array): string {
-  return btoa(toBinaryString(bytes));
-}
-
-/**
- * Decodes a string only when it is *canonical* Base64: valid alphabet/padding and
- * no non-zero trailing bits. Returns null for anything that would re-encode differently.
- */
-function decodeCanonicalBase64(value: string): Uint8Array | null {
-  if (!BASE64_PATTERN.test(value)) return null;
-  try {
-    const binary = atob(value);
-    const bytes = new Uint8Array(binary.length);
-    for (let index = 0; index < binary.length; index += 1) {
-      bytes[index] = binary.charCodeAt(index);
-    }
-    return encodeCanonicalBase64(bytes) === value ? bytes : null;
-  } catch {
-    return null;
-  }
-}
-
-function canonicalBase64Schema(minBytes: number, maxBytes: number): z.ZodString {
-  const maxChars = 4 * Math.ceil(maxBytes / 3);
-  return z
-    .string()
-    .min(4)
-    .max(maxChars)
-    .regex(BASE64_PATTERN)
-    .superRefine((value, ctx) => {
-      const decoded = decodeCanonicalBase64(value);
-      if (decoded === null) {
-        ctx.addIssue({ code: "custom", message: "value must be canonical Base64" });
-        return;
-      }
-      if (decoded.byteLength < minBytes) {
-        ctx.addIssue({ code: "custom", message: `decoded value must be at least ${minBytes} bytes` });
-      }
-      if (decoded.byteLength > maxBytes) {
-        ctx.addIssue({ code: "custom", message: `decoded value must be at most ${maxBytes} bytes` });
-      }
-    });
-}
-
-/**
- * Chunk payload for `attachment_chunk`; canonical Base64 whose decoded size is 1..64 KiB.
- * Declared only as a codec-level constraint; the offset contract is enforced by the store.
- */
-export const attachmentChunkDataSchema = canonicalBase64Schema(1, ATTACHMENT_CHUNK_BYTES);
+const MAX_PREVIEW_CHARS = 4 * Math.ceil(ATTACHMENT_PREVIEW_MAX_BYTES / 3);
 
 /** Display-only file name; never used to derive a path. Rejects NUL and control characters. */
 export const attachmentFileNameSchema = z
@@ -102,13 +44,18 @@ export const attachmentByteLengthSchema = z
 export const attachmentPreviewSchema = strictObject({
   mime_type: z.literal("image/jpeg"),
   duration_ms: z.int().positive().optional(),
-  data: canonicalBase64Schema(1, ATTACHMENT_PREVIEW_MAX_BYTES),
+  data: z.string().min(4).max(MAX_PREVIEW_CHARS),
   byte_length: z.number().int().min(1).finite().max(ATTACHMENT_PREVIEW_MAX_BYTES),
   width: z.number().int().min(1).finite().max(ATTACHMENT_PREVIEW_MAX_DIMENSION),
   height: z.number().int().min(1).finite().max(ATTACHMENT_PREVIEW_MAX_DIMENSION),
 }).superRefine((preview, ctx) => {
-  const decoded = decodeCanonicalBase64(preview.data);
-  if (decoded !== null && decoded.byteLength !== preview.byte_length) {
+  if (preview.data.length > MAX_PREVIEW_CHARS) return;
+  const length = canonicalBase64ByteLength(preview.data);
+  if (length === null || length < 1 || length > ATTACHMENT_PREVIEW_MAX_BYTES) {
+    ctx.addIssue({ code: "custom", path: ["data"], message: "expected canonical Base64 within the preview byte limit" });
+    return;
+  }
+  if (length !== preview.byte_length) {
     ctx.addIssue({
       code: "custom",
       path: ["byte_length"],

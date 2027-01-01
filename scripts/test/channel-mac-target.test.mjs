@@ -3,7 +3,7 @@ import { chmod, link, mkdir, readFile, readdir, rename, rm, symlink } from 'node
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { cliScript } from '../lib/channel-mac-format.mjs';
-import { assertRecoveryIdle, assertStopped, inspectTarget } from '../lib/channel-mac-target.mjs';
+import { assertRecoveryIdle, assertStopped, identity, inspectTarget } from '../lib/channel-mac-target.mjs';
 import { HostReleaseError } from '../lib/release-host.mjs';
 
 import { ENTRY, LIVE_PID, PACKAGE, WORKER, fixture, plistText, put } from './channel-mac-fixture.mjs';
@@ -82,7 +82,8 @@ test('文件快照仅拦截当前产品根及其下的非只读 REG 或 DIR，�
     { pid: ctx.runtime.pid, mode: 'u', type: 'REG', path: db },
   ];
   await assertStopped(ctx, prior);
-  await assertRecoveryIdle(ctx);
+  const record = { priorData: 1, identity: identity(ctx) };
+  await assertRecoveryIdle(ctx, record);
   const allowed = [...f.openFiles];
   for (const [name, mode, type, path] of [
     ['文件写入', 'w', 'REG', db],
@@ -96,7 +97,7 @@ test('文件快照仅拦截当前产品根及其下的非只读 REG 或 DIR，�
       await rejectsSafely(f, assertStopped(ctx, prior), /并发写入/u);
     });
   }
-  await rejectsSafely(f, assertRecoveryIdle(ctx), /并发写入/u);
+  await rejectsSafely(f, assertRecoveryIdle(ctx, record), /并发写入/u);
 });
 
 test('无法核实文件快照时安全失败，不泄露输出且不执行离线 CLI', async t => {
@@ -228,8 +229,10 @@ test('拒绝陌生目录、受管入口与文件链接、错误权限及不兼�
   await rejectsSafely(f, inspectTarget(f.ctx), /安装证据/u);
   await rm(join(f.ctx.productRoot, 'unexpected'), { recursive: true });
   const state = join(f.app, 'manifest.json');
-  await put(state, { ...f.manifest, data: 2 });
+  await put(state, { ...f.manifest, data: 3 });
   await rejectsSafely(f, inspectTarget(f.ctx), /摘要不符/u);
+  await put(state, { ...f.manifest, data: 2 });
+  await rejectsSafely(f, inspectTarget(f.ctx), /安装证据|摘要不符/u);
   await put(state, f.manifest);
   await chmod(state, 0o644);
   await rejectsSafely(f, inspectTarget(f.ctx), /安装证据/u);
@@ -324,10 +327,39 @@ test('允许普通 stopped 槽位、未结算请求和旧上传预约，但预�
   assert.deepEqual(JSON.parse(await readFile(res, 'utf8')), record);
 });
 
+for (const [kind, data] of [['rc2', 1], ['managed', 1], ['managed', 2]]) {
+  test(`${kind} 数据 ${data}：先核对磁盘格式再允许旧 CLI，只有已确认的旧程序可缺少 state_format`, async t => {
+    const f = await fixture(t, kind, data);
+    const prior = await inspectTarget(f.ctx);
+    const record = { identity: identity(f.ctx), priorData: data };
+    for (const format of [3 - data, 3, undefined, String(data)]) {
+      f.state.format = format;
+      await f.saveState();
+      await rejectsSafely(f, assertStopped(f.ctx, prior), /数据格式/u);
+      await rejectsSafely(f, assertRecoveryIdle(f.ctx, record), /数据格式/u);
+      f.running = true;
+      await rejectsSafely(f, inspectTarget(f.ctx, { beforeStop: true }), /数据格式/u);
+      f.running = false;
+    }
+    assert.equal(calledStatus(f), false);
+    f.state.format = data;
+    await f.saveState();
+    for (const state_format of [3 - data, 3, null, String(data), ...(data === 2 ? [undefined] : [])]) {
+      f.status = { state_format };
+      await rejectsSafely(f, assertStopped(f.ctx, prior), /数据格式/u);
+    }
+    f.status = {};
+    await assertStopped(f.ctx, prior);
+    f.onStatus = () => put(join(f.ctx.root, 'identity.json'), 'changed');
+    await rejectsSafely(f, assertStopped(f.ctx, prior), /已变化/u);
+  });
+}
+
 test('离线 status 必须匹配登记并且不能在检查期间变化或重新加载服务', async t => {
   const f = await fixture(t, 'managed');
   const prior = await inspectTarget(f.ctx);
-  for (const name of ['lock.db-wal', '.state.json.132.someid.tmp']) {
+  for (const name of ['lock.db-wal', '.state.json.132.someid.tmp', 'state.channel-migration.json', 'state.maintenance-migration.json',
+    '.format-2-11111111-1111-4111-8111-111111111111.tmp', 'unknown.tmp']) {
     const file = join(f.ctx.root, name);
     await put(file, '残留写入');
     await rejectsSafely(f, assertStopped(f.ctx, prior), /残留登记写入/u);

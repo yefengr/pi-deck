@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
-  rmSync, symlinkSync, writeFileSync } from 'node:fs';
+  renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -9,6 +9,8 @@ import { SYSTEM_PATH } from '../lib/air-mac.mjs';
 import { fetchSearch, nativeArch } from '../lib/channel-mac-fetch.mjs';
 import { fileSummary, NODE } from '../lib/channel-mac-format.mjs';
 import { probeMac } from '../lib/channel-mac-probe.mjs';
+import { placeSearch, prepareSearch } from '../lib/channel-mac-search.mjs';
+import { fixture as managedFixture, managedIndex, put } from './channel-mac-fixture.mjs';
 
 const TOOLS = {
   rg: { stem: 'ripgrep-15.1.0', release: 'BurntSushi/ripgrep/releases/download/15.1.0',
@@ -220,6 +222,53 @@ test('通用 Mach-O 必须包含目标架构对应的真实切片，偏移不得
       assert.equal(await nativeArch(f.program, 'arm64'), valid);
     }
   }
+});
+
+for (const data of [1, 2]) test(`格式 ${data} 已装清单和 previous-app 证据均可验证旧搜索链接`, async t => {
+  const { ctx, app } = await managedFixture(t, 'managed', data);
+  const scratch = mkdtempSync(join(ctx.home, 'search-switch-'));
+  const old = 'runtime/search/rg/rg';
+  const bin = join(ctx.agent, 'bin');
+  const entry = join(bin, 'rg');
+  await put(join(app, old), 'old rg', 0o700);
+  mkdirSync(bin, { recursive: true, mode: 0o700 });
+  symlinkSync(`../../app/${old}`, entry);
+  const manifest = await managedIndex(app, 7, data, 'preview', [[old, true, fileSummary(join(app, old)).sha256]]);
+  ctx.runtime.env.PATH = '';
+  ctx.runtime.fetchSearch = ({ name, dir }) => put(join(dir, name), `prepared ${name}`, 0o700);
+  const search = await prepareSearch(ctx, scratch, { kind: 'managed', manifest });
+  assert.equal(search.rg.state, 'ready');
+  assert.equal(search.rg.old.files, manifest.files);
+  const oldApp = lstatSync(app).ino;
+  const previous = join(scratch, 'previous-app');
+  renameSync(app, previous);
+  assert.deepEqual(placeSearch(ctx, scratch, { kind: 'managed', oldApp, search }), []);
+  assert.equal(lstatSync(entry).isFile(), true);
+  assert.equal(readFileSync(entry, 'utf8'), 'prepared rg');
+  assert.equal(readFileSync(join(previous, old), 'utf8'), 'old rg');
+});
+
+test('旧搜索链接要求 files.json 核心格式与已装清单一致，不凭链接路径归属', async t => {
+  const { ctx, app } = await managedFixture(t, 'managed', 1);
+  const scratch = mkdtempSync(join(ctx.home, 'search-switch-'));
+  const old = 'runtime/search/rg/rg';
+  const bin = join(ctx.agent, 'bin');
+  const entry = join(bin, 'rg');
+  await put(join(app, old), 'old rg', 0o700);
+  mkdirSync(bin, { recursive: true, mode: 0o700 });
+  symlinkSync(`../../app/${old}`, entry);
+  const manifest = { ...await managedIndex(app, 7, 1, 'preview', [[old, true, fileSummary(join(app, old)).sha256]]), data: 2 };
+  await put(join(app, 'manifest.json'), manifest);
+  ctx.runtime.env.PATH = '';
+  const downloads = [];
+  ctx.runtime.fetchSearch = ({ name, dir }) => {
+    downloads.push(name);
+    return put(join(dir, name), `prepared ${name}`, 0o700);
+  };
+  const search = await prepareSearch(ctx, scratch, { kind: 'managed', manifest });
+  assert.deepEqual(search.rg, { state: 'conflict' });
+  assert.deepEqual(downloads, ['fd']);
+  assert.equal(lstatSync(entry).isSymbolicLink(), true);
 });
 
 test('构建预检不再查找或执行搜索工具', async t => {

@@ -11,7 +11,7 @@ import { toolContentBlocks, toolHeaderSummary, toolReaderArguments } from "@/com
 
 const scope: TimelineScope = { deviceId: "device", endpointId: "endpoint", runtimeInstanceId: "runtime", sessionId: "session", leafId: "generation", selfSenderRef: "self", channelId: "channel" };
 const base = { session_id: "session", leaf_id: "generation", group_id: "group", kind: "tool" as const, tool_call_id: "call", tool: "read", representation: "summary" as const, summary: { action: "read" as const, path: "synthetic.txt", offset: 2, limit: 3 }, tool_ref: { call_entry_id: "entry-a", tool_call_id: "call" } };
-const partial = (entry = "entry-a"): Extract<ServerFrame, { type: "timeline_partial" }> => ({ ...base, tool_ref: { ...base.tool_ref, call_entry_id: entry }, partial_id: `tool:${entry}`, protocol_version: 2, type: "timeline_partial", status: "running", target_channel_id: "channel" });
+const partial = (entry = "entry-a"): Extract<ServerFrame, { type: "timeline_partial" }> => ({ ...base, tool_ref: { ...base.tool_ref, call_entry_id: entry }, partial_id: `tool:${entry}`, protocol_version: 3, type: "timeline_partial", status: "running", target_channel_id: "channel" });
 const event: TimelineEvent = { ...base, event_id: "tool-result", timestamp: 2, event_seq: 2, status: "complete" };
 function receive(runtime: TimelineRuntime, frame: ServerFrame) { return runtime.receive(decodeServerFrameV2(encodeServerFrameV2(frame))); }
 
@@ -20,7 +20,7 @@ test("summary wire reaches PWA without inline arguments or result and settles in
   const buffer = new StreamDisplayBuffer();
   buffer.ingest(receive(runtime, partial()).items);
   buffer.ingest(receive(runtime, partial("entry-b")).items);
-  const { items: settled } = buffer.ingest(receive(runtime, { protocol_version: 2, type: "timeline_event", session_id: "session", leaf_id: "generation", target_channel_id: "channel", event }).items);
+  const { items: settled } = buffer.ingest(receive(runtime, { protocol_version: 3, type: "timeline_event", session_id: "session", leaf_id: "generation", target_channel_id: "channel", event }).items);
   expect(settled.filter(item => item.kind === "partial")).toEqual([expect.objectContaining({ partial: expect.objectContaining({ tool_ref: { call_entry_id: "entry-b", tool_call_id: "call" } }) })]);
   expect(settled).toContainEqual({ kind: "event", event });
   expect(event).not.toHaveProperty("args"); expect(event).not.toHaveProperty("result");
@@ -28,7 +28,7 @@ test("summary wire reaches PWA without inline arguments or result and settles in
 test("native entry participates in display identity; ordinary leaf advancement does not", () => {
   const runtime = new TimelineRuntime(); runtime.setScope(scope);
   const before = projectTimeline(receive(runtime, partial()).items);
-  const after = projectTimeline(receive(runtime, { protocol_version: 2, type: "timeline_event", session_id: "session", leaf_id: "descendant", target_channel_id: "channel", event: { ...event, leaf_id: "descendant" } }).items, before);
+  const after = projectTimeline(receive(runtime, { protocol_version: 3, type: "timeline_event", session_id: "session", leaf_id: "descendant", target_channel_id: "channel", event: { ...event, leaf_id: "descendant" } }).items, before);
   expect(after.entries[0].key).toBe(before.entries[0].key);
   const parallel = projectTimeline([{ kind: "partial", createdAt: 0, partial: partial() }, { kind: "partial", createdAt: 0, partial: partial("entry-b") }]);
   expect(new Set(parallel.entries.map(entry => entry.key)).size).toBe(2);

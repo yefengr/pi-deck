@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from '@pi-air/protocol/session';
 import { randomBytes, randomUUID, sign } from 'node:crypto';
 import { Agent as HttpAgent } from 'node:http';
 import { Agent as HttpsAgent } from 'node:https';
@@ -5,14 +6,16 @@ import { hostname } from 'node:os';
 import { packageHostBuild } from './package-build.js';
 import WebSocket from 'ws';
 import { CONTROL_VERSION, decodeControlRequest, decodePairRequest, encodeControlEvent, encodeControlResponse, encodePairOk, encodePairReply } from '@pi-air/protocol/control';
-import { decodeOuter, encodeOuter, LIMITS, PAIRING_TTL_MAX_MS, PAIRING_TTL_MIN_MS, PROTOCOL_VERSION, type Endpoint, type OuterFrame, type RouteToHost } from '@pi-air/protocol/outer';
+import { decodeFilePayload, decodeFileRoute, rejectedFileRequest, decodeOuter, encodeOuter, LIMITS, PAIRING_TTL_MAX_MS, PAIRING_TTL_MIN_MS, PROTOCOL_VERSION, type Endpoint, type OuterFrame, type RouteToHost } from '@pi-air/protocol/outer';
 import { encodeServerFrameV2, PROTOCOL_VERSION_V2, TOOL_DETAILS_CAPABILITY, type ClientFrame, type ServerFrame } from '@pi-air/protocol/session';
 import { decodeSession, sessionError } from '../worker/session.js';
 import { executeControl, type ControlContext } from './control.js';
 import { notificationsFor } from './notifications.js';
 import { sanitizeDisplayName } from './display-name.js';
 import type { ManagedManifest } from './managed-manifest.js';
+import { RelayDownloads } from './relay-download.js';
 import { RelayRoute } from './relay-route.js';
+import { attachmentRequest, settleAttachment } from './relay-upload.js';
 import { AirError, type Slot } from './store.js';
 
 const ACK_TIMEOUT_MS = 5_000;
@@ -31,6 +34,7 @@ const PAIR_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 type Snapshot = Extract<OuterFrame<'hostToRelay'>, { type: 'device_snapshot' }>;
 type Generation = {
   disconnected: AbortController;
+  downloads?: RelayDownloads;
   ws: WebSocket;
   control: string;
   phase: 'challenge' | 'snapshot' | 'ready';
@@ -130,8 +134,12 @@ export class RelayLink {
       catch { ws.terminate(); }
     });
     ws.on('message', (data, binary) => {
-      if (binary || gen !== this.generation) return;
+      if (gen !== this.generation) return;
       try {
+        if (binary) {
+          if (gen.phase === 'ready' && data instanceof Uint8Array) this.fileRoute(gen, data);
+          return;
+        }
         const frame = decodeOuter('relayToHost', data.toString());
         this.receive(gen, frame);
       } catch {
@@ -194,6 +202,7 @@ export class RelayLink {
   revoke(owner: string): void {
     this.ctx.providers?.revoke(owner);
     this.revocations.delete(owner);
+    this.generation?.downloads?.revoke(owner);
     this.generation?.listOwners.delete(owner);
     this.failPendingOutputs(owner);
     for (const [key, subscription] of this.pushSubscriptions) {
@@ -264,6 +273,7 @@ export class RelayLink {
       return;
     }
     if (frame.type === 'route_ack') {
+      gen.downloads?.acknowledge(frame);
       this.completeOutput(frame.route_id, frame.outcome === 'accepted');
       return;
     }
@@ -280,6 +290,55 @@ export class RelayLink {
       type: 'acl_update', control_runtime_id: gen.control, acl_revision: state.aclRevision, authorized_owner_ids: state.owners.map((owner) => owner.publicKey),
     })) return gen.ws.terminate();
     this.deadline(gen);
+  }
+
+  private fileRoute(gen: Generation, data: Uint8Array): void {
+    const envelope = decodeFileRoute('relayToHost', data);
+    const { route } = envelope;
+    const owner = route.source_owner_id;
+    try {
+      if (route.device_id !== this.ctx.store.state.deviceId || !this.ctx.accepting() || !this.allowed(owner)) return;
+      const permit = this.revocations.get(owner) ?? Symbol('authorization');
+      this.revocations.set(owner, permit);
+      const valid = () => this.generation === gen && this.revocations.get(owner) === permit &&
+        this.ctx.accepting() && this.allowed(owner) && gen.ws.readyState === WebSocket.OPEN;
+      let payload;
+      try { payload = decodeFilePayload<'relayToHost'>(envelope); }
+      catch {
+        const rejected = rejectedFileRequest(envelope);
+        if (route.op === 'read' && rejected?.op === 'read' && route.target.control_runtime_id === gen.control) {
+          gen.downloads ??= new RelayDownloads(this.ctx, gen.ws, gen.disconnected.signal);
+          void gen.downloads.accept(route, rejected, valid).catch(() => {});
+        } else if (route.op === 'upload' && rejected?.op === 'upload' &&
+            gen.announced.get(route.target.endpoint_id)?.runtime_instance_id === route.target.runtime_instance_id) {
+          const ct = Buffer.from(encodeServerFrameV2({ type: 'attachment_error', protocol_version: WIRE_SESSION_VERSION,
+            target_channel_id: rejected.channel_id, in_reply_to: rejected.id, session_id: rejected.session_id,
+            upload_scope: rejected.upload_scope, upload_id: rejected.upload_id, code: 'invalid_upload', retryable: false })).toString('base64');
+          this.send(gen, { type: 'route', target_owner_id: owner, device_id: route.device_id, purpose: 'session',
+            target: route.target, route_id: randomUUID(), traffic_class: 'normal', ct });
+        }
+        return;
+      }
+      const { header, bytes } = payload;
+      if (route.op === 'read' && header.type === 'read') {
+        if (route.target.control_runtime_id !== gen.control) return;
+        gen.downloads ??= new RelayDownloads(this.ctx, gen.ws, gen.disconnected.signal);
+        void gen.downloads.accept(route, header, valid).catch(() => {});
+        return;
+      }
+      if (route.op !== 'upload' || header.type !== 'upload') return;
+      const { endpoint_id: endpoint, runtime_instance_id: runtime } = route.target;
+      const current = () => gen.announced.get(endpoint)?.runtime_instance_id === runtime;
+      void settleAttachment(header, () => this.ctx.supervisor.session(endpoint, runtime, {
+        ownerId: owner, trafficClass: 'bulk', heartbeat: false, upload: { header, bytes: new Uint8Array(bytes) },
+      }), current).then(ct => {
+        if (this.generation !== gen || this.revocations.get(owner) !== permit || !this.allowed(owner)) return;
+        this.send(gen, { type: 'route', target_owner_id: owner, device_id: route.device_id, purpose: 'session',
+          target: route.target, route_id: randomUUID(), traffic_class: 'normal', ct });
+      }).catch(() => { /* 连接已失效时不跨代补发。 */ });
+    } finally {
+      this.send(gen, { type: 'route_credit', delivery_id: route.delivery_id });
+    }
   }
 
   private async route(gen: Generation, route: RouteToHost): Promise<void> {
@@ -342,17 +401,25 @@ export class RelayLink {
     }
     if (route.target.kind === 'session' && route.traffic_class !== 'control') {
       const request = decodeSession(route.ct);
-      try {
-        if (!this.registerPush(gen, route, request)) throw new AirError('capacity');
-        return this.ctx.supervisor.session(route.target.endpoint_id, route.target.runtime_instance_id, {
-          ownerId: route.source_owner_id, ct: route.ct, trafficClass: route.traffic_class, heartbeat: request.type === 'ping',
+      const target = route.target;
+      const trafficClass = route.traffic_class;
+      const submit = () => {
+        if (this.ctx.supervisor.revoking(target.endpoint_id, target.runtime_instance_id, route.source_owner_id) ||
+            !this.registerPush(gen, route, request)) throw new AirError('capacity');
+        return this.ctx.supervisor.session(target.endpoint_id, target.runtime_instance_id, {
+          ownerId: route.source_owner_id, ct: route.ct, trafficClass, heartbeat: request.type === 'ping',
           onOutput: (ct) => this.output(gen, route, permit, outputClass ?? 'normal', ct),
         });
+      };
+      if (attachmentRequest(request)) return settleAttachment(request, submit,
+        () => gen.announced.get(target.endpoint_id)?.runtime_instance_id === target.runtime_instance_id);
+      try {
+        return submit();
       } catch (error) {
         if (!(error instanceof AirError) || !['capacity', 'stale', 'slot_unknown', 'not_found'].includes(error.code)) throw error;
         const busy = error.code === 'capacity';
         const reply: ServerFrame = request.type === 'user_message' ? {
-          protocol_version: 2, type: 'user_message_status', session_id: request.session_id, leaf_id: request.leaf_id,
+          protocol_version: WIRE_SESSION_VERSION, type: 'user_message_status', session_id: request.session_id, leaf_id: request.leaf_id,
           client_request_id: request.client_request_id, target_channel_id: request.channel_id, in_reply_to: request.id,
           status: 'rejected', code: busy ? 'queue_full' : 'invalid_target', retryable: false,
         } : sessionError(request, busy ? 'internal_error' : 'invalid_leaf', busy ? '会话通道已满，请重新同步' : '会话已停止或代次已变更');
@@ -621,7 +688,7 @@ export class RelayLink {
     const limit = frame.type === 'route' && frame.purpose === 'session'
       ? OUTBOUND_SOCKET_BYTES - (failure ? OUTBOUND_CONTROL_RESERVE / 2 : OUTBOUND_CONTROL_RESERVE) : OUTBOUND_SOCKET_BYTES;
     if (gen.ws.bufferedAmount + Buffer.byteLength(text) > limit) return false;
-    gen.ws.send(text, (error) => { if (error) gen.ws.terminate(); });
+    gen.ws.send(text, (error) => { if (error) gen.ws.terminate(); else gen.downloads?.wake(); });
     return true;
   }
 

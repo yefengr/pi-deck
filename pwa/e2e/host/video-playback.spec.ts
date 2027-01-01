@@ -10,7 +10,7 @@ import {
 const DESKTOP = { width: 1440, height: 900 };
 const PHONE = { width: 390, height: 844 };
 const DURATION_SECONDS = 12;
-const READ_REQUESTS = new Set(["file_open", "file_attachment_open", "file_reference_open", "file_read"]);
+const READ_REQUESTS = new Set(["file_open", "file_attachment_open", "file_reference_open", "read"]);
 const HORIZONTAL = { width: 320, height: 180 };
 const VERTICAL = { width: 180, height: 320 };
 type Dimensions = typeof HORIZONTAL;
@@ -27,13 +27,19 @@ const mediaButton = (page: Page, action: string, name: string, position: string)
 const memberIds = (page: Page) => mediaMembers(page).evaluateAll(nodes => nodes.map(node => node.getAttribute("data-publication-id")));
 const WORKER_REQUESTS = new Set(["start_slot", "resume_slot", "session_hello"]);
 
+async function ensureMediaWorker(page: Page) {
+  const controlled = await page.evaluate(async () => { await navigator.serviceWorker.ready; return !!navigator.serviceWorker.controller; });
+  if (!controlled) await page.reload();
+  await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+}
+
 async function devices(browser: Browser, world: World) {
   const contexts: BrowserContext[] = [];
   try {
     await world.cli("project", "add", world.project);
     await world.host(); await world.online();
     for (let i = 0; i < 2; i++) {
-      contexts.push(await browser.newContext({ acceptDownloads: true, serviceWorkers: "block", viewport: DESKTOP, reducedMotion: "no-preference" }));
+      contexts.push(await browser.newContext({ acceptDownloads: true, serviceWorkers: "allow", viewport: DESKTOP, reducedMotion: "no-preference" }));
     }
     const tabs = [];
     for (const context of contexts) {
@@ -41,6 +47,7 @@ async function devices(browser: Browser, world: World) {
       const page = await context.newPage();
       const wire = await observeWire(page, world);
       await pairPage(page, world, wire);
+      await ensureMediaWorker(page);
       const sent = () => wire.sent.map(frame => resourceFrame(frame) ?? inner(frame));
       tabs.push({ page, wire, sent, reads: () => sent().filter(frame => READ_REQUESTS.has(String(frame?.type))) });
     }
@@ -215,12 +222,19 @@ async function verifyAttachment(sender: Device, peer: Device, name: string, size
   if (phone) await expect(surface).toHaveAttribute("data-image-reader", "true");
   await expectPlayback(player(surface), size);
   const read = peer.reads().slice(peerReads);
-  expect(read.filter(frame => frame?.type !== "file_read")).toEqual([
+  expect(read.filter(frame => frame?.type !== "read")).toEqual([
     expect.objectContaining({ type: "file_attachment_open", attachment_id: await remote.getAttribute("data-attachment-id") }),
   ]);
-  expect(read.some(frame => frame?.type === "file_read")).toBe(true);
-  await downloadExact(peer.page, surface.locator("a[download]"), name, bytes);
-  expect(peer.reads()).toHaveLength(peerReads + read.length);
+  expect(read.some(frame => frame?.type === "read")).toBe(true);
+  const attachmentOpens = () => peer.reads().slice(peerReads).filter(frame => frame?.type === 'file_attachment_open');
+  const digests = () => peer.sent().filter(frame => frame?.type === 'file_digest');
+  const previous = digests().length;
+  await expect(player(surface)).toHaveAttribute('src', /^\/_air_media\/v1\//);
+  expect(previous).toBeGreaterThan(0);
+  await expect(surface.locator('a[download]')).toHaveCount(0);
+  await downloadExact(peer.page, surface.getByRole('button', { name: '下载', exact: true }), name, bytes);
+  expect(attachmentOpens()).toHaveLength(2);
+  expect(digests()).toHaveLength(previous + 1);
   if (phone) {
     const clip = player(surface);
     const bounds = (await clip.boundingBox())!;
@@ -325,7 +339,7 @@ async function verifyStoppedDelivery(browser: Browser, world: World, originals: 
     await expect(mediaGroup(page)).toContainText("1 张图片 · 1 个视频");
     await expect(picture.locator("img")).toBeVisible();
     expect(await memberIds(page)).toEqual(ids);
-    await expect.poll(() => reads().filter(frame => frame?.type !== "file_read")).toEqual([
+    await expect.poll(() => reads().filter(frame => frame?.type !== "read")).toEqual([
       expect.objectContaining({ type: "file_open", publication_id: ids[1] }),
     ]);
     await downloadMediaList(page, originals);
@@ -342,7 +356,7 @@ async function verifyStoppedDelivery(browser: Browser, world: World, originals: 
     await play.click();
     await expectPlayback(player(surface), VERTICAL);
     await closeReader(page, surface);
-    expect(reads().filter(frame => frame?.type !== "file_read")).toEqual([
+    expect(reads().filter(frame => frame?.type !== "read")).toEqual([
       expect.objectContaining({ type: "file_open", publication_id: ids[1] }),
       expect.objectContaining({ type: "file_open", publication_id: ids[0] }),
     ]);
@@ -410,14 +424,14 @@ for (const unavailable of [false, true]) test(`真实 Host：${unavailable ? "�
     expect(await memberIds(b.page)).toEqual(ids);
     await posterOnBoth([cover(a.page), cover(b.page)], VERTICAL, hasPoster, hasDuration);
     for (const device of [a, b]) {
-      // W42 仍自动取小图片；它是首轮唯一允许发出的 file_open 和 file_read。
+      // W42 仍自动取小图片；它是首轮唯一允许发出的 file_open 和二进制 read。
       const imageId = ids[1];
-      expect(device.reads().filter(frame => frame?.type !== "file_read")).toEqual([
+      expect(device.reads().filter(frame => frame?.type !== "read")).toEqual([
         expect.objectContaining({ type: "file_open", publication_id: imageId }),
       ]);
       const imageTransfer = device.wire.received.map(resourceFrame).find(frame => frame?.type === "file_opened" && frame.publication_id === imageId);
       expect(imageTransfer?.transfer_id).toEqual(expect.any(String));
-      const chunks = device.reads().filter(frame => frame?.type === "file_read");
+      const chunks = device.reads().filter(frame => frame?.type === "read");
       expect(chunks.length).toBeGreaterThan(0);
       expect(chunks.every(frame => frame?.transfer_id === imageTransfer?.transfer_id)).toBe(true);
     }
@@ -449,7 +463,9 @@ for (const unavailable of [false, true]) test(`真实 Host：${unavailable ? "�
     await expect(phone).toHaveAttribute("data-image-reader", "true");
     await expectPlayback(player(phone), HORIZONTAL);
     expect(b.reads().filter(frame => frame?.type === "file_reference_open")).toHaveLength(1);
-    await downloadExact(b.page, phone.locator("a[download]"), linked, videoBytes(HORIZONTAL));
+    await expect(player(phone)).toHaveAttribute('src', /^\/_air_media\/v1\//);
+    await downloadExact(b.page, phone.getByRole('button', { name: '下载', exact: true }), linked, videoBytes(HORIZONTAL));
+    expect(b.reads().filter(frame => frame?.type === 'file_reference_open')).toHaveLength(2);
     await expect.poll(() => b.page.evaluate(() => history.state?.piAirFileReader)).toBe(true);
     await b.page.goBack();
     await expect(reader(b.page)).toHaveCount(0);

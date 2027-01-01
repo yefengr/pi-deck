@@ -420,13 +420,16 @@ export function ConversationTimeline({ sourceKey, items, live, fileSourceCurrent
   const cancelRead = useEffectEvent((key: string, scope: object) => {
     // 只释放当前阅读器的消费意图，同件卡片下载可以继续。
     if (!files || files.scopeToken !== scope) return;
-    const phase = files.getState(key)?.phase;
-    if (phase === "opening" || phase === "reading") files.cancel(key, "reader");
+    const state = files.getState(key);
+    if (state?.stream) { files.cancel(key, 'reader'); return; }
+    if (files.download && (state?.intent === "download" || files.activeKey === key && files.activeIntent === "download")) return;
+    if (state?.phase === "opening" || state?.phase === "reading") files.cancel(key, "reader");
   });
   useLayoutEffect(() => {
     if (!activeFile) return;
     const key = fileKey(activeFile.file);
-    return () => cancelRead(key, activeFile.scopeToken);
+    // 等本轮切换提交。旧视图失去所有权后不能以卸载为由取消后台完整读取。
+    return () => queueMicrotask(() => cancelRead(key, activeFile.scopeToken));
   }, [activeFile]);
   const closeReader = () => { if (reader) owner.close(reader.token); };
   const finishReader = () => {
@@ -496,7 +499,7 @@ export function ConversationTimeline({ sourceKey, items, live, fileSourceCurrent
   // 发布记录保留 group_id，同一轮的完成时间仍只在段末追加一次。
   const rows = conversationRows(view.entries, completions, groupOf, gapKeys, notices, renderGroup, renderEntry, {
     worktreeLinks,
-    deliveries: items => renderDeliveries(items, mediaAllowed && files && (files.canFetch || access === "retained" || items.some(({ file }) => files.getState(file.publication_id)?.phase === "ready")) ? files : null,
+    deliveries: items => renderDeliveries(items, mediaAllowed ? files : null,
       mediaScope, renderEntry, (file, trigger, group) => openFileReader(file, trigger, file.poster, group), openList),
     entering: (groupId) => live && !mountedCompletions.has(groupId),
     afterSettle: (groupId) => settlingTurns.has(groupId),

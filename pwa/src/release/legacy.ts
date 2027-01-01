@@ -1,53 +1,8 @@
 import { LEGACY_WINDOW_MESSAGE, RELEASE_SHELL_MESSAGE } from "./resource-paths";
+import { activateWaitingWorker, askWorker, waitForWorkerInstall, withinWorkerDeadline } from "./worker-update-client";
 
-const WORKER_RESPONSE_MS = 750;
-const WORKER_ACTIVATION_MS = 5000;
-
-export const LEGACY_WINDOW_ERROR = "请关闭其他 Pi Air 页面，再重试切换。";
+export const LEGACY_WINDOW_ERROR = "无法安全切换。请关闭其他 Pi Air 页面后重试，或等任务结束后重新打开应用。";
 export const LEGACY_CONFIRMATION = "浏览器未启用离线服务，无法自动核对旧窗口。请先关闭其他 Pi Air 页面，再确认切换。";
-
-function ask(worker: ServiceWorker, type: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const channel = new MessageChannel();
-    const finish = (ok: boolean) => {
-      clearTimeout(timeout);
-      channel.port1.close();
-      resolve(ok);
-    };
-    const timeout = window.setTimeout(() => finish(false), WORKER_RESPONSE_MS);
-    channel.port1.onmessage = ({ data }) => finish(data === true);
-    try {
-      worker.postMessage({ type }, [channel.port2]);
-    } catch {
-      channel.port2.close();
-      finish(false);
-    }
-  });
-}
-
-function within<T>(promise: Promise<T>, fallback: T): Promise<T> {
-  return new Promise((resolve) => {
-    const timer = window.setTimeout(() => resolve(fallback), WORKER_ACTIVATION_MS);
-    void promise.then(resolve, () => resolve(fallback)).finally(() => window.clearTimeout(timer));
-  });
-}
-
-function waitForControl(container: ServiceWorkerContainer, previous: ServiceWorker | null, activate?: () => void) {
-  return new Promise<ServiceWorker | null>((resolve) => {
-    const onChange = () => finish(container.controller);
-    const finish = (result: ServiceWorker | null) => {
-      window.clearTimeout(timer);
-      container.removeEventListener("controllerchange", onChange);
-      resolve(result);
-    };
-    const timer = window.setTimeout(() => finish(null), WORKER_ACTIVATION_MS);
-    container.addEventListener("controllerchange", onChange);
-    if (container.controller && container.controller !== previous) onChange();
-    else {
-      try { activate?.(); } catch { finish(null); }
-    }
-  });
-}
 
 type RegistrationResult = ServiceWorkerRegistration | "disabled" | "unknown";
 
@@ -59,31 +14,34 @@ export function initShell() {
         ? "disabled" : "unknown")
     : Promise.resolve("disabled");
 
-  async function controller(allowHandoff: boolean): Promise<ServiceWorker | null> {
-    if (!container) return null;
-    const previous = container.controller;
-    if (previous && await ask(previous, RELEASE_SHELL_MESSAGE) && container.controller === previous) return previous;
-    const result = await within(registration, "unknown");
-    if (typeof result === "string") return null;
-    const current = container.controller;
-    if (current && current !== previous && await ask(current, RELEASE_SHELL_MESSAGE) && container.controller === current) return current;
-    const waiting = result.waiting;
-    const activate = allowHandoff && waiting ? () => waiting.postMessage({ type: "SKIP_WAITING" }) : undefined;
-    if (!activate && (waiting || (previous && result.active === previous))) return null;
-    const next = await waitForControl(container, current, activate);
-    return next && await ask(next, RELEASE_SHELL_MESSAGE) && container.controller === next ? next : null;
-  }
-
   return {
-    offlineReady: async () => Boolean(await controller(false)),
+    offlineReady: async () => {
+      const worker = container?.controller;
+      // 旧标记只代表渠道离线入口，不代表 Worker 支持媒体接口。
+      return Boolean(worker && await askWorker(worker, { type: RELEASE_SHELL_MESSAGE }) === true && container.controller === worker);
+    },
     verifyLegacyWindow: async () => {
-      const active = await controller(true);
-      if (active && await ask(active, LEGACY_WINDOW_MESSAGE) && container.controller === active) return true;
-      // 有旧控制器或不能确认新 SW 的状态，一律不把它当成浏览器禁用了 SW。
-      if (!container?.controller && await within(registration, "unknown") === "disabled") {
-        return window.confirm(LEGACY_CONFIRMATION);
+      const previous = container?.controller ?? null;
+      const result = await withinWorkerDeadline(registration).catch(() => "unknown" as const);
+      if (!container?.controller && result === "disabled") return window.confirm(LEGACY_CONFIRMATION);
+      if (!container || typeof result === "string" || container.controller !== previous) throw new Error(LEGACY_WINDOW_ERROR);
+      if (result.installing && !result.waiting) {
+        await waitForWorkerInstall(result.installing).catch(() => { throw new Error(LEGACY_WINDOW_ERROR); });
       }
-      throw new Error(LEGACY_WINDOW_ERROR);
+      const waiting = result.waiting;
+      if (waiting) {
+        // 这里仍是独立选择器，用户确认过迁移，产品尚未加载。
+        if (await activateWaitingWorker(container, result, waiting, previous, () => true) !== "activated") {
+          throw new Error(LEGACY_WINDOW_ERROR);
+        }
+      } else if (result.installing || container.controller !== previous) throw new Error(LEGACY_WINDOW_ERROR);
+      const active = result.active;
+      // 未受控窗口在首次安装/接管中不必收到 controllerchange，仍可向已激活的渠道壳核窗。
+      if (!active || active.state !== "activated" || (waiting && active !== waiting) ||
+          (container.controller && container.controller !== active)) throw new Error(LEGACY_WINDOW_ERROR);
+      if (await askWorker(active, { type: LEGACY_WINDOW_MESSAGE }) !== true || result.active !== active ||
+          (container.controller && container.controller !== active)) throw new Error(LEGACY_WINDOW_ERROR);
+      return true;
     },
   };
 }

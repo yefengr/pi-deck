@@ -47,7 +47,7 @@ test('发布年龄门禁保留默认值，只放行 SDK 家族和两个内置扩
 test('extension_info_request 返回共享 SDK 版本并保留回包作用域和原有能力边界', async () => {
   const runtime = { session: { sessionId: 'sdk-version-session' } };
   const frame = sessionFrame({ session_id: runtime.session.sessionId }, 'extension_info_request');
-  const direct = { protocol_version: 2, in_reply_to: frame.id, target_channel_id: frame.channel_id };
+  const direct = { protocol_version: 3, in_reply_to: frame.id, target_channel_id: frame.channel_id };
   const response = await executeSession(runtime, frame, 'sdk-version-owner', null, true);
   assert.deepEqual(decodeServerFrameV2(response), { ...direct, type: 'extension_info', version: SDK_VERSION });
 

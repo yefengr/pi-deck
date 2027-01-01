@@ -5,7 +5,7 @@ import { effectiveProcessStatus, effectiveToolStatus, observeProcessEntries, tim
 const scope = { session_id: "s", leaf_id: "l", group_id: "g" };
 const thought = (key: string, streaming = true, groupId = "g"): ThinkingEntry => ({ kind: "thinking", key, groupId, text: key, streaming });
 const tool = (key: string, group = "g"): ToolEntry => ({ kind: "tool", key, value: {
-  ...scope, group_id: group, protocol_version: 2, type: "timeline_partial", kind: "tool", partial_id: key,
+  ...scope, group_id: group, protocol_version: 3, type: "timeline_partial", kind: "tool", partial_id: key,
   tool_call_id: key, tool: "bash", args: { command: key }, status: "running",
 } });
 const text = (key: string, groupId = "g"): PresentationEntry => ({ kind: "text", key, groupId, text: key, streaming: false, interrupted: false });

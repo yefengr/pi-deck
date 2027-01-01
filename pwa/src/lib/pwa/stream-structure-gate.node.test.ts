@@ -13,12 +13,12 @@ function user(group: string): TimelineViewItem {
 }
 
 function text(id: string, group: string, delta: string): TimelineViewItem {
-  const partial: TimelinePartial = { protocol_version: 2, type: "timeline_partial", ...scope, group_id: group, partial_id: `${id}:assistant:0`, kind: "assistant", status: "delta", delta };
+  const partial: TimelinePartial = { protocol_version: 3, type: "timeline_partial", ...scope, group_id: group, partial_id: `${id}:assistant:0`, kind: "assistant", status: "delta", delta };
   return { kind: "partial", partial, createdAt: 1 };
 }
 
 function tool(id: string, group: string, status: "preparing" | "running" = "running"): TimelineViewItem {
-  const partial: TimelinePartial = { protocol_version: 2, type: "timeline_partial", ...scope, group_id: group, partial_id: `tool:${id}`, kind: "tool", tool_call_id: id, tool: "bash", args: { command: id }, status };
+  const partial: TimelinePartial = { protocol_version: 3, type: "timeline_partial", ...scope, group_id: group, partial_id: `tool:${id}`, kind: "tool", tool_call_id: id, tool: "bash", args: { command: id }, status };
   return { kind: "partial", partial, createdAt: 1 };
 }
 
@@ -35,7 +35,7 @@ function summaryToolFields(callEntryId: string, toolCallId: string) {
 }
 
 function summaryTool(callEntryId: string, toolCallId: string, status: "preparing" | "running" = "running") {
-  const partial = { ...summaryToolFields(callEntryId, toolCallId), protocol_version: 2, type: "timeline_partial", partial_id: `tool:${callEntryId}`, status } as const;
+  const partial = { ...summaryToolFields(callEntryId, toolCallId), protocol_version: 3, type: "timeline_partial", partial_id: `tool:${callEntryId}`, status } as const;
   return { kind: "partial", partial, createdAt: 1 } as const;
 }
 
@@ -268,7 +268,7 @@ test("a message expected to queue does not flush the running reply", () => {
 });
 
 function thinking(id: string, group: string, delta: string): TimelineViewItem {
-  const partial: TimelinePartial = { protocol_version: 2, type: "timeline_partial", ...scope, group_id: group, partial_id: `${id}:thinking:0`, kind: "thinking", status: "delta", delta };
+  const partial: TimelinePartial = { protocol_version: 3, type: "timeline_partial", ...scope, group_id: group, partial_id: `${id}:thinking:0`, kind: "thinking", status: "delta", delta };
   return { kind: "partial", partial, createdAt: 1 };
 }
 

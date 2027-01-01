@@ -93,7 +93,7 @@ test('空配置通过 Control 创建分组并在 Worker 绑定预选', async (t)
     }
   }
   const subscriptionId = crypto.randomUUID();
-  const quotaRequest = { type: 'provider_manage', control_version: 2, request_id: crypto.randomUUID(), channel_id: 'provider-panel',
+  const quotaRequest = { type: 'provider_manage', control_version: 3, request_id: crypto.randomUUID(), channel_id: 'provider-panel',
     project_id, operation: { kind: 'quotas', action: 'subscribe', groupId: choice.groupId, subscriptionId } };
   assert.equal(await owner.route(controlRoute(f.device, generation, encodeControlRequest(quotaRequest))), 'accepted');
   const quotaPacket = await owner.next((packet) => {

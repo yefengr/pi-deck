@@ -1,9 +1,12 @@
+import { uploadHeaderSchema } from "@pi-air/protocol/outer";
 import { clientFrameSchema, serverFrameSchema, type ClientFrame, type ServerFrame } from "@pi-air/protocol/session";
+import type { SendUpload, UploadHeader } from "../pi-air/file-route";
 import { AttachmentUploadError, type SendAttachmentFrame, type UploadResponse } from "./attachment-upload-types";
 
 type RequestFrame = Extract<ClientFrame, { type: `attachment_${string}` }>;
 type PendingRequest = {
-  frame: RequestFrame;
+  frame: RequestFrame | UploadHeader;
+  canReply?: () => boolean;
   resolve: (frame: UploadResponse) => void;
   reject: (error: AttachmentUploadError) => void;
   cleanup: () => void;
@@ -11,11 +14,54 @@ type PendingRequest = {
 
 export class AttachmentRequests {
   private readonly pending = new Map<string, PendingRequest>();
-  constructor(private readonly timeoutMs: number) {}
+  constructor(private readonly timeoutMs: number, private readonly chunkTimeoutMs: number) {}
 
   request(frame: RequestFrame, send: SendAttachmentFrame, signal?: AbortSignal): Promise<UploadResponse> {
-    if (signal?.aborted) return Promise.reject(new AttachmentUploadError("aborted"));
     if (!clientFrameSchema.safeParse(frame).success) return Promise.reject(new AttachmentUploadError("invalid_upload"));
+    return this.start(frame, this.timeoutMs, signal, (startTimer) => {
+      startTimer();
+      return send(frame);
+    });
+  }
+
+  upload(frame: UploadHeader, bytes: Uint8Array, send: SendUpload, signal: AbortSignal, onSent: () => void): Promise<UploadResponse> {
+    if (bytes.byteLength !== frame.length || !uploadHeaderSchema.safeParse(frame).success) {
+      return Promise.reject(new AttachmentUploadError("invalid_upload"));
+    }
+    const route = new AbortController();
+    let sent = false;
+    return this.start(frame, this.chunkTimeoutMs, signal, (startTimer, settle) => send(frame, bytes, {
+      signal: route.signal,
+      sent() {
+        if (route.signal.aborted || sent) return;
+        sent = true;
+        onSent();
+      },
+      admitted(outcome) {
+        switch (outcome) {
+          case "accepted":
+            if (sent) startTimer();
+            break;
+          case "busy":
+          case "timeout":
+            settle(new AttachmentUploadError(outcome, true));
+            break;
+          case "denied":
+            settle(new AttachmentUploadError("invalid_scope"));
+            break;
+          case "stale":
+          case "closed":
+            settle(new AttachmentUploadError("disconnected", true));
+            break;
+        }
+      },
+    }), () => route.abort(), () => sent);
+  }
+
+  private start(frame: PendingRequest["frame"], timeoutMs: number, signal: AbortSignal | undefined,
+    dispatch: (startTimer: () => void, settle: PendingRequest["reject"]) => boolean,
+    cleanupTransport?: () => void, canReply?: () => boolean): Promise<UploadResponse> {
+    if (signal?.aborted) return Promise.reject(new AttachmentUploadError("aborted"));
     return new Promise((resolve, reject) => {
       const settle = (error: AttachmentUploadError) => {
         const entry = this.pending.get(frame.id);
@@ -24,16 +70,22 @@ export class AttachmentRequests {
         entry.cleanup();
         reject(error);
       };
-      const timer = setTimeout(() => settle(new AttachmentUploadError("timeout", true)), this.timeoutMs);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const startTimer = () => {
+        if (timer === undefined && this.pending.has(frame.id)) {
+          timer = setTimeout(() => settle(new AttachmentUploadError("timeout", true)), timeoutMs);
+        }
+      };
       const abort = () => settle(new AttachmentUploadError("aborted"));
       const cleanup = () => {
         clearTimeout(timer);
         signal?.removeEventListener("abort", abort);
+        cleanupTransport?.();
       };
-      this.pending.set(frame.id, { frame, resolve, reject, cleanup });
+      this.pending.set(frame.id, { frame, canReply, resolve, reject, cleanup });
       signal?.addEventListener("abort", abort, { once: true });
       try {
-        if (!send(frame)) settle(new AttachmentUploadError("disconnected", true));
+        if (!dispatch(startTimer, settle)) settle(new AttachmentUploadError("disconnected", true));
       } catch {
         settle(new AttachmentUploadError("disconnected", true));
       }
@@ -43,7 +95,7 @@ export class AttachmentRequests {
   receive(input: ServerFrame): boolean {
     if (!("in_reply_to" in input) || !input.in_reply_to) return false;
     const entry = this.pending.get(input.in_reply_to);
-    if (!entry) return false;
+    if (!entry || entry.canReply?.() === false) return false;
     if (input.type !== "attachment_capabilities" && input.type !== "attachment_state"
       && input.type !== "attachment_error" && input.type !== "attachment_discarded" && input.type !== "protocol_error") return false;
     const parsed = serverFrameSchema.safeParse(input);
@@ -75,10 +127,11 @@ export class AttachmentRequests {
   }
 
   reset(): void {
-    for (const entry of this.pending.values()) {
+    const entries = [...this.pending.values()];
+    this.pending.clear();
+    for (const entry of entries) {
       entry.cleanup();
       entry.reject(new AttachmentUploadError("disconnected", true));
     }
-    this.pending.clear();
   }
 }

@@ -5,7 +5,8 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { componentInputs } from './channel-inputs.mjs';
-import { fileSummary, SITE, validateCore } from './channel-mac-format.mjs';
+import { CURRENT_DATA, fileSummary, HOST_PACKAGE, isKnownHostData, MAX_PACKAGE_JSON, SITE, validateCore,
+  validateIndex, verifyPackagedHost } from './channel-mac-format.mjs';
 import { validateChannelFloor } from './channel-plan.mjs';
 import {
   buildEnv, buildRelay, checkSource, jsonResult, prepareBuildTools, requireBuild, runBuildCommand, runner,
@@ -74,7 +75,8 @@ function checkPlan(plan, state, floor, inputs, metadata) {
       requireBuild(!prior && Number.isSafeInteger(base) && base >= 0 && value.id === highWater + 1, '构建编号未按候选基线分配');
     } else {
       requireBuild(prior?.input === value.input && prior.outer === outer &&
-        (name === 'relay' || prior.control === control && prior.session === session), '复用构建与实际来源协议或指纹不匹配');
+        (name === 'relay' || prior.control === control && prior.session === session) &&
+        (name !== 'host' || isKnownHostData(prior.data)), '复用构建与实际来源协议、指纹或数据格式不匹配');
     }
   }
 }
@@ -144,10 +146,18 @@ async function macCore({ arch, run, runtimeDir, coreDir, id }) {
     ['--input-type=module', '--eval', MAKE_CORE, '--', String(id), arch, runtime, output]), 'macOS 核心回执无效');
   const actual = fileSummary(output);
   requireBuild(actual.bytes > 0 && isDeepStrictEqual(actual, reported), 'macOS 核心归档回执与产物不符');
-  const { core } = jsonResult(await run(`macOS ${arch} 核心清单读取`, '/usr/bin/unzip', ['-p', output, 'app/files.json'],
-    { maxBuffer: 16 * 1024 * 1024 }), 'macOS 核心清单无效');
-  requireBuild(core?.arch === arch && core.build === id && !Object.hasOwn(core, 'files'), 'macOS 核心架构或编号不符');
-  validateCore({ ...core, files: actual.sha256 });
+  const bytes = await run(`macOS ${arch} 核心清单读取`, '/usr/bin/unzip', ['-p', output, 'app/files.json'],
+    { maxBuffer: 16 * 1024 * 1024 });
+  let index;
+  try { index = JSON.parse(bytes); }
+  catch { throw new Error('macOS 核心清单无效'); }
+  const core = index?.core;
+  requireBuild(core?.arch === arch && core.build === id, 'macOS 核心架构或编号不符');
+  requireBuild(core.data === CURRENT_DATA, 'macOS 新构建必须使用当前 Host 数据格式');
+  validateIndex(index, validateCore({ ...core, files: hash(bytes) }));
+  const pkg = await run(`macOS ${arch} Host 包声明读取`, '/usr/bin/unzip', ['-p', output, `app/${HOST_PACKAGE}`],
+    { maxBuffer: MAX_PACKAGE_JSON });
+  verifyPackagedHost(pkg, index);
   return [arch, { actual, data: core.data }];
 }
 

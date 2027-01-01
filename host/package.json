@@ -1,5 +1,6 @@
 {
   "name": "@yefengr/pi-air",
+  "piAirDataFormat": 2,
   "version": "1.0.0-rc.2",
   "description": "Pi Air 本机 Host：pi-air CLI、macOS 常驻服务与受管会话的 Pi SDK Worker 监督",
   "license": "MIT",

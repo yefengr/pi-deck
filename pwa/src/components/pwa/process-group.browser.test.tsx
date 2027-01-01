@@ -19,7 +19,7 @@ import { THINKING_SUMMARY_WINDOW_MS } from "./use-thinking-heading";
 // 隔离的合成展示数据，不连接真实会话，也不写入历史或运行状态。
 const scope = { session_id: "process-fixture", leaf_id: "leaf", group_id: "run" };
 const tool = (key: string, status?: "complete" | "error" | "interrupted", command = `pnpm ${key}`): ToolEntry => ({ kind: "tool", key, value: status === undefined ? {
-  ...scope, protocol_version: 2, type: "timeline_partial", kind: "tool", partial_id: key, tool_call_id: key, tool: "bash", args: { command }, status: "running",
+  ...scope, protocol_version: 3, type: "timeline_partial", kind: "tool", partial_id: key, tool_call_id: key, tool: "bash", args: { command }, status: "running",
 } : {
   ...scope, kind: "tool", event_id: key, timestamp: 1, tool_call_id: key, tool: "bash", args: { command }, truncated: false,
   ...(status === "error" ? { status, error: "failed" } : status === "interrupted" ? { status } : { status, result: "done" }),
@@ -592,7 +592,7 @@ test("process headings and details share monospace body text while keeping summa
   expectTechnical(heading, ".pwa-tool-verb");
   expectTechnical(heading, ".pwa-tool-target");
   view.update({ entries: [...entries.slice(1, -1), tool("check", "complete"), { ...read, value: {
-    ...scope, protocol_version: 2, type: "timeline_partial", kind: "tool", partial_id: "read", tool_call_id: "read", tool: "read", args: { path: "src/check.ts", offset: 2, limit: 3 }, status: "running",
+    ...scope, protocol_version: 3, type: "timeline_partial", kind: "tool", partial_id: "read", tool_call_id: "read", tool: "read", args: { path: "src/check.ts", offset: 2, limit: 3 }, status: "running",
   } }] });
   expectTechnical(heading, ".pwa-tool-context");
   expectTechnical(heading, ".pwa-tool-target");

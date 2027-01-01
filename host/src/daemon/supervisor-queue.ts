@@ -3,16 +3,14 @@
 // 在任务真正结算（结果、撤销或停止）时才归还 credit。
 
 import { AirError } from './store.js';
-import { SESSION_BYTES, SESSION_TASKS, type TrafficClass } from './supervisor-ipc.js';
+import { SESSION_BYTES, SESSION_TASKS, type ParentTask, type TrafficClass } from './supervisor-ipc.js';
 
-export type QueuedTask = {
-  readonly id: string;
-  readonly ownerId: string;
-  readonly ct: string;
-  readonly trafficClass: TrafficClass;
+export type QueuedTask = Readonly<ParentTask> & {
   readonly heartbeat: boolean;
   readonly bytes: number;
   readonly resolve: (value: string | undefined) => void;
+  /** 已知租约失效可先拒绝调用方；IPC credit 仍等 Worker 结算后归还。 */
+  readonly reject: (error: AirError) => void;
   /** 可选的流式输出；返回 false 表示接收方停止接收。任务结算后释放引用。 */
   onOutput?: (ct: string) => Promise<boolean>;
   settled: boolean;

@@ -136,6 +136,10 @@ export function pwaRoutingPlugin() {
       }
 
       const { pathname, search } = url;
+      if (pathname.startsWith("/_air_media/")) {
+        response.writeHead(404, { "Cache-Control": "no-store" }).end();
+        return;
+      }
       if (isPushPath(pathname)) {
         response.statusCode = 404;
         response.setHeader("Content-Type", "text/plain; charset=utf-8");

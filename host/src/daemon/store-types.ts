@@ -104,7 +104,7 @@ export type WorktreeOperation = {
 };
 
 export type State = {
-  format: 1;
+  format: 1 | 2;
   deviceId: string;
   aclRevision: number;
   owners: Owner[];
@@ -114,7 +114,7 @@ export type State = {
 };
 
 export const VOLUME_UUID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
-export const STATE_FORMAT = 1 as const;
+export const STATE_FORMAT = 2 as const;
 export const IDENTITY_FORMAT = 1 as const;
 export const STATE_MAX_BYTES = 4 * 1024 * 1024;
 export const MAX_OPERATIONS = 4096;

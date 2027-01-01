@@ -5,7 +5,7 @@ import { page, userEvent } from "vitest/browser";
 import { PUBLISHED_FILE_TYPE, type PublishedFileDescriptor } from "@pi-air/protocol/session";
 import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 import { replySelectors, visibleCompletionElement } from "@/lib/pwa/completion-visibility";
-import { FILE_CACHE_BYTES, FileTransferCache } from "@/lib/pwa/file-transfer-cache";
+import { FILE_CACHE_BYTES, FileMemoryPool, FileTransferCache } from "@/lib/pwa/file-transfer-cache";
 import { useSettingsRoute } from "@/lib/pwa/settings-route";
 import { renderPwa } from "@/test/browser/render";
 import clip from "@/test/fixtures/320x180.mp4?url";
@@ -18,6 +18,8 @@ const base = { session_id: "session", leaf_id: "leaf", group_id: "group", timest
 const reply: TimelineEvent = { ...base, kind: "assistant", event_id: "answer", status: "complete", blocks: [{ type: "text", text: "Here are the results" }] };
 const end: TimelineEvent = { ...base, kind: "run_end", status: "complete", event_id: "end" };
 const MiB = 1024 * 1024;
+const mibBlob = new Blob([new Uint8Array(MiB)]);
+const sizedBlob = (bytes: number) => new Blob(Array<Blob>(bytes / MiB).fill(mibBlob));
 const media = (i: number, mime = "image/png", size = 8 * MiB): TimelineEvent => ({ ...base, kind: "custom", event_id: `p${i}`, truncated: false,
   payload: { custom_type: PUBLISHED_FILE_TYPE, data: { file_name: `sample.${mime.split("/")[1]}`, mime_type: mime, byte_length: size, tool_call_id: `t${i}` } } });
 const movie = (i: number) => media(i, "video/mp4", 20 * MiB);
@@ -41,7 +43,7 @@ async function harness(initial: TimelineEvent[], auto = false) {
   const list = createRef<HTMLDivElement>();
   const bottom = createRef<HTMLDivElement>();
   const states = new Map<string, PublishedFileViewState>();
-  const cache = new FileTransferCache(FILE_CACHE_BYTES, () => {}, id => states.delete(id));
+  const cache = new FileTransferCache(new FileMemoryPool(FILE_CACHE_BYTES), () => {}, id => states.delete(id));
   const reading = vi.fn();
   let dock: HTMLDivElement | null = null;
   let navigation = 0;
@@ -51,23 +53,32 @@ async function harness(initial: TimelineEvent[], auto = false) {
   let update!: () => void;
   let route!: ReturnType<typeof useSettingsRoute>;
   let finish!: () => void;
-  const open = vi.fn<PublishedFilesView["open"]>(async (file, intent) => {
-    const descriptor = file as PublishedFileDescriptor;
+  let grant = 0;
+  const commit = (descriptor: PublishedFileDescriptor, state: PublishedFileViewState) => {
     const id = descriptor.publication_id;
-    if (intent === "download") {
-      states.set(id, { phase: "reading", receivedBytes: 4 * MiB });
-      await new Promise<void>(resolve => { finish = resolve; });
-    }
-    if (intent === "auto" && !auto) return;
     const bytes = descriptor.byte_length;
     if (!cache.reserve(bytes)) throw new Error("Pinned thumbnails exhausted the cache");
-    const result = descriptor.mime_type === "video/mp4" ? videoReady : ready;
-    cache.commit(id, { url: result.url!, blob: new Blob(), sha256: "abc" });
-    states.set(id, { ...result, receivedBytes: bytes });
+    cache.commit(id, { url: state.url!, blob: sizedBlob(bytes), sha256: "abc" });
+    states.set(id, { ...state, receivedBytes: bytes });
     update();
+  };
+  const open = vi.fn<PublishedFilesView["open"]>(async (file, intent) => {
+    if (intent === "auto" && !auto) return;
+    const descriptor = file as PublishedFileDescriptor;
+    commit(descriptor, descriptor.mime_type === "video/mp4" ? videoReady : ready);
+  });
+  const download = vi.fn<NonNullable<PublishedFilesView["download"]>>(async file => {
+    const descriptor = file as PublishedFileDescriptor;
+    const id = descriptor.publication_id;
+    const started = grant;
+    states.set(id, { phase: "reading", intent: "download", receivedBytes: 4 * MiB });
+    update();
+    await new Promise<void>(resolve => { finish = resolve; });
+    if (started !== grant) return;
+    commit(descriptor, { ...videoReady, intent: "download", stage: "save_ready", fileName: descriptor.file_name });
   });
   const view: PublishedFilesView = { scopeToken: {}, get canFetch() { return access === "online"; }, active: false,
-    getState: id => states.get(id), open, cancel: vi.fn(), pin: id => cache.pin(id), unpin: id => cache.unpin(id), onReadingChange: reading };
+    getState: id => states.get(id), open, download, cancel: vi.fn(), pin: id => cache.pin(id), unpin: id => cache.unpin(id), onReadingChange: reading };
   function Feed() {
     const [, refresh] = useState(0);
     route = useSettingsRoute();
@@ -80,9 +91,13 @@ async function harness(initial: TimelineEvent[], auto = false) {
     </ReaderLayoutContext.Provider>;
   }
   const screen = await renderPwa(<Feed />);
-  return { screen, open, states, reading, list, update, finish: () => finish(), cache,
+  return { screen, open, download, states, reading, list, update, finish: () => finish(), cache,
     show: (items: TimelineEvent[], before?: string) => { events = items; gap = before; update(); },
-    access: (next: typeof access) => { access = next; update(); },
+    access: (next: typeof access) => {
+      if (next === "blocked") { grant++; cache.reset(); states.clear(); }
+      access = next;
+      update();
+    },
     split: (target: HTMLDivElement) => { dock = target; update(); },
     settings: () => flushSync(() => route.openSettings({ kind: "workspace" })),
     notify: () => { route.exitForNotification(); navigation++; update(); },
@@ -127,10 +142,12 @@ test("collapsed 12: download the last original once, across list close and regro
     await expect.poll(() => document.activeElement === listButton()).toBe(true);
     h.show(items, "p11");
     h.finish();
-    await expect.poll(() => save.mock.calls.length).toBe(1);
-    expect((save.mock.contexts[0] as HTMLAnchorElement).download).toBe("sample.mp4");
+    const returned = h.screen.getByRole("link", { name: "Save file", exact: true });
+    await expect.element(returned).toHaveAttribute("download", "sample.mp4");
     expect(document.querySelector("video, .pwa-file-reader")).toBeNull();
-    expect(h.open.mock.calls.filter(([, intent]) => intent !== "auto")).toEqual([[expect.objectContaining({ publication_id: "p11" }), "download"]]);
+    expect(h.open.mock.calls.filter(([, intent]) => intent !== "auto")).toEqual([]);
+    expect(h.download).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ publication_id: "p11" }), "card");
+    expect(save).not.toHaveBeenCalled();
   } finally { await h.screen.unmount(); }
 });
 
@@ -141,7 +158,7 @@ test.each([true, false])("visible originals are evictable to fit a 20 MiB video 
     for (let i = 0; i < 6; i++) {
       const id = `p${i}`;
       expect(h.cache.reserve(8 * MiB)).toBe(true);
-      h.cache.commit(id, { blob: new Blob(), sha256: id, url });
+      h.cache.commit(id, { blob: sizedBlob(8 * MiB), sha256: id, url });
       h.states.set(id, ready);
     }
     h.update();
@@ -161,7 +178,7 @@ test("paging releases a 45 MiB original before another 25 MiB video can play", a
   const h = await harness([media(0, "video/mp4", 45 * MiB), media(1, "video/mp4", 25 * MiB), end]);
   try {
     expect(h.cache.reserve(45 * MiB)).toBe(true);
-    h.cache.commit("p0", { url: clip, blob: new Blob(), sha256: "first" });
+    h.cache.commit("p0", { url: clip, blob: sizedBlob(45 * MiB), sha256: "first" });
     h.states.set("p0", videoReady);
     h.update();
     tile(0).click();
@@ -185,12 +202,14 @@ test("a late list download cannot save after a grant was revoked and restored", 
     listButton().click();
     await expect.element(h.screen.getByRole("dialog")).toBeVisible();
     button('[data-list-file="p0"] button').click();
-    await expect.poll(() => h.open.mock.calls.length).toBe(1);
+    await expect.poll(() => h.download.mock.calls.length).toBe(1);
     h.access("blocked");
     expect(document.querySelector(".pwa-media-list")).toBeNull();
     h.access("online");
     h.finish();
     await paint();
+    expect(h.states.has("p0")).toBe(false);
+    expect(document.querySelector('[data-publication-id="p0"] a[download]')).toBeNull();
     expect(save).not.toHaveBeenCalled();
   } finally { await h.screen.unmount(); }
 });

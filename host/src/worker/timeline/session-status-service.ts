@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from '@pi-air/protocol/session';
 import { SESSION_STATUS_LEASE_MS, type ClientFrame, type ServerFrame } from "@pi-air/protocol/session";
 import type { StatusSnapshot } from "./session-status-data.js";
 
@@ -130,7 +131,7 @@ export class SessionStatusService {
     for (const binding of this.bindings) for (const subscription of binding.subscriptions.values()) {
       if (computation.generation !== this.generation) return;
       if (snapshot) { this.deliver(binding, subscription, snapshot); continue; }
-      if (this.active(binding, subscription)) binding.send({ protocol_version: 2, type: "protocol_error",
+      if (this.active(binding, subscription)) binding.send({ protocol_version: WIRE_SESSION_VERSION, type: "protocol_error",
         target_channel_id: subscription.request.channel_id, in_reply_to: subscription.request.id,
         code: "internal_error", message: "Session status is unavailable." });
       this.close(binding, subscription.request.channel_id);
@@ -146,7 +147,7 @@ export class SessionStatusService {
     }
     const serialized = JSON.stringify(snapshot.status);
     if (subscription.last === serialized) return;
-    const frame: ServerFrame = { protocol_version: 2, type: "session_status", target_channel_id: request.channel_id,
+    const frame: ServerFrame = { protocol_version: WIRE_SESSION_VERSION, type: "session_status", target_channel_id: request.channel_id,
       session_id: snapshot.sessionId, leaf_id: snapshot.leafId, subscription_id: request.id,
       ...(subscription.last === null ? { in_reply_to: request.id } : {}), status: snapshot.status };
     if (!binding.send(frame)) { this.close(binding, request.channel_id); return; }

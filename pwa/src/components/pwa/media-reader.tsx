@@ -6,7 +6,7 @@ import type { AttachmentPreview, PublishedFileDescriptor } from "@pi-air/protoco
 import { useI18n } from "@/lib/i18n";
 import { MOBILE_LAYOUT_QUERY } from "@/lib/ui/viewport-queries";
 import { FileReferenceFeedback } from "./file-reference-feedback";
-import { MediaDownload } from "./media-delivery";
+import { MediaDownload, fileDownloadError, fileDownloadPending, useFileDownloadStatus } from "./media-delivery";
 import { usePublishedFilesView } from "./published-files-context";
 import { type MediaStep, useMediaSwipeSurface } from "./media-swipe";
 import { PublishedImage } from "./published-image";
@@ -16,7 +16,7 @@ import { ReaderShell } from "./reader-shell";
 import { mediaVideoUrl, useMediaReader } from "./use-media-reader";
 import { usePwaMotionDuration } from "./use-pwa-motion";
 import { VideoCover } from "./video-cover";
-import { VideoPlayer } from "./video-player";
+import { StreamFeedback, VideoPlayer } from "./video-player";
 import "./media-reader.css";
 
 type MediaReaderProps = {
@@ -65,7 +65,10 @@ function MediaFeedback({ reader }: { reader: Reader }) {
   const { state, selection, info, canFetch, busy, retry, scope } = reader;
   const id = selection.file.publication_id;
   const files = usePublishedFilesView();
-  const downloadError = state?.phase !== "ready" && scope.error(id);
+  const downloadStatus = useFileDownloadStatus();
+  const pending = !!files && fileDownloadPending(files, id, state, scope);
+  const downloadError = files ? fileDownloadError(files, id, state, scope) : undefined;
+  if (selection.activated && state?.stream) return <StreamFeedback stream={state.stream} retry={retry} />;
   if (busy) return <div className="pwa-file-feedback" role="status"><span>{t.files.mediaBusy}</span>
     {info?.kind && <Button variant="transparent" disabled>{t.common.retry}</Button>}
   </div>;
@@ -73,6 +76,7 @@ function MediaFeedback({ reader }: { reader: Reader }) {
     const feedback = downloadError && state?.phase !== "opening" && state?.phase !== "reading"
       ? { receivedBytes: 0, phase: "error" as const, error: downloadError } : state;
     return <FileReferenceFeedback state={feedback} canFetch={canFetch} downloadBusy={!info && !downloadError}
+      downloadStatus={downloadStatus(state, state?.byteLength ?? selection.file.byte_length, pending)}
       onDownload={() => {}} onRetry={() => {
         // 下载失败仍由卡片意图重试，不能把保存视频误当成点播放。
         if (downloadError) {
@@ -177,7 +181,7 @@ export function MediaReader({ file, media, opened, closing = false, source, post
   </>;
   const stage = { reader, name, poster: cover, closing: closing || dismissed };
   return <>
-    {videoUrl && <VideoPlayer key={`${id}:${videoUrl}`} id={id} name={name} url={videoUrl} sha256={state?.sha256} poster={cover}
+    {videoUrl && <VideoPlayer key={`${id}:${videoUrl}`} id={id} file={selection.file} playback={state?.stream?.playback} name={name} url={videoUrl} sha256={state?.sha256} poster={cover}
       target={expanded?.opened && !mobile && overlaySurface && secondary || surface && primary} />}
     <ReaderShell opened={opened} onClose={close} onExitTransitionEnd={onExitTransitionEnd} onEnterTransitionEnd={() => setEntered(true)}
       title={name} closeLabel={t.files.closeReader} historyKey="piAirFileReader" className="pwa-file-reader" onSurface={setSurface}

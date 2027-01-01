@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { canRestoreWithdrawDraft, captureWithdrawText, matchesMessageWithdrawReply, withWithdrawPreviews } from "./message-withdraw";
 
 const request = { messageId: "original", sessionId: "session", text: "Original text", channelId: "channel", connectionGeneration: 3, draftKey: "draft" };
-const reply = { protocol_version: 2, type: "action_ok", action: "session_message_withdraw", phase: "completed", target_channel_id: "channel",
+const reply = { protocol_version: 3, type: "action_ok", action: "session_message_withdraw", phase: "completed", target_channel_id: "channel",
   session_id: "session", message_id: "original", in_reply_to: "withdraw", draft: { attachments_unavailable: false } } as const;
 
 test("captures displayed metadata, including explicit empty text, ahead of formal text blocks", () => {
@@ -47,7 +47,7 @@ test("withdraw results only match the original operation, target and connection 
 });
 
 test("withdraw errors are associated with the captured request, including connection and reply channel", () => {
-  const error = { protocol_version: 2, type: "action_error", action: "session_message_withdraw", target_channel_id: "channel", in_reply_to: "withdraw", error: "session_withdraw_queue_not_empty" } as const;
+  const error = { protocol_version: 3, type: "action_error", action: "session_message_withdraw", target_channel_id: "channel", in_reply_to: "withdraw", error: "session_withdraw_queue_not_empty" } as const;
   expect(matchesMessageWithdrawReply(request, "withdraw", error, request)).toBe(true);
   expect(matchesMessageWithdrawReply(request, "withdraw", { ...error, action: "session_reload" }, request)).toBe(false);
   expect(matchesMessageWithdrawReply(request, "withdraw", { ...error, in_reply_to: "old" }, request)).toBe(false);

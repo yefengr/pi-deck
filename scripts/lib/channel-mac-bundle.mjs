@@ -5,8 +5,8 @@ import { chmodSync, constants, copyFileSync, linkSync, mkdirSync, mkdtempSync, r
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { must, SYSTEM_PATH } from './air-mac.mjs';
-import { fileSummary, hasReleaseMetadata, indexFiles, INSTALL_FILES, NODE, NODE_VERSION, SEARCH_LICENSES, SITE,
-  validateCore, validateRelease } from './channel-mac-format.mjs';
+import { CURRENT_DATA, fileSummary, hasReleaseMetadata, HOST_PACKAGE, indexFiles, INSTALL_FILES, NODE, NODE_VERSION,
+  SEARCH_LICENSES, SITE, validateCore, validateIndex, validateRelease } from './channel-mac-format.mjs';
 import { probeMac } from './channel-mac-probe.mjs';
 
 // https://nodejs.org/dist/v24.22.3/SHASUMS256.txt，锁定 .tar.xz，不在安装时下载。
@@ -59,9 +59,10 @@ export async function buildMacCore({ build, arch, runtime, output }) {
     installRuntime(app, arch, runtime, scratch);
     const { stageHost } = await import('./channel-mac-deps.mjs');
     await stageHost({ repo: REPO, target: join(app, 'host'), arch });
-    const pkg = join(app, 'host/package.json');
+    const pkg = join(app, HOST_PACKAGE);
     const metadata = JSON.parse(readFileSync(pkg, 'utf8'));
-    must(metadata.name === '@yefengr/pi-air' && !Object.hasOwn(metadata, 'piAirBuild'), 'Host 打包元数据无效');
+    must(metadata?.name === '@yefengr/pi-air' && !Object.hasOwn(metadata, 'piAirBuild') && metadata.piAirDataFormat === CURRENT_DATA,
+      'Host 打包元数据或数据格式声明无效');
     chmodSync(pkg, 0o600);
     writeFileSync(pkg, JSON.stringify({ ...metadata, piAirBuild: build }));
     // Pi 的 npm 产物没有附上游许可正文。同步自 earendil-works/pi@v1.10.0 的 LICENSE。
@@ -80,7 +81,7 @@ export async function buildMacCore({ build, arch, runtime, output }) {
       chmodSync(file, name === 'install.command' ? 0o700 : 0o600);
       return [name, fileSummary(file).sha256];
     });
-    const core = { schema: 1, site: SITE, build, data: 1, arch };
+    const core = { schema: 1, site: SITE, build, data: metadata.piAirDataFormat, arch };
     const index = join(app, 'files.json');
     writeFileSync(index, JSON.stringify({ core, app: files, installer }), { mode: 0o600, flag: 'wx' });
     const names = [...INSTALL_FILES, 'app/files.json'];
@@ -95,7 +96,7 @@ export async function buildMacCore({ build, arch, runtime, output }) {
 }
 
 // 仅在摘要匹配的核心上追加渠道清单和新版安装器的显示信息，不执行核心代码。
-export function wrapMacCore({ source, expected, build, arch, channel, version, output }) {
+export function wrapMacCore({ source, expected, build, data, arch, channel, version, output }) {
   must(isAbsolute(source) && isAbsolute(output) && ['preview', 'stable'].includes(channel), '需要绝对路径和有效的下载渠道');
   const scratch = mkdtempSync(join(dirname(output), '.wrap-'));
   try {
@@ -109,8 +110,9 @@ export function wrapMacCore({ source, expected, build, arch, channel, version, o
     const files = createHash('sha256').update(bytes).digest('hex');
     const index = JSON.parse(bytes);
     const { core } = index;
-    must(core.build === build && core.arch === arch && !Object.hasOwn(core, 'files'), '目标构建或架构不符');
+    must(core?.build === build && core?.arch === arch && core?.data === data, '目录构建、架构或数据格式与核心不符');
     const manifest = { ...validateCore({ ...core, files }), channel };
+    validateIndex(index, manifest);
     const release = validateRelease({ version, channel, build, arch }, manifest, version);
     mkdirSync(join(scratch, 'app'), { mode: 0o700 });
     const additions = [['app/manifest.json', manifest]];

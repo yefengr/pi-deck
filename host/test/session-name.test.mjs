@@ -374,7 +374,7 @@ test('离线列表按同步批次核验卷身份，保留逐文件核验并拒�
   });
   const supervisor = new Supervisor(store, { agentDir: f.agentDir, onEndpoint() {}, persistentIdentities: identities });
   const ctx = { store, supervisor, accepting: () => true, unavailableProjects: new Set() };
-  const request = { type: 'list_slots', request_id: 'request', channel_id: 'channel', control_version: 2 };
+  const request = { type: 'list_slots', request_id: 'request', channel_id: 'channel', control_version: 3 };
   const first = await executeControl(ctx, owner, request);
   assert.deepEqual(first.result.items.flatMap(({ session_name }) => session_name ? [session_name] : []).sort(), ['One', 'Two']);
   assert.deepEqual(first.result.items.filter((slot) => slot.created_at !== undefined).map((slot) => slot.session_name).sort(), ['One', 'Two']);
@@ -448,7 +448,7 @@ test('list_slots 只为已授权请求的返回页读取名称', async () => {
       calls.push(slot.slot_id); return [slot.slot_id, 'Named'];
     })) },
   };
-  const request = { type: 'list_slots', request_id: 'request', channel_id: 'channel', control_version: 2 };
+  const request = { type: 'list_slots', request_id: 'request', channel_id: 'channel', control_version: 3 };
   const first = await executeControl(ctx, owner, request);
   assert.deepEqual(calls, slots.slice(0, -1).map((slot) => slot.slot_id));
   assert.equal(first.result.items.length, MAX_CONTROL_PAGE_ITEMS);

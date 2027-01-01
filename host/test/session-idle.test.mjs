@@ -116,7 +116,7 @@ test('延迟投递、重试、压缩、工具和 SDK 私有队列均阻止回收
   for (const type of ['session_hello', 'session_sync', 'ping', 'retry_subscribe', 'session_status_subscribe', 'attachment_status_request',
     'attachment_capabilities_request', 'attachment_discard', 'list_models', 'user_message_status_request']) assert.equal(sessionWork({ type }), false, type);
   for (const type of ['session_name_set', 'user_message', 'session_reload', 'model_set', 'thinking_set', 'session_message_withdraw',
-    'queued_message_steer', 'attachment_chunk']) assert.equal(sessionWork({ type }), true, type);
+    'queued_message_steer', 'attachment_begin']) assert.equal(sessionWork({ type }), true, type);
 });
 
 test('放弃的上传过期后，无新请求也会重新宣布会话空闲', async t => {
@@ -130,7 +130,7 @@ test('放弃的上传过期后，无新请求也会重新宣布会话空闲', as
     () => {}, message => sent.push(message), parseSessionEntries);
   t.after(async () => { try { await resources.dispose(); } finally { rmSync(root, { recursive: true, force: true }); } });
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
-  const request = (type, fields = {}) => resources.attachment({ protocol_version: 2, type, id: randomUUID(), channel_id: 'channel',
+  const request = (type, fields = {}) => resources.attachment({ protocol_version: 3, type, id: randomUUID(), channel_id: 'channel',
     session_id: manager.getSessionId(), ...fields }, 'owner');
   const { upload_scope } = await request('attachment_capabilities_request');
   const common = { upload_scope, upload_id: 'partial' };

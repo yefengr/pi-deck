@@ -3,12 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { decodeServerFrameV2 } from '@pi-air/protocol/session';
+import { decodeServerFrameV2, PROTOCOL_VERSION as protocolVersion } from '@pi-air/protocol/session';
 import { Client, control, eventually, fixture, pair, session, sessionFrame, subscribe } from './fixture.mjs';
 
 const retryMarker = 'fixture-retry-twice';
 const baseDelayMs = 2_000;
-const protocolVersion = 2;
 
 function inner(packet) {
   return packet.type === 'route' && packet.purpose === 'session' ? decodeServerFrameV2(Buffer.from(packet.ct, 'base64')) : null;

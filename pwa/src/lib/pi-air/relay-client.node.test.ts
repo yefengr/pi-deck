@@ -98,7 +98,7 @@ function sentFrames(socket: FakeWebSocket): Array<Record<string, unknown>> {
   return socket.sent.map((frame) => JSON.parse(frame) as Record<string, unknown>);
 }
 
-test("hello is a strict Outer 4 Owner frame and authentication stays pending until relay_info", async () => {
+test("hello is a strict Outer 5 Owner frame and authentication stays pending until relay_info", async () => {
   const socket = new FakeWebSocket();
   const client = await createClient(socket);
   vi.useFakeTimers();
@@ -565,7 +565,7 @@ test.each([[1, 2], [2, 3]])("blocks business routes and endpoint updates for Con
   client.on("control", discovery);
   const oldRuntime = "33333333-3333-4333-8333-333333333333";
   const currentRuntime = "44444444-4444-4444-8444-444444444444";
-  const online = { type: "device_state", device_id: deviceId, online: true, control_version: 2, session_version: 2, host_build: 0, endpoints: [] };
+  const online = { type: "device_state", device_id: deviceId, online: true, control_version: 3, session_version: 3, host_build: 0, endpoints: [] };
   const update = { type: "endpoint_upserted", device_id: deviceId, control_runtime_id: currentRuntime,
     endpoint: { endpoint_id: endpointId, runtime_instance_id: runtimeInstanceId, metadata: { name: "ignored" } } };
   const deliver = (frame: Record<string, unknown>) => socket.message(JSON.stringify(frame));

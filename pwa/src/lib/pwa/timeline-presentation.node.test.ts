@@ -26,7 +26,7 @@ function tool(id: string, timestamp: number): Extract<TimelineEvent, { kind: "to
   return { ...base, event_id: `event-${id}`, timestamp, kind: "tool", tool_call_id: id, tool: "read", args: { path: `${id}.ts` }, truncated: false, status: "complete", result: id };
 }
 function partial(id: string): Extract<TimelinePartial, { kind: "tool" }> {
-  return { protocol_version: 2, type: "timeline_partial", ...base, partial_id: `partial-${id}`, kind: "tool", tool_call_id: id, tool: "read", args: { path: `${id}.ts` }, status: "running", delta: "working" };
+  return { protocol_version: 3, type: "timeline_partial", ...base, partial_id: `partial-${id}`, kind: "tool", tool_call_id: id, tool: "read", args: { path: `${id}.ts` }, status: "running", delta: "working" };
 }
 function item(event: TimelineEvent | TimelinePartial): TimelineViewItem {
   return "event_id" in event ? { kind: "event", event } : { kind: "partial", createdAt: 1, partial: event };
@@ -62,7 +62,7 @@ test("loading earlier history inserts it before existing records without moving 
 });
 
 test.each(["assistant", "thinking"] as const)("keeps %s block identity across leaf advancement and isolates session/turn/message/index", kind => {
-  const live: TimelinePartial = { protocol_version: 2, type: "timeline_partial", ...base,
+  const live: TimelinePartial = { protocol_version: 3, type: "timeline_partial", ...base,
     partial_id: `answer:${kind}:0`, kind, status: "delta", delta: "Readable" };
   const first = projectTimeline([item(live)]);
   const advanced = projectTimeline([item({ ...live, leaf_id: "next" })], first);
@@ -77,7 +77,7 @@ test.each(["assistant", "thinking"] as const)("keeps %s block identity across le
 });
 
 test("retains thinking identity as the formal message replaces its partial", () => {
-  const thinking: TimelinePartial = { protocol_version: 2, type: "timeline_partial", ...base, partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: "Considering" };
+  const thinking: TimelinePartial = { protocol_version: 3, type: "timeline_partial", ...base, partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: "Considering" };
   const first = projectTimeline([item(thinking)]);
   const view = projectTimeline([item({ ...answer("answer", "Answer"), blocks: [{ type: "thinking", text: "Considered" }, { type: "text", text: "Answer" }] })], first);
   expect(view.entries[0]).toMatchObject({ kind: "thinking", key: first.entries[0].key, streaming: false, text: "Considered" });
@@ -111,7 +111,7 @@ test("isolates empty thinking traces by session and turn, not by appended leaf",
 });
 
 test("keeps live empty thinking separate and retains a trace after completion", () => {
-  const thinking: TimelinePartial = { protocol_version: 2, type: "timeline_partial", ...base, partial_id: "answer:thinking:0", kind: "thinking", status: "running", delta: "" };
+  const thinking: TimelinePartial = { protocol_version: 3, type: "timeline_partial", ...base, partial_id: "answer:thinking:0", kind: "thinking", status: "running", delta: "" };
   const first = projectTimeline([item(thinking), item({ ...thinking, partial_id: "answer:thinking:1" })]);
   expect(first.entries).toHaveLength(2);
   expect(first.entries.every(entry => entry.kind === "thinking" && entry.streaming)).toBe(true);
@@ -189,7 +189,7 @@ test.each([
   ["thinking", "thinking"], ["thinking", "tool"], ["tool", "thinking"], ["tool", "tool"],
 ] as const)("G05 breaks retained %s → %s across a source gap without duplicating its notice", (leftKind, rightKind) => {
   const live = (kind: "thinking" | "tool", id: string): TimelinePartial => kind === "tool" ? partial(id) : {
-    protocol_version: 2, type: "timeline_partial", ...base, partial_id: `${id}:thinking:0`, kind: "thinking", status: "delta", delta: id,
+    protocol_version: 3, type: "timeline_partial", ...base, partial_id: `${id}:thinking:0`, kind: "thinking", status: "delta", delta: id,
   };
   const formal = (kind: "thinking" | "tool", id: string): TimelineEvent => kind === "tool" ? tool(id, 2) : {
     ...answer(id, ""), blocks: [{ type: "thinking", text: id }],
@@ -236,7 +236,7 @@ test("reuses unchanged entries while only the streaming tail advances", () => {
   const end = item({ ...base, event_id: "end", timestamp: 3, kind: "run_end", status: "complete" });
   const history = [item(answer("history", "History")), item(tool("read", 2)), end];
   const live = (text: string): TimelineViewItem => item({
-    protocol_version: 2, type: "timeline_partial", ...base, partial_id: "bench-answer:assistant:0",
+    protocol_version: 3, type: "timeline_partial", ...base, partial_id: "bench-answer:assistant:0",
     kind: "assistant", status: "delta", delta: text,
   });
   const first = projectTimeline([...history, live("Strea")]);
@@ -251,7 +251,7 @@ test("reuses unchanged scalar fields and shared immutable tool values across a r
   const unchangedTool = tool("read", 2);
   const thinking = (): TimelineViewItem => ({
     kind: "partial", createdAt: 1, thinkingTextEpoch: epoch,
-    partial: { protocol_version: 2, type: "timeline_partial", ...base, partial_id: "bench-answer:thinking:0", kind: "thinking", status: "delta", delta: "Reasoning" },
+    partial: { protocol_version: 3, type: "timeline_partial", ...base, partial_id: "bench-answer:thinking:0", kind: "thinking", status: "delta", delta: "Reasoning" },
   });
   const first = projectTimeline([item(answer("history", "History")), item(unchangedTool), thinking()]);
   const rebuilt = projectTimeline([item(answer("history", "History")), item(unchangedTool), thinking()], first);
@@ -275,7 +275,7 @@ test("rebuilds text entries when a displayed field changes without the key", () 
 test("rebuilds thinking entries when the streaming epoch or text changes", () => {
   const thinking = (epoch: object, text: string): TimelineViewItem => ({
     kind: "partial", createdAt: 1, thinkingTextEpoch: epoch,
-    partial: { protocol_version: 2, type: "timeline_partial", ...base, partial_id: "bench-answer:thinking:0", kind: "thinking", status: "delta", delta: text },
+    partial: { protocol_version: 3, type: "timeline_partial", ...base, partial_id: "bench-answer:thinking:0", kind: "thinking", status: "delta", delta: text },
   });
   const epoch = {};
   const first = projectTimeline([thinking(epoch, "Reasoning")]);

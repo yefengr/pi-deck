@@ -8,13 +8,16 @@ import { wrapMacCore } from '../lib/channel-mac-bundle.mjs';
 import { CLI, cliScript, fileSummary, indexFiles, INSTALL_FILES, NODE, readManifest, SEARCH_LICENSES, SITE, verifyApp, WORKER } from '../lib/channel-mac-format.mjs';
 import { targetContext } from '../channel-install.mjs';
 
-function files(t, legacy = false) {
+function files(t, { legacy = false, data = 2 } = {}) {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "mac 'zip-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const app = join(dir, 'app');
+  const core = { schema: 1, data, build: 18, site: SITE, arch: process.arch };
   for (const path of [NODE, CLI, WORKER, 'host/package.json', 'host/LICENSE', 'host/Pi-LICENSE', 'runtime/LICENSE']) {
     mkdirSync(dirname(join(app, path)), { recursive: true });
-    writeFileSync(join(app, path), path, { mode: path === NODE ? 0o700 : 0o600 });
+    const content = path === 'host/package.json' ? JSON.stringify({ name: '@yefengr/pi-air', piAirBuild: core.build,
+      ...(data === 2 && { piAirDataFormat: data }) }) : path;
+    writeFileSync(join(app, path), content, { mode: path === NODE ? 0o700 : 0o600 });
   }
   for (const path of SEARCH_LICENSES) {
     mkdirSync(join(app, dirname(path)), { recursive: true });
@@ -26,7 +29,6 @@ function files(t, legacy = false) {
     writeFileSync(path, `fixture ${name}`);
     return [name, fileSummary(path).sha256];
   });
-  const core = { schema: 1, data: 1, build: 18, site: SITE, arch: process.arch };
   const index = join(app, 'files.json');
   let entries = indexFiles(app);
   if (legacy) {
@@ -44,9 +46,9 @@ test('同一核心 ZIP 可确定性生成两个渠道包，拒绝错构建、摘
   const source = join(dir, 'core.zip');
   execFileSync('/usr/bin/zip', ['-q', '-X', '-r', source, 'app', ...INSTALL_FILES], { cwd: dir });
   const expected = fileSummary(source);
-  const base = { source, expected, arch: process.arch, channel: 'preview', version: '1.0.0-rc.10', build: 18 };
+  const base = { source, expected, arch: process.arch, channel: 'preview', version: '1.0.0-rc.10', build: 18, data: 2 };
   const output = join(dir, 'one.zip');
-  for (const wrong of [{ arch: 'other' }, { build: 2 }, { channel: 'rc' }, { version: '1.0.0' }, { version: undefined }, { expected: { ...expected, bytes: 1 } },
+  for (const wrong of [{ arch: 'other' }, { build: 2 }, { data: 1 }, { data: undefined }, { channel: 'rc' }, { version: '1.0.0' }, { version: undefined }, { expected: { ...expected, bytes: 1 } },
     { expected: { ...expected, sha256: '1'.repeat(64) } }]) assert.throws(() => wrapMacCore({ ...base, ...wrong, output }));
   const first = wrapMacCore({ ...base, output });
   assert.throws(() => wrapMacCore({ ...base, output }), { code: 'EEXIST' });
@@ -61,30 +63,34 @@ test('同一核心 ZIP 可确定性生成两个渠道包，拒绝错构建、摘
   }
 });
 
-test('旧核心仍可原样换渠道，但不能作为新版安装源；旧的已装清单仍可识别', t => {
-  const { dir, manifest } = files(t, true);
+for (const legacy of [false, true]) test(`格式 1 核心原样换渠道，${legacy ? '不新增旧安装器不接受的显示文件' : '有显示文件也不能作为新版安装源'}`, t => {
+  const { dir, manifest } = files(t, { legacy, data: 1 });
   const source = join(dir, 'legacy-core.zip');
-  execFileSync('/usr/bin/zip', ['-q', '-X', '-r', source, 'app', ...INSTALL_FILES], { cwd: dir });
+  const scripts = INSTALL_FILES.filter(name => !legacy || name !== 'lib/channel-mac-search.mjs');
+  execFileSync('/usr/bin/zip', ['-q', '-X', '-r', source, 'app', ...scripts], { cwd: dir });
   const expected = fileSummary(source);
   const output = join(dir, 'stable.zip');
-  wrapMacCore({ source, expected, build: manifest.build, arch: manifest.arch, channel: 'stable', version: '1.0.0', output });
+  wrapMacCore({ source, expected, build: manifest.build, data: manifest.data,
+    arch: manifest.arch, channel: 'stable', version: '1.0.0', output });
   assert.deepEqual(fileSummary(source), expected);
   const list = zip => execFileSync('/usr/bin/unzip', ['-Z1', zip], { encoding: 'utf8' }).trimEnd().split('\n');
-  assert.deepEqual(list(output), [...list(source), 'app/manifest.json']);
+  assert.deepEqual(list(output), [...list(source), 'app/manifest.json', ...(legacy ? [] : ['host-release.json'])]);
   const payload = zip => execFileSync('/usr/bin/unzip', ['-p', zip, ...list(source).filter(name => !name.endsWith('/'))]);
   assert.deepEqual(payload(output), payload(source));
   const target = join(dir, 'legacy');
   execFileSync('/usr/bin/unzip', ['-qq', output, '-d', target]);
   const app = join(target, 'app');
-  assert.deepEqual(readManifest(app), { ...manifest, channel: 'stable' });
-  assert.throws(() => verifyApp(app, undefined, true));
+  const installed = { ...manifest, channel: 'stable' };
+  assert.deepEqual(readManifest(app), installed);
+  if (!legacy) assert.deepEqual(verifyApp(app, installed), installed);
+  assert.throws(() => verifyApp(app, undefined, true), /数据格式不兼容/u);
 });
 
 test('离线包不跟随链接或目录外读取，识别文件内容、权限与外层脚本篡改', t => {
   const { app, dir, manifest } = files(t);
   const path = join(app, 'manifest.json');
   const read = () => verifyApp(app, manifest, true);
-  for (const item of [{ site: 'https://example.com' }, { relay: 'wss://example.com' }, { data: 2 }, { channel: 'stable' },
+  for (const item of [{ site: 'https://example.com' }, { relay: 'wss://example.com' }, { data: 3 }, { channel: 'stable' },
     { schema: 2 }, { files: '0'.repeat(64) }, { arch: 'other' }, { build: 0 }]) {
     writeFileSync(path, JSON.stringify({ ...manifest, ...item }));
     assert.throws(read);
@@ -142,6 +148,25 @@ test('离线包不跟随链接或目录外读取，识别文件内容、权限�
   writeFileSync(join(dir, 'install.command'), 'edited');
   assert.throws(read);
   assert.deepEqual(verifyApp(app, manifest), manifest);
+});
+
+test('文件摘要重算后仍拒绝内外数据格式冲突，或实际 Host 包声明缺失、不符', t => {
+  const { app, manifest, dir } = files(t);
+  const indexPath = join(app, 'files.json');
+  const index = JSON.parse(readFileSync(indexPath, 'utf8'));
+  const put = value => {
+    writeFileSync(indexPath, JSON.stringify(value));
+    writeFileSync(join(app, 'manifest.json'), JSON.stringify({ ...manifest, files: fileSummary(indexPath).sha256 }));
+  };
+  const { build, arch, channel } = manifest;
+  writeFileSync(join(dir, 'host-release.json'), JSON.stringify({ build, arch, channel, version: '1.0.0-rc.10' }));
+  put({ ...index, core: { ...index.core, data: 1 } });
+  assert.throws(() => verifyApp(app, undefined, true));
+  for (const piAirDataFormat of [undefined, 1, 3, '2']) {
+    writeFileSync(join(app, 'host/package.json'), JSON.stringify({ name: '@yefengr/pi-air', piAirBuild: build, piAirDataFormat }));
+    put({ ...index, app: indexFiles(app) });
+    assert.throws(() => verifyApp(app, undefined, true), /Host 包的构建或数据格式声明不符/u);
+  }
 });
 
 test('固定入口保留空格、单引号和参数边界，安装上下文拒绝 sudo、定制 Node 和受管进程', t => {

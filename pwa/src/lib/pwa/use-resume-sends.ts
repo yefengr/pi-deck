@@ -4,6 +4,8 @@ import { DEFAULT_CONTROL_TIMEOUT_MS, type ControlClient } from '../control/contr
 import type { PeerChannel } from '../pi-air/peer-channel';
 import type { RelayClient } from '../pi-air/relay-client';
 import { attachmentTargetKey, type AttachmentComposer, type AttachmentSendContext } from './attachment-composer';
+import { ATTACHMENT_RECONNECT_MS, type LocalAttachmentTarget } from './attachment-composer-target';
+import { watchDraftIdentityRemoval } from './draft-storage';
 import type { BackgroundSessions, RetainedSession } from './background-sessions';
 import { launchScopeMatches } from './launch-handoff';
 import { submitMessage, type SubmitOutcome } from './message-submission';
@@ -27,6 +29,7 @@ export type ResumeSend = {
   phase: 'restoring' | 'discovering' | 'connecting' | 'ready' | 'unknown' | 'failed';
   requestId?: string;
   channel?: PeerChannel;
+  preparedRelay?: RelayClient;
   handshake?: string;
   error?: SessionControlErrorCode;
   client: ControlClient;
@@ -58,10 +61,11 @@ export function submitInBackground(background: BackgroundSessions, entry: Retain
 }
 
 /** 只持有已点击、尚未交给上传批次或正式投递的消息。选中页只决定谁显示和接管通道。 */
-class ResumeSends {
+export class ResumeSends {
   private readonly pending = new Map<string, ResumeSend>();
-  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly timers = new Map<string, { timer: ReturnType<typeof setTimeout>; deadline: number; interrupted: boolean }>();
   private current?: Inputs;
+  private unwatchRelay?: () => void;
   constructor(private publish: (list: ReadonlyMap<string, ResumeSend>) => void) {}
 
   private replace(old: ResumeSend, patch?: Partial<ResumeSend>) {
@@ -75,20 +79,55 @@ class ResumeSends {
   }
 
   private clearTimer(send: ResumeSend) {
-    clearTimeout(this.timers.get(send.id));
+    clearTimeout(this.timers.get(send.id)?.timer);
     this.timers.delete(send.id);
   }
 
-  private arm(send: ResumeSend) {
+  private arm(send: ResumeSend, interrupted = false) {
+    // 后台握手成功只允许继续核对能力；在交给 composer 前不能刷新第一次断线的时限。
+    if (this.timers.get(send.id)?.interrupted) return;
     this.clearTimer(send);
-    this.timers.set(send.id, setTimeout(() => {
+    const timeout = send.files.length ? ATTACHMENT_RECONNECT_MS : DEFAULT_CONTROL_TIMEOUT_MS;
+    const deadline = Date.now() + timeout;
+    const timer = setTimeout(() => {
       const current = this.pending.get(send.row.key);
       if (current?.id === send.id) this.replace(current, { phase: 'failed' });
-    }, DEFAULT_CONTROL_TIMEOUT_MS));
+    }, timeout);
+    this.timers.set(send.id, { timer, deadline, interrupted });
   }
+
+  private canAdvance(send: ResumeSend) {
+    if (this.pending.get(send.row.key) !== send) return false;
+    const limit = this.timers.get(send.id);
+    if (!send.files.length || !limit || Date.now() < limit.deadline) return true;
+    this.replace(send, { phase: 'failed' });
+    return false;
+  }
+
+  private rediscover(send: ResumeSend) {
+    if (!this.canAdvance(send)) return;
+    this.arm(send, true);
+    return this.replace(send, { phase: 'discovering', channel: undefined, preparedRelay: undefined, handshake: undefined });
+  }
+
+  private interrupt = () => {
+    for (const send of this.pending.values()) {
+      if (send.files.length && (send.phase === 'discovering' || send.phase === 'connecting' || send.phase === 'ready')
+        && this.canAdvance(send)) this.arm(send, true);
+    }
+  };
 
   has = (key: string) => this.pending.has(key);
   remove = (send: ResumeSend) => this.replace(send);
+  forget = (deviceId?: string) => {
+    for (const send of this.pending.values()) if (!deviceId || send.deviceId === deviceId) this.remove(send);
+  };
+  invalidateTarget = ({ deviceId, endpointId, sessionId }: LocalAttachmentTarget) => {
+    for (const send of this.pending.values()) {
+      if (send.deviceId !== deviceId || send.slot.slot_id !== endpointId || send.slot.session_id !== sessionId) continue;
+      if (send.phase !== 'unknown') this.replace(send, { phase: 'failed' });
+    }
+  };
 
   start = (send: ResumeSend) => {
     const options = this.current;
@@ -123,7 +162,7 @@ class ResumeSends {
       return;
     }
     const next = this.replace(send, { slot, phase: 'discovering' });
-    if (next) this.arm(next);
+    if (next) this.arm(next, !!next.files.length && this.current?.relay?.state !== 'open');
   }
 
   retry = (send: ResumeSend) => {
@@ -133,8 +172,10 @@ class ResumeSends {
     const slot = row?.slot;
     const client = options.getClient(send.deviceId);
     if (!client || !row || !slot || slot.project_id !== send.slot.project_id || slot.workspace?.worktree_id !== send.slot.workspace?.worktree_id
+      || send.files.length && client.fileChannelId !== send.client.fileChannelId
       || workspaceReadOnly(slot.workspace) || (!row.canResume && !row.liveReady)) return;
-    const next = this.replace(send, { slot, client, phase: row.canResume ? 'restoring' : 'connecting', requestId: undefined, error: undefined });
+    const next = this.replace(send, { slot, client, phase: row.canResume ? 'restoring' : 'connecting', requestId: undefined, error: undefined,
+      channel: undefined, preparedRelay: undefined, handshake: undefined });
     if (!next) return;
     if (row.canResume) { void this.resume(next, options); return; }
     this.arm(next);
@@ -147,21 +188,33 @@ class ResumeSends {
     const { anchor } = next;
     const event = anchor && live.runtime.formalEvents().find(item => item.event_seq === anchor.seq);
     void Promise.resolve(anchor && !event ? live.loader?.fetchEventId(anchor.seq) : event?.event_id).then(id => {
-      this.replace(next, { phase: !live.channel.closed && (!anchor || anchor.id === id) ? 'ready' : 'failed', channel: live.channel, handshake });
+      if (!this.canAdvance(next)) return;
+      if (next.files.length && live.channel.closed) { this.rediscover(next); return; }
+      this.replace(next, { phase: !live.channel.closed && (!anchor || anchor.id === id) ? 'ready' : 'failed',
+        channel: live.channel, preparedRelay: options.relay ?? undefined, handshake });
     }, () => this.replace(next, { phase: 'failed' }));
   };
 
   private connect(send: ResumeSend, options: Inputs) {
     const { relay, background, channelId, generation } = options;
     const { deviceId, slot, anchor } = send;
-    if (!relay || !slot.runtime_instance_id) return;
+    if (!relay || relay.state !== 'open' || !slot.runtime_instance_id) return;
     const next = this.replace(send, { phase: 'connecting' });
     if (!next) return;
+    // 仍在同一轮在线准备时由 BackgroundSessions 限时；有过中断时保留这条发送的总时限。
+    if (send.files.length && !this.timers.get(send.id)?.interrupted) this.clearTimer(send);
     void background.prepare({ deviceId, relay, generation, endpointId: slot.slot_id, sessionId: slot.session_id,
-      runtimeInstanceId: slot.runtime_instance_id }, channelId, anchor).then(entry => {
+      runtimeInstanceId: slot.runtime_instance_id }, channelId, anchor, { recover: !!send.files.length }).then(entry => {
+      if (!this.canAdvance(next)) return;
       const channel = entry?.context.channel;
+      const preparedRelay = entry?.context.relay;
+      if (next.files.length && channel && (channel.closed || preparedRelay?.state !== 'open')) {
+        this.rediscover(next);
+        return;
+      }
       const handshake = channel && background.handshakeFor(channel);
-      this.replace(next, { phase: handshake ? 'ready' : 'failed', channel, handshake });
+      const ready = this.replace(next, { phase: handshake ? 'ready' : 'failed', channel, preparedRelay, handshake });
+      if (ready?.phase === 'ready' && ready.files.length) this.arm(ready);
     }, () => this.replace(next, { phase: 'failed' }));
   }
 
@@ -180,14 +233,15 @@ class ResumeSends {
       this.replace(send, { phase: 'failed' }); return;
     }
     if (send.files.length) {
-      if (entry && !attachments.snapshotFor(scope)) attachments.connectBackground(scope, frame => channel.send(frame));
+      if (entry && !attachments.snapshotFor(scope)) attachments.connectBackground(scope, frame => channel.send(frame), channel.sendUpload);
       const snapshot = attachments.snapshotFor(scope);
       if (!snapshot || snapshot.capability.status === 'checking' || snapshot.capability.status === 'unknown') return;
       if (snapshot.capability.status !== 'supported' || snapshot.target !== attachmentTargetKey(scope)) {
         this.replace(send, { phase: 'failed' }); return;
       }
     }
-    // 在提交前消费意图；同步回执和切页不再有第二次提交机会。
+    // 能力绑定可同步通知失效；提交前确认意图仍归本次交接。
+    if (!this.canAdvance(send)) return;
     this.pending.delete(send.row.key);
     this.clearTimer(send);
     const queueExpected = !!entry?.execution?.group_id;
@@ -206,24 +260,52 @@ class ResumeSends {
       this.clear();
       this.publish(new Map());
     }
-    this.current = options;
-    for (const send of [...this.pending.values()]) {
-      if (!options.devices.includes(send.deviceId)) { this.remove(send); continue; }
-      if (send.phase === 'restoring' || send.phase === 'failed' || send.phase === 'unknown') continue;
-      const { slot, deviceId } = send;
-      const row = options.rows.find(row => row.key === send.row.key);
-      const runtime = row?.endpoint?.runtime_instance_id;
-      if (options.getClient(deviceId) !== send.client || !options.relay || (runtime && runtime !== slot.runtime_instance_id)
-        || row?.slot && (row.slot.project_id !== slot.project_id || row.slot.workspace?.worktree_id !== slot.workspace?.worktree_id || workspaceReadOnly(row.slot.workspace))) {
-        this.replace(send, { phase: 'failed' });
-      } else if (send.phase === 'discovering' && runtime === slot.runtime_instance_id) this.connect(send, options);
-      else if (send.phase === 'ready' && runtime === slot.runtime_instance_id) this.handoff(send, options);
+    const { relay } = options;
+    if (relay !== this.current?.relay) {
+      this.unwatchRelay?.();
+      this.unwatchRelay = relay?.on('state', state => { if (state !== 'open') this.interrupt(); });
     }
+    this.current = options;
+    for (const send of [...this.pending.values()]) this.advance(send, options);
+  }
+
+  private advance(send: ResumeSend, options: Inputs) {
+    const { slot, deviceId } = send;
+    if (!options.devices.includes(deviceId)) { this.remove(send); return; }
+    const client = options.getClient(deviceId);
+    // ControlClient 会换连接代；由 DeviceReader 保留的逻辑通道只在同一配对下复用。
+    if (send.files.length && client && client.fileChannelId !== send.client.fileChannelId) { this.remove(send); return; }
+    if (send.phase === 'restoring' || send.phase === 'failed' || send.phase === 'unknown' || !this.canAdvance(send)) return;
+    const row = options.rows.find(row => row.key === send.row.key);
+    const runtime = row?.endpoint?.runtime_instance_id;
+    const replacement = !!send.files.length && options.rows.some(candidate => candidate.deviceId === deviceId && candidate.endpointId === slot.slot_id
+      && candidate.endpoint && candidate.sessionId && candidate.sessionId !== slot.session_id);
+    if ((!send.files.length && (client !== send.client || !options.relay)) || replacement || (runtime && runtime !== slot.runtime_instance_id)
+      || row?.slot && (row.slot.project_id !== slot.project_id || row.slot.workspace?.worktree_id !== slot.workspace?.worktree_id || workspaceReadOnly(row.slot.workspace))) {
+      this.replace(send, { phase: 'failed' });
+      return;
+    }
+    if (send.files.length) {
+      const online = options.relay?.state === 'open' && options.relay.ownerId === options.owner;
+      if (!online || !client) this.arm(send, true);
+      if (send.phase === 'ready' && (!online || send.channel?.closed || send.preparedRelay !== options.relay)) {
+        // 只重新核对原运行代和锚点，不再发出恢复请求。
+        const next = this.rediscover(send);
+        if (!next) return;
+        send = next;
+      }
+      if (!online || !client) return;
+    }
+    if (!runtime || runtime !== slot.runtime_instance_id) return;
+    if (send.phase === 'discovering') this.connect(send, options);
+    else if (send.phase === 'ready') this.handoff(send, options);
   }
 
   clear() {
     this.current = undefined;
-    for (const timer of this.timers.values()) clearTimeout(timer);
+    this.unwatchRelay?.();
+    this.unwatchRelay = undefined;
+    for (const { timer } of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
     this.pending.clear();
   }
@@ -238,6 +320,9 @@ export function useResumeSends(options: Inputs) {
     queueMicrotask(() => { if (active) sends.update(options); });
     return () => { active = false; };
   });
-  useLayoutEffect(() => () => sends.clear(), [sends]);
+  useLayoutEffect(() => {
+    const unwatch = watchDraftIdentityRemoval(sends.forget);
+    return () => { unwatch(); sends.clear(); };
+  }, [sends]);
   return { list, sends };
 }

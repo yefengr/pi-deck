@@ -6,7 +6,7 @@
 
 - **运行环境**：Node 版本固定在 [.node-version](.node-version)（`>=24.20.0 <25`），包管理器锁定 `pnpm@11.20.0`（见 [package.json](package.json)）。依赖版本由根 [pnpm-workspace.yaml](pnpm-workspace.yaml) 统一管理，禁止在子包生成独立锁文件。
 - **模块划分**：
-  - `packages/protocol/`（`@pi-air/protocol`）：`outer`（v4）、`control`（v2）、`session`（v2）编解码与预算校验。
+  - `packages/protocol/`（`@pi-air/protocol`）：`outer`（v5）、`control`（v3）、`session`（v3）编解码与预算校验。
   - `relay/`（`@pi-air/relay`）：认证、发现、透明转发、逐连接 credit 与端点公平调度。
   - `host/`（`@yefengr/pi-air`）：`pi-air` CLI、macOS LaunchAgent、私有控制 socket、ACL 与独立 Pi SDK 1.10.0 Worker 监督。
   - `pwa/`（`pwa`）：React/Mantine/Dexie/Serwist 浏览器端控制台与实时会话界面。
@@ -63,7 +63,7 @@
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 系统架构、模块边界、数据流与安全模型 |
 | [docs/DESIGN.md](docs/DESIGN.md) | PWA 视觉 token、组件样式、动效与交互规则（迁自 Pi Reach，实现以 `pwa/src/app/pwa-theme.css` 与 `pwa/src/test/fixtures/design-layers.json` 校验对齐） |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 容器验收、自托管部署、审批演练、npm 发版与回滚事实 |
-| [docs/reference/protocol-v3.md](docs/reference/protocol-v3.md) | Outer v4 / Control v2 / Session v2 线上契约（保留原文档路径）（含 `docs/reference/protocol/fixtures/v2/` 测试夹具） |
+| [docs/reference/protocol-v3.md](docs/reference/protocol-v3.md) | Outer v5 / Control v3 / Session v3 线上契约（保留原文档路径）（含 `docs/reference/protocol/fixtures/v2/` 测试夹具） |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | 已确认开发事项的唯一项目级状态（`待开始`、`进行中`、`阻塞`、`已完成`、`已取消`） |
 | [docs/BACKLOG.md](docs/BACKLOG.md) | 尚未确认排期的候选事项（不维护进行中状态） |
 | `docs/plans/active/` | 进行中事项的详细实施方案（命名 `YYYYMMDD-<主题>.md`，不独立维护项目级状态） |

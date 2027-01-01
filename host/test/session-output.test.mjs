@@ -9,7 +9,7 @@ const DELTA_CHARS = 64 * 1024;
 const scope = { session_id: 'session', leaf_id: 'leaf' };
 
 function partial(delta, fields) {
-  return Object.freeze({ protocol_version: 2, type: 'timeline_partial', ...scope,
+  return Object.freeze({ protocol_version: 3, type: 'timeline_partial', ...scope,
     group_id: 'run', partial_id: 'block', kind: 'assistant', status: 'delta',
     ...(delta === undefined ? {} : { delta }), ...fields });
 }
@@ -59,7 +59,7 @@ test('首帧立即发送，多批高速增量只合并未派发队尾且逐字�
 test('不同身份、状态、工具、内容和正式事件保留各自帧及相对顺序', async (t) => {
   const tool = { kind: 'tool', tool: 'read', tool_call_id: 'call' };
   const formal = { ...scope, event_id: 'done', event_seq: 1, group_id: 'run', kind: 'run_end', status: 'complete', timestamp: 0 };
-  const formalFrame = { protocol_version: 2, type: 'timeline_event', ...scope, event: formal };
+  const formalFrame = { protocol_version: 3, type: 'timeline_event', ...scope, event: formal };
   const cases = [
     ['会话', [partial('隔离', { session_id: 'other' })]],
     ['分支末端', [partial('隔离', { leaf_id: null })]],

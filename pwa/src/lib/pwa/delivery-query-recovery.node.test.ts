@@ -20,7 +20,7 @@ function setup(expired = true) {
     expect(pending.statusQuery).toBeUndefined();
   }
   const reply = (result: Partial<Status>, requestId = query.frame.id): Status => ({
-    protocol_version: 2, type: "user_message_status", target_channel_id: scope.channelId,
+    protocol_version: 3, type: "user_message_status", target_channel_id: scope.channelId,
     session_id: scope.sessionId, leaf_id: scope.leafId, in_reply_to: requestId,
     client_request_id: pending.clientRequestId, status: "not_found", ...result,
   } as Status);
@@ -55,7 +55,7 @@ test.each([false, true])("a delivery status recheck settles a handled command (q
   expect(pending.statusQuery).toBeUndefined();
   expect(runtime.deliveryQueryRetryAt(pending.clientRequestId)).toBeNull();
   expect(runtime.requestDeliveryStatus(pending.clientRequestId)).toBeNull();
-  expect(runtime.consumeDeliveryStatusError({ protocol_version: 2, type: "protocol_error", target_channel_id: scope.channelId,
+  expect(runtime.consumeDeliveryStatusError({ protocol_version: 3, type: "protocol_error", target_channel_id: scope.channelId,
     in_reply_to: query.frame.id, code: "internal_error", message: "late error" })).toBeNull();
   expect(runtime.receive(receipt).handledCommand).toBeUndefined();
   expect(runtime.formalEvents()).toEqual([]);
@@ -102,7 +102,7 @@ test.each(["attempt", "operation"] as const)("expired delivery query cannot sett
     runtime.markDeliveryFailed(pending.clientRequestId, "transport_unavailable", true);
     expect(runtime.retryFailed(pending.clientRequestId)).not.toBeNull();
   } else {
-    runtime.receive({ protocol_version: 2, type: "queued_message_state", session_id: scope.sessionId, leaf_id: scope.leafId,
+    runtime.receive({ protocol_version: 3, type: "queued_message_state", session_id: scope.sessionId, leaf_id: scope.leafId,
       snapshot_id: "1", chunk_index: 0, final: true,
       items: [{ id: "queue-1", client_request_id: pending.clientRequestId, text: "hello", sender_ref: scope.selfSenderRef, attachment_count: 0, editable: true, insertable: true, created_at: 1 }] });
     expect(runtime.actOnQueued(pending.clientRequestId, "cancel")).not.toBeNull();

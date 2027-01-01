@@ -6,7 +6,7 @@ import { managers } from '../dist/worker/runtime.js';
 import { executeSession } from '../dist/worker/session.js';
 
 const model = (id, options = {}) => ({ id, name: id, provider: 'fixture', reasoning: false, contextWindow: 8192, input: ['text'], ...options });
-const scope = { protocol_version: 2, session_id: 'fixture-session', leaf_id: null,
+const scope = { protocol_version: 3, session_id: 'fixture-session', leaf_id: null,
   id: 'request'.padEnd(MAX_ID_CHARS, '问'), channel_id: 'channel'.padEnd(MAX_ID_CHARS, '渠') };
 const providerBinding = { groupId: 'ae3756d9-6f45-4a97-b82f-c9d71b3ee46b', groupName: '测试分组', stale: false };
 

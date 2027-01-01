@@ -55,7 +55,7 @@ test("encodes large client frames without overflowing the call stack", () => {
   const imageData = "A".repeat(256 * 1024);
 
   expect(channel.send({
-    protocol_version: 2,
+    protocol_version: 3,
     type: "user_message",
     id: "message-1",
     channel_id: "channel-1",
@@ -90,7 +90,7 @@ test("supports an explicit bulk traffic class for session routes", () => {
   const relay = new RelayMock();
   const channel = new PeerChannel({ relay: relay as unknown as RelayClient, endpoint, channelId: "channel-1" });
   expect(channel.send({
-    protocol_version: 2,
+    protocol_version: 3,
     type: "list_models",
     id: "models-1",
     channel_id: "channel-1",
@@ -111,7 +111,7 @@ test("rejects pairing-purpose routes carrying session frames", () => {
     onFrame: (frame) => received.push(frame.type),
   });
   const pong = {
-    protocol_version: 2,
+    protocol_version: 3,
     type: "pong",
     target_channel_id: "channel-1",
     in_reply_to: "ping-1",
@@ -136,7 +136,7 @@ test("rejects corrupt UTF-8 server payloads while accepting valid Unicode text",
     onMalformed: (reason) => malformed.push(reason),
   });
   const frame = {
-    protocol_version: 2, type: "protocol_error", target_channel_id: "channel-1",
+    protocol_version: 3, type: "protocol_error", target_channel_id: "channel-1",
     in_reply_to: "request", code: "protocol_upgrade_required", message: "X",
   };
   const payload = encodeUtf8(JSON.stringify(frame));
@@ -161,7 +161,7 @@ test("rejects non-canonical route ct before session decoding", () => {
     channelId: "channel-1",
     onMalformed: (reason) => malformed.push(reason),
   });
-  const pong = { protocol_version: 2, type: "pong", target_channel_id: "channel-1", in_reply_to: "ping-1" };
+  const pong = { protocol_version: 3, type: "pong", target_channel_id: "channel-1", in_reply_to: "ping-1" };
   relay.emit(route(pong, { ct: "not base64" }));
   expect(malformed).toEqual(["Route ct must be canonical standard Base64"]);
   channel.close();
@@ -171,7 +171,7 @@ test("only delivers extension version responses targeted at this channel", () =>
   const relay = new RelayMock();
   const received: unknown[] = [];
   const channel = new PeerChannel({ relay: relay as unknown as RelayClient, endpoint, channelId: "channel-1", onFrame: (frame) => received.push(frame) });
-  const info = { protocol_version: 2, type: "extension_info", target_channel_id: "channel-1", in_reply_to: "info-1", version: "1.2.3" };
+  const info = { protocol_version: 3, type: "extension_info", target_channel_id: "channel-1", in_reply_to: "info-1", version: "1.2.3" };
   relay.emit(route({ ...info, target_channel_id: "channel-other" }));
   expect(received).toEqual([]);
   relay.emit(route(info));
@@ -184,11 +184,11 @@ test("ignores foreign direct envelopes before decoding while strictly validating
   const malformed: string[] = [];
   const received: unknown[] = [];
   const channel = new PeerChannel({ relay: relay as unknown as RelayClient, endpoint, channelId: "channel-1", onFrame: (frame) => received.push(frame), onMalformed: (reason) => malformed.push(reason) });
-  const invalid = { protocol_version: 2, type: "future_direct", target_channel_id: "channel-other", extra: true };
+  const invalid = { protocol_version: 3, type: "future_direct", target_channel_id: "channel-other", extra: true };
   relay.emit(route(invalid));
   expect(malformed).toEqual([]);
   relay.emit(route({ ...invalid, target_channel_id: "channel-1" }));
-  relay.emit(route({ protocol_version: 2, type: "pong", target_channel_id: "channel-1", in_reply_to: "ping", extra: true }));
+  relay.emit(route({ protocol_version: 3, type: "pong", target_channel_id: "channel-1", in_reply_to: "ping", extra: true }));
   expect(malformed).toHaveLength(2);
   expect(received).toEqual([]);
   channel.close();
@@ -205,7 +205,7 @@ test("strictly matches owner, device, endpoint, runtime and session target", () 
     onFrame: (frame) => received.push(frame.type),
     onMalformed: (reason) => malformed.push(reason),
   });
-  const pong = { protocol_version: 2, type: "pong", target_channel_id: "channel-1", in_reply_to: "ping-1" };
+  const pong = { protocol_version: 3, type: "pong", target_channel_id: "channel-1", in_reply_to: "ping-1" };
   relay.emit(route(pong, { target_owner_id: encodeBase64(new Uint8Array(32).fill(9), "standard") }));
   relay.emit(route(pong, { device_id: encodeBase64(new Uint8Array(32).fill(8), "standard") }));
   relay.emit(route(pong, { target: { kind: "session", endpoint_id: endpoint.endpointId, runtime_instance_id: otherRuntimeId } }));
@@ -224,13 +224,13 @@ test("isolates two tabs sharing one Owner connection", () => {
   const second: unknown[] = [];
   const firstChannel = new PeerChannel({ relay: relay as unknown as RelayClient, endpoint, channelId: "channel-1", onFrame: (frame) => first.push(frame) });
   const secondChannel = new PeerChannel({ relay: relay as unknown as RelayClient, endpoint, channelId: "channel-2", onFrame: (frame) => second.push(frame) });
-  const direct = (channelId: string) => ({ protocol_version: 2, type: "pong", target_channel_id: channelId, in_reply_to: "ping-1" });
+  const direct = (channelId: string) => ({ protocol_version: 3, type: "pong", target_channel_id: channelId, in_reply_to: "ping-1" });
 
   relay.emit(route(direct("channel-2")));
   expect(first).toEqual([]);
   expect(second).toEqual([direct("channel-2")]);
 
-  const broadcast = { protocol_version: 2, type: "compaction_activity", session_id: "session-1", leaf_id: "generation-1", status: "completed", reason: "manual" };
+  const broadcast = { protocol_version: 3, type: "compaction_activity", session_id: "session-1", leaf_id: "generation-1", status: "completed", reason: "manual" };
   relay.emit(route(broadcast));
   expect(first).toHaveLength(1);
   expect(second).toHaveLength(2);
@@ -252,7 +252,7 @@ test("does not send or process routes after closing", () => {
     onFrame: (frame) => received.push(frame.type),
   });
   const pong = {
-    protocol_version: 2,
+    protocol_version: 3,
     type: "pong",
     target_channel_id: "channel-1",
     in_reply_to: "ping-1",
@@ -261,7 +261,7 @@ test("does not send or process routes after closing", () => {
   channel.close();
   channel.close();
   expect(channel.closed).toBe(true);
-  expect(channel.send({ protocol_version: 2, type: "list_models", id: "models-1", channel_id: "channel-1", session_id: "session-1", leaf_id: "generation-1" })).toBe(false);
+  expect(channel.send({ protocol_version: 3, type: "list_models", id: "models-1", channel_id: "channel-1", session_id: "session-1", leaf_id: "generation-1" })).toBe(false);
   relay.emit(route(pong));
   expect(relay.sentRoutes).toEqual([]);
   expect(received).toEqual([]);

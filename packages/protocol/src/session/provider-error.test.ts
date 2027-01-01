@@ -3,10 +3,10 @@ import { decodeServerFrameV2 } from "./index.js";
 
 const scope = { session_id: "session", leaf_id: null };
 const error = { ...scope, kind: "provider_error", event_id: "failure", event_seq: 1, group_id: "group", timestamp: 1 };
-const frame = (fields = {}) => ({ protocol_version: 2, type: "timeline_event", ...scope, event: { ...error, ...fields } });
+const frame = (fields = {}) => ({ protocol_version: 3, type: "timeline_event", ...scope, event: { ...error, ...fields } });
 
 const history = (fields = {}) => ({
-  protocol_version: 2, type: "session_history_chunk", ...scope, target_channel_id: "view", in_reply_to: "sync",
+  protocol_version: 3, type: "session_history_chunk", ...scope, target_channel_id: "view", in_reply_to: "sync",
   chunk_index: 0, final_chunk: true, eos: true, events: [{ ...error, ...fields }], fragments: [],
 });
 

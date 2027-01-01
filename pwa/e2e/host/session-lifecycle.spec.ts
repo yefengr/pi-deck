@@ -77,10 +77,11 @@ test("真实 Host：同树交接，停机可读原件，忙时保留草稿且空
     await link.click();
     const reader = page.locator(".pwa-file-reader");
     await expect(reader).toContainText(FILE_BODY);
-    const resourceRequests = wire.sent.filter(frame => resourceFrame(frame)?.type === "file_reference_open" || resourceFrame(frame)?.type === "file_read");
+    const resourceRequests = wire.sent.filter(frame => ["file_reference_open", "file_digest", "read"].includes(String(resourceFrame(frame)?.type)));
     expect(resourceRequests.map(frame => [frame.purpose, inner(frame)?.slot_id, inner(frame)?.session_id, resourceFrame(frame)?.type])).toEqual([
       ["control", first.slot_id, first.session_id, "file_reference_open"],
-      ["control", first.slot_id, first.session_id, "file_read"],
+      ["control", first.slot_id, first.session_id, "file_digest"],
+      ["control", first.slot_id, first.session_id, "read"],
     ]);
     expect(sent("resume_slot")).toHaveLength(0);
     expect(sent("session_hello")).toHaveLength(2);

@@ -1,13 +1,13 @@
 import { z } from "zod";
 import {
   fileAttachmentOpenFrameSchema,
-  fileChunkFrameSchema,
   fileCloseFrameSchema,
   fileClosedFrameSchema,
+  fileDigestFrameSchema,
+  fileDigestResultFrameSchema,
   fileErrorFrameSchema,
   fileOpenedFrameSchema,
   fileOpenFrameSchema,
-  fileReadFrameSchema,
   fileReferenceOpenFrameSchema,
   pingFrameSchema,
   pongFrameSchema,
@@ -25,7 +25,7 @@ export const sessionResourceRequestFrameSchema = z.union([
   fileOpenFrameSchema,
   fileAttachmentOpenFrameSchema,
   fileReferenceOpenFrameSchema,
-  fileReadFrameSchema,
+  fileDigestFrameSchema,
   fileCloseFrameSchema,
   toolDetailsOpenFrameSchema,
   toolDetailsCloseFrameSchema,
@@ -33,17 +33,15 @@ export const sessionResourceRequestFrameSchema = z.union([
 ]);
 export type SessionResourceRequest = z.infer<typeof sessionResourceRequestFrameSchema>;
 
-// 原 Session 帧已校验规范 Base64；Control 只额外限制分块尺寸。
 export const sessionResourceReplyFrameSchema = z.union([
   fileOpenedFrameSchema,
-  fileChunkFrameSchema.refine((frame) => frame.data_base64.length <= RESOURCE_CHUNK_BASE64_CHARS, {
-    path: ["data_base64"], message: "resource chunk exceeds Control budget",
-  }),
+  fileDigestResultFrameSchema,
   fileClosedFrameSchema,
   fileErrorFrameSchema,
   pongFrameSchema,
 ]);
 
+// 原 Session 帧已校验规范 Base64；Control 只额外限制详情分块尺寸。
 export const sessionResourceEventFrameSchema = z.union([
   toolDetailsChunkFrameSchema.refine((frame) => frame.data_base64.length <= RESOURCE_CHUNK_BASE64_CHARS, {
     path: ["data_base64"], message: "resource chunk exceeds Control budget",

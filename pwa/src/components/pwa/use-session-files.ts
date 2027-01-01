@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { isPublishedAudioMime } from '@pi-air/protocol/session';
 import { decodeBase64, encodeBase64 } from "@/lib/pi-air/encoding";
 import type { PwaDeviceRecord } from "@/lib/pwa/db";
-import type { FileTransferController } from "@/lib/pwa/file-transfer";
+import { useAppUpdateGuard } from "@/lib/pwa/update-guard";
+import { FileTransferController } from "@/lib/pwa/file-transfer";
 import { fileKey, type FileSource } from "@/lib/pwa/file-source";
 import type { MediaAccess, MediaGrant } from "@/lib/pwa/media-access";
 import { videoHint } from "@/lib/pwa/video-preview";
 import { SessionResourceTransport, type SessionResourceTarget } from "@/lib/pwa/session-resource-transport";
 import type { ToolDetailsConnection, ToolDetailsController } from "@/lib/pwa/tool-details";
-import { usePublishedFiles } from "@/lib/pwa/use-published-files";
+import { PageFileTasks, type Discovery } from "@/lib/pwa/page-file-tasks";
 import { publishedFilesView } from "./published-files-bridge";
 import { IMAGE_MIME } from "./media-delivery";
 
@@ -21,6 +23,8 @@ type Binding = { selection: Selection; transport: SessionResourceTransport };
 type MediaBinding = { access: MediaAccess; source?: object; client?: object; key?: string; reset?: object };
 type Options = {
   target: SessionResourceTarget | null;
+  discovery?: Discovery;
+  workspaceVisible?: () => boolean;
   ownerId: string | null;
   devices: readonly Pairing[];
   setReading: (reading: boolean) => void;
@@ -31,7 +35,7 @@ type Options = {
 function deliveryMedia(source?: FileSource, kind?: string): boolean {
   // 附件与正文引用即便指向图片或视频，也不属于交付媒体授权。
   return !!source && "publication_id" in source && (kind === "image" || kind === "video"
-    || IMAGE_MIME.test(source.mime_type) || videoHint(source.file_name, source.mime_type));
+    || kind === 'audio' || isPublishedAudioMime(source.mime_type) || IMAGE_MIME.test(source.mime_type) || videoHint(source.file_name, source.mime_type));
 }
 
 function sameSession(a: ResourceIdentity, b: ResourceIdentity): boolean {
@@ -64,7 +68,7 @@ class ResourceConnection {
   private blockedBranch?: ResourceIdentity;
   private denied?: Selection;
   private mediaBinding?: MediaBinding;
-  private mountGeneration = 0;
+  readonly tasks = new PageFileTasks();
   private readonly reading = { tools: false, files: false };
 
   readonly subscribe = (listener: () => void) => {
@@ -85,20 +89,13 @@ class ResourceConnection {
     if (binding.reset && binding.reset !== previous?.reset) this.resetFiles(scope, owner, files);
     const snapshot = files.snapshot();
     const entry = snapshot.activeKey ? snapshot.files.get(snapshot.activeKey) : undefined;
-    if (binding.access !== "online" && deliveryMedia(entry?.descriptor, entry?.current?.preview.kind)) files.cancel(snapshot.activeKey);
+    if (binding.access !== "online" && snapshot.activeIntent === "auto" && deliveryMedia(entry?.descriptor, entry?.current?.preview.kind)) files.cancel(snapshot.activeKey);
     this.notify();
   }
 
   private resetFiles(scope: ResourceIdentity | null, owner: Owner | undefined, files: FileTransferController) {
     if (!scope || !this.cached || !sameSession(this.cached, scope)) return;
-    files.reset();
-    // 文件作用域变更只隔离原件与旧回调，不重启工具详情传输。
-    if (this.connected && owner?.ownerId === this.connected.selection.identity.ownerId) this.bindFiles(this.connected, owner, files);
-  }
-
-  private bindFiles({ selection: { identity }, transport }: Binding, owner: Owner, files: FileTransferController) {
-    files.connect({ deviceId: identity.deviceId, endpointId: identity.endpointId, sessionId: identity.sessionId,
-      selfSenderRef: owner.selfSenderRef, channelId: transport.channelId }, transport.sendFile, identity.pairedAt);
+    if (owner?.ownerId === this.cached.ownerId && this.tasks.current(files)) this.tasks.invalidate(scope);
   }
 
   isReady(binding: Binding): boolean {
@@ -115,7 +112,7 @@ class ResourceConnection {
     }
     if (this.candidate?.selection !== selection) this.candidate = undefined;
     if (this.blockedBranch) {
-      if (scope && sameSession(this.blockedBranch, scope)) return;
+      if (selection && scope && sameSession(this.blockedBranch, scope)) return;
       // 父入口撤下未核实的目标；重新提供目标即表示已核实，不比较两次叶 ID。
       this.blockedBranch = undefined;
     }
@@ -128,7 +125,6 @@ class ResourceConnection {
       this.denied = selection;
       this.detach(files, tools, true);
     })) return;
-    this.bindFiles(binding, owner, files);
     this.cached = identity;
     this.connected = binding;
     this.readyRef.current = true;
@@ -136,6 +132,7 @@ class ResourceConnection {
   }
 
   invalidateBranch(scope: ResourceIdentity, files: FileTransferController, tools: ToolDetailsController): void {
+    this.tasks.invalidate(scope);
     const current = this.cached ?? this.candidate?.selection.identity;
     if (!current || !sameSession(current, scope)) return;
     // 若目标已经撤下，不等待第二次空目标提交。
@@ -144,15 +141,14 @@ class ResourceConnection {
     this.detach(files, tools, true);
   }
 
-  mount(files: FileTransferController, tools: ToolDetailsController): () => void {
-    const generation = ++this.mountGeneration;
-    const pageHide = () => this.detach(files, tools, false);
+  mount(tools: ToolDetailsController): () => void {
+    const unmount = this.tasks.mount();
+    const pageHide = () => this.detach(undefined, tools, false);
     window.addEventListener("pagehide", pageHide);
     return () => {
       window.removeEventListener("pagehide", pageHide);
-      this.detach(files, tools, false);
-      // StrictMode 重放不应永久 dispose 仍被复用的 controller。
-      queueMicrotask(() => { if (this.mountGeneration === generation) files.dispose(); });
+      pageHide();
+      unmount();
     };
   }
 
@@ -161,15 +157,15 @@ class ResourceConnection {
     return this.reading.tools || this.reading.files;
   }
 
-  private detach(files: FileTransferController, tools: ToolDetailsController, reset: boolean): void {
+  private detach(files: FileTransferController | undefined, tools: ToolDetailsController, reset: boolean): void {
     const previous = this.connected;
     this.readyRef.current = false;
     this.connected = null;
     tools.disconnect();
     if (reset) {
+      if (this.cached && files && this.denied && this.denied === previous?.selection) this.tasks.forget(this.cached.deviceId);
       this.cached = undefined;
-      files.reset();
-    } else files.disconnect();
+    }
     previous?.transport.disconnect();
     if (previous) this.notify();
   }
@@ -178,20 +174,26 @@ class ResourceConnection {
 }
 
 /** 资源只绑定已核实的 Control 会话；普通叶推进和 Worker 换代均不重建传输。 */
-export function useSessionFiles({ target, ownerId, devices, setReading, toolDetailsController, media }: Options) {
-  const { controller, state } = usePublishedFiles();
+export function useSessionFiles({ target, ownerId, devices, setReading, toolDetailsController, media, discovery, workspaceVisible }: Options) {
+  const updateGuard = useAppUpdateGuard();
   const [resources] = useState(() => new ResourceConnection());
   const connected = useSyncExternalStore(resources.subscribe, resources.snapshot, resources.snapshot);
   const [owner, setOwner] = useState<Owner>();
   const client = target?.client;
-  const deviceId = target?.deviceId;
-  const endpointId = target?.endpointId;
-  const sessionId = target?.sessionId;
+  const deviceId = target?.deviceId ?? media?.scope?.deviceId;
+  const endpointId = target?.endpointId ?? media?.scope?.endpointId;
+  const sessionId = target?.sessionId ?? media?.scope?.sessionId;
   const leafId = target?.leafId ?? null;
   const pairedAt = devices.find(device => device.deviceId === deviceId)?.pairedAt;
   const scope = useMemo(() => deviceId && endpointId && sessionId ? { deviceId, endpointId, sessionId } : null, [deviceId, endpointId, sessionId]);
-  const selection = useMemo(() => client && scope && ownerId && pairedAt ? { client, identity: { ...scope, ownerId, pairedAt } } : null,
-    [client, scope, ownerId, pairedAt]);
+  const identity = useMemo(() => scope && ownerId && pairedAt ? { ...scope, ownerId, pairedAt } : undefined, [scope, ownerId, pairedAt]);
+  const selection = useMemo(() => client && identity ? { client, identity } : null, [client, identity]);
+  const { tasks } = resources;
+  useSyncExternalStore(tasks.subscribe, tasks.snapshot, tasks.snapshot);
+  const reconnect = !!discovery;
+  const fresh = useMemo(() => new FileTransferController({ reconnect: reconnect && !!identity, pool: tasks.pool }), [identity, reconnect, tasks]);
+  const controller = identity ? tasks.lookup(identity) ?? fresh : fresh;
+  const state = useSyncExternalStore(controller.subscribe, controller.snapshot, controller.snapshot);
 
   useEffect(() => {
     if (!ownerId) return;
@@ -212,8 +214,12 @@ export function useSessionFiles({ target, ownerId, devices, setReading, toolDeta
   useLayoutEffect(() => {
     resources.updateMedia(mediaBinding, mediaScope ?? null, owner, controller);
     resources.update(selection, scope, owner, ownerId, devices, controller, toolDetailsController);
-  }, [resources, selection, scope, owner, ownerId, devices, controller, toolDetailsController, mediaBinding, mediaScope]);
-  useLayoutEffect(() => resources.mount(controller, toolDetailsController), [resources, controller, toolDetailsController]);
+    const selected = resources.snapshot();
+    tasks.update(controller, identity, owner?.ownerId === ownerId ? owner?.selfSenderRef : undefined,
+      entry => isAuthorized(entry, ownerId, devices), selected?.selection === selection ? client : undefined, discovery,
+      () => { if (identity) resources.invalidateBranch(identity, controller, toolDetailsController); });
+  });
+  useLayoutEffect(() => resources.mount(toolDetailsController), [resources, toolDetailsController]);
 
   // 父入口收到真正换支时同步撤下旧绑定，不能等下一次渲染。
   const invalidateResourceBranch = useCallback((scope: ResourceIdentity) => {
@@ -231,9 +237,9 @@ export function useSessionFiles({ target, ownerId, devices, setReading, toolDeta
   const view = useMemo(() => publishedFilesView(controller, state, ready,
     () => ready && resources.isReady(connected), onFileReading, () => {
       const current = resources.cacheIdentity;
-      return !!current && controller.snapshot().scopeToken === state.scopeToken && isAuthorized(current, ownerId, devices)
+      return tasks.current(controller) && !!current && controller.snapshot().scopeToken === state.scopeToken && isAuthorized(current, ownerId, devices)
         && (!scope || sameSession(current, scope));
-    }), [controller, state, ready, resources, connected, onFileReading, ownerId, devices, scope]);
+    }, updateGuard.isHandingOff, workspaceVisible), [controller, state, ready, resources, connected, onFileReading, ownerId, devices, scope, tasks, updateGuard, workspaceVisible]);
   const guarded = media !== undefined;
   const mediaCurrent = media?.grant?.proof.current;
   const guardedView = useMemo(() => {
@@ -257,12 +263,14 @@ export function useSessionFiles({ target, ownerId, devices, setReading, toolDeta
         const state = view.getState(id);
         if (!isMedia(id)) return state;
         if (!canShow()) return undefined;
-        if (mediaAccess !== "retained" || state?.phase === "ready") return state;
+        if (mediaAccess !== "retained" || state?.phase === "ready" || state?.stream) return state;
         // 已逐出的原件仍有核验过的类型与头部尺寸。断线不应让它重新并组或退回方形。
         if (!state?.preview) return undefined;
         const { fileName, mimeType, byteLength, preview } = state;
         return { phase: "idle", receivedBytes: 0, fileName, mimeType, byteLength, preview };
       },
+      listen: file => { if (canShow()) view.listen?.(file); },
+      download: (file, consumer) => canOpen(file) ? view.download?.(file, consumer) ?? Promise.resolve() : Promise.resolve(),
       open: (file, intent) => canOpen(file) ? view.open(file, intent) : Promise.resolve(),
       retry: (file, intent) => canOpen(file) ? view.retry?.(file, intent) ?? Promise.resolve() : Promise.resolve(),
       touch: (file) => { if (canOpen(file)) view.touch?.(file); },
@@ -271,5 +279,5 @@ export function useSessionFiles({ target, ownerId, devices, setReading, toolDeta
       rememberPoster: (id, ...args) => { if (!isMedia(id) || canShow()) view.rememberPoster?.(id, ...args); },
     } satisfies typeof view;
   }, [view, controller, resources, guarded, mediaBinding, committedMedia, mediaAccess, mediaCurrent, mediaScope]);
-  return { controller, readyRef: resources.readyRef, view: guardedView, mediaAccess, onToolReading, toolConnection, invalidateResourceBranch };
+  return { controller, tasks, readyRef: resources.readyRef, view: guardedView, mediaAccess, onToolReading, toolConnection, invalidateResourceBranch };
 }

@@ -3,7 +3,7 @@
 // 由监督器按保守路径断开对应子进程。会话正文（ct）不写入任何日志或 stdout。
 
 import type { ChildProcess } from 'node:child_process';
-import { displayNameSchema, identitySchema } from '@pi-air/protocol/outer';
+import { displayNameSchema, identitySchema, uploadHeaderSchema, type FileFrame } from '@pi-air/protocol/outer';
 import { gitBranchSchema, gitObjectIdSchema, worktreeIdSchema, worktreeSummarySchema } from '@pi-air/protocol/control';
 import {
   boundedJsonByteLength, idSchema, leafIdSchema, MAX_TOOL_PREVIEW_BYTES, nonEmptyTextSchema,
@@ -20,7 +20,7 @@ export type TrafficClass = 'normal' | 'bulk';
 export const SESSION_BYTES = 4 * 1024 * 1024;
 /** 每个 traffic class 的在途 + 排队任务数上限。 */
 export const SESSION_TASKS = 32;
-/** Worker 单帧输出上限；足够容纳 512 KiB v2 chunk 的 Base64 编码。 */
+/** Worker 单帧流式输出上限。 */
 export const OUTPUT_BYTES = 1024 * 1024;
 /** Worker 主动推送的会话帧上限；与 task 输出独立计量。 */
 export const PUSH_BYTES = 1024 * 1024;
@@ -36,6 +36,29 @@ const sessionPathSchema = z.string().min(1).max(MAX_PATH_CHARS);
 const ctSchema = z.string().min(1).max(MAX_CT_CHARS);
 const outputCtSchema = z.string().min(1).max(MAX_OUTPUT_CT_CHARS);
 const pushCtSchema = z.string().min(1).max(MAX_PUSH_CT_CHARS);
+
+export type UploadHeader = Extract<FileFrame<'relayToHost'>['header'], { type: 'upload' }>;
+export type UploadChunk = { header: UploadHeader; bytes: Uint8Array };
+const taskFields = { type: z.literal('task'), id: tokenSchema };
+export const uploadTaskSchema = z.strictObject({
+  ...taskFields,
+  ownerId: identitySchema,
+  trafficClass: z.literal('bulk'),
+  upload: z.strictObject({
+    header: uploadHeaderSchema,
+    bytes: z.custom<Uint8Array>(value => value instanceof Uint8Array &&
+      Object.getPrototypeOf(value) === Uint8Array.prototype && value.buffer instanceof ArrayBuffer),
+  }).refine(({ header, bytes }) => bytes.byteLength === header.length),
+});
+export const parentTaskSchema = z.union([
+  z.strictObject({ ...taskFields, ownerId: z.string().length(44), ct: z.string().min(1).max(SESSION_BYTES), trafficClass: z.enum(['normal', 'bulk']) }),
+  uploadTaskSchema,
+]);
+export type ParentTask = z.infer<typeof parentTaskSchema>;
+
+export function ownsUploadBytes(bytes: Uint8Array): boolean {
+  return bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength;
+}
 
 const planSchema = z.strictObject({
   type: z.literal('plan'),
@@ -119,6 +142,10 @@ export type WorkerResourceSnapshot = z.infer<typeof resourceSnapshotSchema>;
 export const resourceSnapshotResultSchema = z.strictObject({
   type: z.literal('resource_snapshot_result'), id: z.uuid(), sessionId: z.uuid(), snapshot: resourceSnapshotSchema.optional(),
 });
+
+const revokeFields = { ownerId: identitySchema, serial: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) };
+export const revokeSchema = z.strictObject({ type: z.literal('revoke'), ...revokeFields });
+const revokeAckSchema = z.strictObject({ type: z.literal('revoke_ack'), ...revokeFields });
 
 const admitSchema = z.strictObject({ type: z.literal('admit'), id: tokenSchema });
 
@@ -205,6 +232,7 @@ const workerMessageSchema = z.union([
   z.strictObject({type:z.literal('provider_state'),groupId:z.uuid().nullable(),modelId:z.string()}),
   disposedSchema,
   admitSchema,
+  revokeAckSchema,
   turnStartSchema,
   turnDoneSchema,
 ]);
@@ -227,8 +255,8 @@ export type ParentMessage =
   | { type: 'worktree_reply'; id: string; text: string; details?: Record<string, unknown> }
   | { type: 'worktree_prompt'; id: string; ownerId: string; sessionId: string; task: string; sessionName?: string }
   | { type: 'grant'; sessionPath: string }
-  | { type: 'task'; id: string; ownerId: string; ct: string; trafficClass: TrafficClass }
-  | { type: 'revoke'; ownerId: string }
+  | ParentTask
+  | z.infer<typeof revokeSchema>
   | { type: 'permit'; id: string; allowed: boolean }
   | { type: 'turn_permit'; id: string; allowed: boolean }
   | { type: 'workspace_grant'; id: string; allowed: boolean; sessionId?: string; cwd?: string; workspaceName?: string; code?: 'unavailable' | 'occupied' | 'denied' }

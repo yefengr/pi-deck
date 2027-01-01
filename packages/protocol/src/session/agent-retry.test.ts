@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vitest";
 import { decodeClientFrameV2, decodeServerFrameV2, MAX_RETRY_WAIT_MS } from "./index.js";
 
-const request = { protocol_version: 2, id: "request", channel_id: "channel", session_id: "session", leaf_id: null };
-const directed = { protocol_version: 2, target_channel_id: "channel", session_id: "session", subscription_id: "subscription" };
+const request = { protocol_version: 3, id: "request", channel_id: "channel", session_id: "session", leaf_id: null };
+const directed = { protocol_version: 3, target_channel_id: "channel", session_id: "session", subscription_id: "subscription" };
 const idle = { ...directed, type: "retry_state", revision: 0, status: "idle" };
 const waiting = { ...idle, revision: 1, status: "waiting", retry_id: "retry", attempt: 1, max_attempts: 3, remaining_ms: 1_200, can_cancel: false };
 

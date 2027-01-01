@@ -6,7 +6,7 @@
       "direction": "client",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "session_hello",
         "id": "hello-1",
         "channel_id": "channel-1"
@@ -17,7 +17,7 @@
       "direction": "server",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "session_ready",
         "in_reply_to": "hello-1",
         "target_channel_id": "channel-1",
@@ -32,7 +32,7 @@
       "direction": "server",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "execution_state",
         "session_id": "session-1",
         "leaf_id": null,
@@ -45,7 +45,7 @@
       "direction": "client",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "cancel",
         "id": "cancel-1",
         "channel_id": "channel-1",
@@ -59,7 +59,7 @@
       "valid": false,
       "expected_code": "schema",
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "session_ready",
         "extension_version": "0.0.3",
         "in_reply_to": "hello-1",
@@ -75,7 +75,7 @@
       "direction": "client",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "extension_info_request",
         "id": "info-1",
         "channel_id": "channel-1",
@@ -88,7 +88,7 @@
       "direction": "server",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "extension_info",
         "target_channel_id": "channel-1",
         "in_reply_to": "info-1",
@@ -101,7 +101,7 @@
       "valid": false,
       "expected_code": "schema",
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "extension_info",
         "target_channel_id": "channel-1",
         "in_reply_to": "info-1"
@@ -113,7 +113,7 @@
       "valid": false,
       "expected_code": "schema",
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "extension_info",
         "target_channel_id": "channel-1",
         "in_reply_to": "info-1",
@@ -127,7 +127,7 @@
       "valid": false,
       "expected_code": "direction",
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "extension_info",
         "target_channel_id": "channel-1",
         "in_reply_to": "info-1",
@@ -140,7 +140,7 @@
       "valid": false,
       "expected_code": "direction",
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "extension_info_request",
         "id": "info-1",
         "channel_id": "channel-1",
@@ -153,7 +153,7 @@
       "direction": "client",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "ping",
         "id": "keepalive-1",
         "channel_id": "channel-1",
@@ -166,7 +166,7 @@
       "direction": "server",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "pong",
         "target_channel_id": "channel-1",
         "in_reply_to": "keepalive-1"
@@ -177,7 +177,7 @@
       "direction": "client",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "thinking_set",
         "id": "thinking-1",
         "channel_id": "channel-1",
@@ -193,7 +193,7 @@
       "direction": "server",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "models_list",
         "target_channel_id": "channel-1",
         "in_reply_to": "models-1",
@@ -211,7 +211,7 @@
       "direction": "client",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "retry_subscribe",
         "id": "retry-subscription-1",
         "channel_id": "channel-1",
@@ -224,7 +224,7 @@
       "direction": "server",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "retry_state",
         "target_channel_id": "channel-1",
         "session_id": "session-1",
@@ -243,7 +243,7 @@
       "direction": "client",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "retry_cancel",
         "id": "retry-cancel-1",
         "channel_id": "channel-1",
@@ -258,7 +258,7 @@
       "direction": "server",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "retry_cancel_result",
         "target_channel_id": "channel-1",
         "session_id": "session-1",
@@ -273,7 +273,7 @@
       "direction": "client",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "list_commands",
         "id": "commands-1",
         "channel_id": "channel-1",
@@ -286,7 +286,7 @@
       "direction": "server",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "commands_list",
         "target_channel_id": "channel-1",
         "in_reply_to": "commands-1",
@@ -303,7 +303,7 @@
       "valid": false,
       "expected_code": "schema",
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "commands_list",
         "target_channel_id": "channel-1",
         "in_reply_to": "commands-1",
@@ -317,7 +317,7 @@
       "direction": "client",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "session_compact",
         "id": "compact-1",
         "channel_id": "channel-1",
@@ -331,7 +331,7 @@
       "direction": "server",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "user_message_status",
         "target_channel_id": "channel-1",
         "in_reply_to": "query-1",
@@ -347,7 +347,7 @@
       "valid": false,
       "expected_code": "schema",
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "user_message_status",
         "target_channel_id": "channel-1",
         "in_reply_to": "query-1",
@@ -363,7 +363,7 @@
       "direction": "server",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "queued_message_state",
         "session_id": "session-1",
         "leaf_id": null,
@@ -381,7 +381,7 @@
       "valid": false,
       "expected_code": "schema",
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "queued_message_state",
         "session_id": "session-1",
         "leaf_id": null,
@@ -398,7 +398,7 @@
       "direction": "server",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "queued_message_result",
         "session_id": "session-1",
         "leaf_id": null,
@@ -414,7 +414,7 @@
       "valid": false,
       "expected_code": "schema",
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "queued_message_result",
         "session_id": "session-1",
         "leaf_id": null,
@@ -503,7 +503,7 @@
       "direction": "server",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "timeline_event_fragment",
         "session_id": "session-1",
         "leaf_id": "generation-1",
@@ -539,7 +539,7 @@
       "direction": "client",
       "valid": false,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "unknown_frame",
         "id": "unknown-1"
       },
@@ -550,7 +550,7 @@
       "direction": "client",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "file_open",
         "id": "open-1",
         "channel_id": "channel-1",
@@ -564,7 +564,7 @@
       "valid": false,
       "expected_code": "schema",
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "file_open",
         "id": "open-1",
         "channel_id": "channel-1",
@@ -574,11 +574,25 @@
       }
     },
     {
-      "id": "file-read",
+      "id": "file-digest",
       "direction": "client",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
+        "type": "file_digest",
+        "id": "read-1",
+        "channel_id": "channel-1",
+        "session_id": "session-1",
+        "transfer_id": "transfer-1"
+      }
+    },
+    {
+      "id": "file-read-removed",
+      "direction": "client",
+      "valid": false,
+      "expected_code": "unsupported",
+      "value": {
+        "protocol_version": 3,
         "type": "file_read",
         "id": "read-1",
         "channel_id": "channel-1",
@@ -588,26 +602,11 @@
       }
     },
     {
-      "id": "file-read-offset-out-of-range",
-      "direction": "client",
-      "valid": false,
-      "expected_code": "schema",
-      "value": {
-        "protocol_version": 2,
-        "type": "file_read",
-        "id": "read-1",
-        "channel_id": "channel-1",
-        "session_id": "session-1",
-        "transfer_id": "transfer-1",
-        "offset": 52428801
-      }
-    },
-    {
       "id": "file-close",
       "direction": "client",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "file_close",
         "id": "close-1",
         "channel_id": "channel-1",
@@ -620,7 +619,7 @@
       "direction": "server",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "file_opened",
         "target_channel_id": "channel-1",
         "in_reply_to": "open-1",
@@ -632,7 +631,9 @@
         "byte_length": 3,
         "preview": {
           "kind": "text"
-        }
+        },
+        "resume_anchor": "a5042aba-b1e3-4a5f-a919-38f9b436542e",
+        "file_version": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
       }
     },
     {
@@ -640,7 +641,7 @@
       "direction": "server",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "file_opened",
         "target_channel_id": "channel-1",
         "in_reply_to": "open-1",
@@ -654,7 +655,9 @@
           "kind": "image",
           "width": 5000,
           "height": 4000
-        }
+        },
+        "resume_anchor": "a5042aba-b1e3-4a5f-a919-38f9b436542e",
+        "file_version": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
       }
     },
     {
@@ -663,7 +666,7 @@
       "valid": false,
       "expected_code": "schema",
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "file_opened",
         "target_channel_id": "channel-1",
         "in_reply_to": "open-1",
@@ -676,7 +679,9 @@
         "preview": {
           "kind": "text"
         },
-        "source_path": "/tmp/report.txt"
+        "source_path": "/tmp/report.txt",
+        "resume_anchor": "a5042aba-b1e3-4a5f-a919-38f9b436542e",
+        "file_version": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
       }
     },
     {
@@ -685,7 +690,7 @@
       "valid": false,
       "expected_code": "schema",
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "file_opened",
         "target_channel_id": "channel-1",
         "in_reply_to": "open-1",
@@ -697,15 +702,17 @@
         "byte_length": 3,
         "preview": {
           "kind": "audio"
-        }
+        },
+        "resume_anchor": "a5042aba-b1e3-4a5f-a919-38f9b436542e",
+        "file_version": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
       }
     },
     {
-      "id": "file-chunk-non-final",
+      "id": "file-chunk-removed",
       "direction": "server",
-      "valid": true,
+      "valid": false,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "file_chunk",
         "target_channel_id": "channel-1",
         "in_reply_to": "read-1",
@@ -714,132 +721,122 @@
         "offset": 0,
         "data_base64": "aGk=",
         "final": false
-      }
+      },
+      "expected_code": "unsupported"
     },
     {
-      "id": "file-chunk-final",
+      "id": "file-digest-result-final",
       "direction": "server",
       "valid": true,
       "value": {
-        "protocol_version": 2,
-        "type": "file_chunk",
+        "protocol_version": 3,
+        "type": "file_digest_result",
         "target_channel_id": "channel-1",
         "in_reply_to": "read-1",
         "session_id": "session-1",
         "transfer_id": "transfer-1",
-        "offset": 0,
-        "data_base64": "aGk=",
-        "final": true,
-        "total_bytes": 2,
-        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "byte_length": 2,
+        "file_version": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
       }
     },
     {
-      "id": "file-chunk-empty-final",
+      "id": "file-digest-result-empty-final",
       "direction": "server",
       "valid": true,
       "value": {
-        "protocol_version": 2,
-        "type": "file_chunk",
+        "protocol_version": 3,
+        "type": "file_digest_result",
         "target_channel_id": "channel-1",
         "in_reply_to": "read-1",
         "session_id": "session-1",
         "transfer_id": "transfer-1",
-        "offset": 0,
-        "data_base64": "",
-        "final": true,
-        "total_bytes": 0,
-        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "byte_length": 0,
+        "file_version": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
       }
     },
     {
-      "id": "file-chunk-empty-non-zero-offset",
+      "id": "file-digest-result-negative-length",
       "direction": "server",
       "valid": false,
       "expected_code": "schema",
       "value": {
-        "protocol_version": 2,
-        "type": "file_chunk",
+        "protocol_version": 3,
+        "type": "file_digest_result",
         "target_channel_id": "channel-1",
         "in_reply_to": "read-1",
         "session_id": "session-1",
         "transfer_id": "transfer-1",
-        "offset": 2,
-        "data_base64": "",
-        "final": true,
-        "total_bytes": 0,
-        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "byte_length": -1,
+        "file_version": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
       }
     },
     {
-      "id": "file-chunk-total-mismatch",
+      "id": "file-digest-result-missing-version",
       "direction": "server",
       "valid": false,
       "expected_code": "schema",
       "value": {
-        "protocol_version": 2,
-        "type": "file_chunk",
+        "protocol_version": 3,
+        "type": "file_digest_result",
         "target_channel_id": "channel-1",
         "in_reply_to": "read-1",
         "session_id": "session-1",
         "transfer_id": "transfer-1",
-        "offset": 0,
-        "data_base64": "aGk=",
-        "final": true,
-        "total_bytes": 3,
-        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "byte_length": 3
       }
     },
     {
-      "id": "file-chunk-non-canonical-base64",
+      "id": "file-digest-result-uppercase-sha256",
       "direction": "server",
       "valid": false,
       "expected_code": "schema",
       "value": {
-        "protocol_version": 2,
-        "type": "file_chunk",
+        "protocol_version": 3,
+        "type": "file_digest_result",
         "target_channel_id": "channel-1",
         "in_reply_to": "read-1",
         "session_id": "session-1",
         "transfer_id": "transfer-1",
-        "offset": 0,
-        "data_base64": "aGl=",
-        "final": false
+        "byte_length": 3,
+        "file_version": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
       }
     },
     {
-      "id": "file-chunk-missing-sha256",
+      "id": "file-digest-result-missing-sha256",
       "direction": "server",
       "valid": false,
       "expected_code": "schema",
       "value": {
-        "protocol_version": 2,
-        "type": "file_chunk",
+        "protocol_version": 3,
+        "type": "file_digest_result",
         "target_channel_id": "channel-1",
         "in_reply_to": "read-1",
         "session_id": "session-1",
         "transfer_id": "transfer-1",
-        "offset": 0,
-        "data_base64": "aGk=",
-        "final": true,
-        "total_bytes": 2
+        "byte_length": 2,
+        "file_version": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
       }
     },
     {
-      "id": "file-chunk-as-client",
+      "id": "file-digest-result-as-client",
       "direction": "client",
       "valid": false,
       "expected_code": "direction",
       "value": {
-        "protocol_version": 2,
-        "type": "file_chunk",
+        "protocol_version": 3,
+        "type": "file_digest_result",
         "target_channel_id": "channel-1",
         "in_reply_to": "read-1",
         "session_id": "session-1",
         "transfer_id": "transfer-1",
-        "offset": 0,
-        "data_base64": "aGk=",
-        "final": false
+        "byte_length": 3,
+        "file_version": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
       }
     },
     {
@@ -847,7 +844,7 @@
       "direction": "server",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "file_closed",
         "target_channel_id": "channel-1",
         "in_reply_to": "close-1",
@@ -860,7 +857,7 @@
       "direction": "server",
       "valid": true,
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "file_error",
         "target_channel_id": "channel-1",
         "in_reply_to": "open-1",
@@ -874,7 +871,7 @@
       "valid": false,
       "expected_code": "schema",
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "file_error",
         "target_channel_id": "channel-1",
         "in_reply_to": "open-1",
@@ -888,7 +885,7 @@
       "valid": false,
       "expected_code": "schema",
       "value": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "type": "file_error",
         "target_channel_id": "channel-1",
         "in_reply_to": "open-1",

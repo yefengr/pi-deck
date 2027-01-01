@@ -14,11 +14,11 @@ const history = (long: boolean): TimelineEvent => ({
   blocks: [{ type: "text", text: long ? paragraphs("Old", 30) : "Short reply" }],
 });
 const partial = (delta: string): ServerFrame => ({
-  protocol_version: 2, type: "timeline_partial", session_id: HANDOFF_SCOPE.sessionId, leaf_id: HANDOFF_SCOPE.leafId,
+  protocol_version: 3, type: "timeline_partial", session_id: HANDOFF_SCOPE.sessionId, leaf_id: HANDOFF_SCOPE.leafId,
   group_id: "new-turn", partial_id: "reply:assistant:0", kind: "assistant", status: "delta", delta,
 });
 const queue = (count: number, revision: number): ServerFrame => ({
-  protocol_version: 2, type: "queued_message_state", session_id: HANDOFF_SCOPE.sessionId, leaf_id: HANDOFF_SCOPE.leafId,
+  protocol_version: 3, type: "queued_message_state", session_id: HANDOFF_SCOPE.sessionId, leaf_id: HANDOFF_SCOPE.leafId,
   snapshot_id: String(revision), chunk_index: 0, final: true,
   items: Array.from({ length: count }, (_, index) => ({ id: `q-${revision}-${index}`, text: `Queued item ${index + 1}`,
     sender_ref: "peer-owner", editable: true, insertable: true, attachment_count: 0, created_at: index + 1 })),

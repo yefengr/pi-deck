@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from '@pi-air/protocol/session';
 import { randomUUID } from 'node:crypto';
 import type { AgentSession, AgentSessionEvent } from '@earendil-works/pi-coding-agent';
 import { MAX_RETRY_WAIT_MS, type ClientFrame, type ServerFrame } from '@pi-air/protocol/session';
@@ -68,7 +69,7 @@ export class AgentRetry {
   }
 
   private scope(channelId: string, subscriptionId: string) {
-    return { protocol_version: 2 as const, target_channel_id: channelId, subscription_id: subscriptionId, session_id: this.session.sessionId };
+    return { protocol_version: WIRE_SESSION_VERSION, target_channel_id: channelId, subscription_id: subscriptionId, session_id: this.session.sessionId };
   }
 
   private snapshot(channelId: string, subscription: Subscription): State {

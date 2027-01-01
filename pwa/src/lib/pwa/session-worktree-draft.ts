@@ -38,5 +38,6 @@ export function useSessionWorktreeDraft(labels: Messages["attachments"]) {
     clear();
     select(undefined);
   }, [clear]);
-  return { choice, select, key, attachments, forgetDevice };
+  const hasFiles = useCallback(() => stored.current.size > 0 || getFiles().length > 0, [getFiles]);
+  return { choice, select, key, attachments, forgetDevice, hasFiles };
 }

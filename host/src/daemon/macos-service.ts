@@ -9,6 +9,7 @@ import {
 } from 'node:fs';
 import type { Stats } from 'node:fs';
 import { userInfo } from 'node:os';
+import { isDeepStrictEqual } from 'node:util';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HOST_EXIT_TIMEOUT_MS } from '../lifecycle-timeouts.js';
@@ -17,7 +18,7 @@ import { SERVICE_PATH, readRelayProxy } from './environment.js';
 import { managedPaths, readManagedManifest } from './managed-manifest.js';
 import { relayUrl } from './relay.js';
 import { AirError, Store } from './store.js';
-import { fsyncDirectory } from './store-files.js';
+import { fsyncDirectory, readPrivateFile, resolveExistingRoot } from './store-files.js';
 
 export const DEFAULT_LABEL = 'com.pi-air.host';
 const TEST_LABEL_PREFIX = 'com.pi-air.host.test-';
@@ -498,10 +499,47 @@ function withInstalledService<T>(target: ServiceTarget, missing: () => T,
   });
 }
 
+/** 仅由持有安装锁的同包 starting 事务调用。不能把普通 CLI 变成任意目录的自动升级入口。 */
+export function migrateInstalledStore(target: ServiceTarget, operationId: string): { state_format: 2 } {
+  const invalid = 'state_migration_invalid';
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-)4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(operationId)) throw new AirError(invalid);
+  return withInstalledService(target, () => { throw new AirError('service_not_installed'); }, (scope, deps, path) => {
+    if (scope.isolated || scope.label !== DEFAULT_LABEL || probeJob(deps, scope, path).loaded) throw new AirError(invalid);
+    const startup = managedPaths(scope);
+    const plist = readOwnedPlist(path, scope, logPaths(scope.root), deps.uid);
+    if (!plist || plistArray(plist, 'ProgramArguments')?.[12] !== '--managed-manifest') throw new AirError(invalid);
+    const manifest = readManagedManifest(scope, { ...startup, execPath: deps.execPath, cliPath: deps.cliPath });
+    const check = () => {
+      try {
+        const lock = join(scope.home, '.pi-air-install.lock');
+        const dir = join(scope.home, '.pi-air-installing');
+        if (resolveExistingRoot(lock) !== lock || resolveExistingRoot(dir) !== dir) throw new AirError(invalid);
+        const record = JSON.parse(readPrivateFile(dir, 'switch.json', 8191, invalid, invalid).toString('utf8'));
+        if (record.schema !== 1 || record.phase !== 'starting' || !['rc2', 'managed'].includes(record.kind) || record.priorData !== 1 ||
+            record.operationId !== operationId || !isDeepStrictEqual(manifest, record.manifest) ||
+            record.newApp !== lstatSync(dirname(startup.managedManifest)).ino || typeof record.identity !== 'string' ||
+            !/^[a-f0-9]{64}$/.test(record.identity)) throw new AirError(invalid);
+        return { identity: record.identity as string, lock: lstatSync(lock).ino, dir: lstatSync(dir).ino };
+      } catch { throw new AirError(invalid); }
+    };
+    const initial = check();
+    const store = Store.open(scope.root);
+    try {
+      if (probeJob(deps, scope, path).loaded || !isDeepStrictEqual(check(), initial)) throw new AirError(invalid);
+      store.migrateFormat({ kind: 'channel', operationId, identity: initial.identity });
+      store.assertStartable();
+      if (!isDeepStrictEqual(check(), initial) || store.state.format !== 2) throw new AirError(invalid);
+      return { state_format: 2 as const };
+    } finally { store.close(); }
+  });
+}
+
 export function startService(target: ServiceTarget): { loaded: true; pid?: number } {
   return withInstalledService(target, () => { throw new AirError('service_not_installed'); }, (scope, deps, path) => {
     const current = probeJob(deps, scope, path);
     if (current.loaded) return { loaded: true, ...(current.pid === undefined ? {} : { pid: current.pid }) };
+    const store = Store.open(scope.root);
+    try { store.assertStartable(); } finally { store.close(); }
     validateLogs(scope.root, deps.uid);
     const result = deps.launchctl.run(['bootstrap', `gui/${deps.uid}`, path]);
     if (result.code === 0) return { loaded: true };

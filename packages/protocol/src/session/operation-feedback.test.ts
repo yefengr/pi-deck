@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vitest";
 import { clientFrameTypes, decodeClientFrameV2, decodeServerFrameV2, encodeClientFrameV2, encodeServerFrameV2, MODEL_LIST_LIMIT, serverFrameTypes } from "./index.js";
 
-const direct = { protocol_version: 2, target_channel_id: "channel", in_reply_to: "request" };
-const request = { protocol_version: 2, channel_id: "channel", id: "request", session_id: "session", leaf_id: null };
+const direct = { protocol_version: 3, target_channel_id: "channel", in_reply_to: "request" };
+const request = { protocol_version: 3, channel_id: "channel", id: "request", session_id: "session", leaf_id: null };
 const model = { id: "model", name: "Model", provider: "provider", reasoning: true, context_window: 100, vision: false };
 
 describe("operation feedback strict contract", () => {
@@ -12,18 +12,18 @@ describe("operation feedback strict contract", () => {
     expect(() => decodeClientFrameV2({ ...request, type: action })).toThrow();
     expect(() => decodeServerFrameV2({ ...direct, type: "action_ok", action, session_id: "new-session" })).toThrow();
     expect(() => decodeServerFrameV2({ ...direct, type: "action_error", action, error: "failed" })).toThrow();
-    const notice = { protocol_version: 2, type: "bye", session_id: "session", leaf_id: null, reason: "session_replaced" };
+    const notice = { protocol_version: 3, type: "bye", session_id: "session", leaf_id: null, reason: "session_replaced" };
     expect(decodeServerFrameV2(notice)).toEqual(notice);
   });
   test("cancel pins a main run or omits the group for background only", () => {
-    const frame = { protocol_version: 2, type: "cancel", id: "cancel", channel_id: "channel", session_id: "session", leaf_id: null };
+    const frame = { protocol_version: 3, type: "cancel", id: "cancel", channel_id: "channel", session_id: "session", leaf_id: null };
     expect(decodeClientFrameV2(frame)).toEqual(frame);
     expect(() => decodeClientFrameV2({ ...frame, group_id: "" })).toThrow();
     expect(decodeClientFrameV2({ ...frame, group_id: "run" })).toHaveProperty("group_id", "run");
     expect(() => decodeClientFrameV2({ ...frame, group_id: "run", target_id: "old" })).toThrow();
   });
   test("execution snapshots are complete Owner broadcasts, not private receipts", () => {
-    const state = { protocol_version: 2, type: "execution_state", session_id: "session", leaf_id: null, background_active: true };
+    const state = { protocol_version: 3, type: "execution_state", session_id: "session", leaf_id: null, background_active: true };
     expect(serverFrameTypes.has("execution_state")).toBe(true);
     for (const fields of [{}, { group_id: "first" }, { background_active: false }]) {
       expect(decodeServerFrameV2({ ...state, ...fields })).toEqual({ ...state, ...fields });
@@ -63,7 +63,7 @@ describe("operation feedback strict contract", () => {
   });
   test("name snapshots and broadcasts carry only display metadata for this session", () => {
     const ready = { ...direct, type: "session_ready", session_id: "session", leaf_id: null, head_seq: 0, self_sender_ref: "self" };
-    const changed = { protocol_version: 2, type: "session_name_changed", session_id: "session", leaf_id: "leaf" };
+    const changed = { protocol_version: 3, type: "session_name_changed", session_id: "session", leaf_id: "leaf" };
     expect(serverFrameTypes.has("session_name_changed")).toBe(true);
     for (const frame of [ready, changed]) {
       expect(decodeServerFrameV2(frame)).toEqual(frame);
@@ -78,7 +78,7 @@ describe("operation feedback strict contract", () => {
     expect(decodeClientFrameV2(reload)).toEqual(reload);
     expect(() => decodeClientFrameV2({ ...reload, args: "anything" })).toThrow();
     expect(() => decodeClientFrameV2({ ...reload, leaf_id: undefined })).toThrow();
-    const reloaded = { protocol_version: 2, type: "session_reloaded", session_id: "session", leaf_id: null };
+    const reloaded = { protocol_version: 3, type: "session_reloaded", session_id: "session", leaf_id: null };
     expect(serverFrameTypes.has("session_reloaded")).toBe(true);
     expect(decodeServerFrameV2(reloaded)).toEqual(reloaded);
     expect(() => decodeServerFrameV2({ ...reloaded, target_channel_id: "channel" })).toThrow();
@@ -97,7 +97,7 @@ describe("operation feedback strict contract", () => {
     expect(() => decodeServerFrameV2({ ...pong, ...obsolete })).toThrow();
   });
   test("thinking_set requires the same model identity as model_set", () => {
-    const frame = { ...request, protocol_version: 2 as const, type: "thinking_set" as const, level: "max" as const,
+    const frame = { ...request, protocol_version: 3 as const, type: "thinking_set" as const, level: "max" as const,
       provider: model.provider, model_id: model.id };
     expect(decodeClientFrameV2(encodeClientFrameV2(frame))).toEqual(frame);
     for (const field of ["provider", "model_id"] as const) {
@@ -109,7 +109,7 @@ describe("operation feedback strict contract", () => {
   test("models list requires bounded candidates, a boolean truncation flag, and the actual thinking level", () => {
     const available_thinking_levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
     const listed = { ...model, available_thinking_levels: [...available_thinking_levels] };
-    const frame = { ...direct, protocol_version: 2 as const, type: "models_list" as const, models: [listed], current: model,
+    const frame = { ...direct, protocol_version: 3 as const, type: "models_list" as const, models: [listed], current: model,
       truncated: false, thinking_level: "high" as const };
     expect(decodeServerFrameV2(encodeServerFrameV2(frame))).toEqual(frame);
     expect(decodeServerFrameV2({ ...frame, truncated: true, models: Array(MODEL_LIST_LIMIT).fill(listed) })).toHaveProperty("truncated", true);
@@ -144,7 +144,7 @@ describe("operation feedback strict contract", () => {
     expect(serverFrameTypes.has("compaction_activity")).toBe(true);
     for (const status of ["running", "completed", "failed", "cancelled"]) {
       for (const reason of ["manual", "threshold", "overflow"]) {
-        const frame = { protocol_version: 2, type: "compaction_activity", session_id: "session", leaf_id: null, status, reason };
+        const frame = { protocol_version: 3, type: "compaction_activity", session_id: "session", leaf_id: null, status, reason };
         expect(decodeServerFrameV2(frame)).toEqual(frame);
         expect(() => decodeClientFrameV2(frame)).toThrow();
         for (const key of ["in_reply_to", "error", "summary", "target_channel_id"]) {

@@ -22,25 +22,26 @@ function fakeControl(channelId: string) {
   const listeners: Array<(event: SessionResourceEvent) => void> = [];
   const unsubscribe = vi.fn();
   const client = {
-    channelId,
+    channelId, fileChannelId: channelId,
+    sendFile: async () => new TextEncoder().encode("hello"),
     sessionResource: (_slot: string, _session: string, frame: SessionResourceRequest) => {
       const exchange = { frame, ...Promise.withResolvers<SessionResourceFrame | undefined>() };
       sent.push(exchange);
       return exchange.promise;
     },
     onSessionResource: (listener: (event: SessionResourceEvent) => void) => { listeners.push(listener); return unsubscribe; },
-  } satisfies Pick<ControlClient, "channelId" | "sessionResource" | "onSessionResource">;
+  } satisfies Pick<ControlClient, "channelId" | "fileChannelId" | "sendFile" | "sessionResource" | "onSessionResource">;
   const target: SessionResourceTarget = { client: client as unknown as ControlClient, deviceId, endpointId, sessionId, leafId: "initial-leaf" };
   return { sent, target, listeners, unsubscribe };
 }
 
 type MediaOption = Parameters<typeof useSessionFiles>[0]["media"];
-async function harness(target: SessionResourceTarget | null, initialMedia?: MediaOption) {
+async function harness(target: SessionResourceTarget | null, initialMedia?: MediaOption, discovery?: Parameters<typeof useSessionFiles>[0]["discovery"]) {
   let api!: ReturnType<typeof useSessionFiles>;
   const setReading = vi.fn();
   const toolDetailsController = new ToolDetailsController({ get: async () => undefined, put: async () => {} });
   function Harness({ target, paired, media }: { target: SessionResourceTarget | null; paired: boolean; media: MediaOption }) {
-    const current = useSessionFiles({ target, ownerId, devices: paired ? [device] : [], setReading, toolDetailsController, media });
+    const current = useSessionFiles({ target, ownerId, discovery, devices: paired ? [device] : [], setReading, toolDetailsController, media });
     useLayoutEffect(() => { api = current; });
     return null;
   }
@@ -52,7 +53,7 @@ async function harness(target: SessionResourceTarget | null, initialMedia?: Medi
 
 function opened(exchange: Exchange) {
   const { frame } = exchange;
-  return { type: "file_opened", protocol_version: 2, in_reply_to: frame.id, session_id: frame.session_id,
+  return { type: "file_opened", protocol_version: 3, resume_anchor: crypto.randomUUID(), file_version: "a".repeat(64), in_reply_to: frame.id, session_id: frame.session_id,
     target_channel_id: frame.channel_id, publication_id: source.publication_id, transfer_id: "file-transfer", file_name: source.file_name,
     mime_type: source.mime_type, byte_length: 5, preview: { kind: "text" } } as const;
 }
@@ -76,11 +77,11 @@ test("leaf progress keeps the file lease and tool connection generation; true br
   expect(h.api.toolConnection()).toMatchObject({ leafId: advanced.leafId, generation: oldConnection.generation });
   expect(h.api.view.scopeToken).toBe(initialToken);
   control.sent[0].resolve(opened(control.sent[0]));
-  await vi.waitFor(() => expect(control.sent[1]?.frame.type).toBe("file_read"));
+  await vi.waitFor(() => expect(control.sent[1]?.frame.type).toBe("file_digest"));
   const { bytes, sha256 } = await payload("hello");
   const read = control.sent[1].frame;
-  const chunk = { protocol_version: 2, type: "file_chunk", target_channel_id: read.channel_id, session_id: read.session_id, in_reply_to: read.id,
-    transfer_id: "file-transfer", offset: 0, final: true, total_bytes: bytes.byteLength, sha256, data_base64: btoa("hello") } as const;
+  const digest = { protocol_version: 3, type: "file_digest_result", target_channel_id: read.channel_id, session_id: read.session_id, in_reply_to: read.id,
+    transfer_id: "file-transfer", file_version: "a".repeat(64), byte_length: bytes.length, sha256 } as const;
   const oldView = h.api.view;
   const oldToolConnection = h.api.toolConnection;
   h.api.invalidateResourceBranch(control.target);
@@ -94,7 +95,7 @@ test("leaf progress keeps the file lease and tool connection generation; true br
   expect(h.api.readyRef.current).toBe(false);
   expect(control.listeners).toHaveLength(1);
   await h.update(null);
-  control.sent[1].resolve(chunk);
+  control.sent[1].resolve(digest);
   await first;
   expect(h.api.readyRef.current).toBe(false);
   expect(h.api.view.getState(source.publication_id)).toBeUndefined();
@@ -119,6 +120,66 @@ test("leaf progress keeps the file lease and tool connection generation; true br
   expect(staleView.getState(source.publication_id)).toBeUndefined();
   expect(h.api.toolConnection()).toBeNull();
   expect(h.api.view.active).toBe(false);
+});
+
+test.each(['ready', 'error', 'video'])('switching away during view keeps full reads and suppresses late playback: %s', async outcome => {
+  const a = fakeControl('control');
+  const b = { ...a.target, endpointId: 'other-slot', sessionId: 'other-session' };
+  const h = await harness(a.target, undefined, { deviceReads: new Map(), getControlClient: () => a.target.client });
+  const original = h.api.controller;
+  const pending = h.api.view.open(source, 'view');
+  await vi.waitFor(() => expect(a.sent).toHaveLength(1));
+  await h.update(b);
+  expect(original.snapshot().active).toBe(true);
+  const reply = opened(a.sent[0]);
+  a.sent[0].resolve(outcome === 'video' ? { ...reply, mime_type: 'video/mp4', preview: { kind: 'video' } } : reply);
+  if (outcome !== 'video') {
+    await vi.waitFor(() => expect(a.sent[1]?.frame.type).toBe('file_digest'));
+    const { id, channel_id } = a.sent[1].frame;
+    const base = { protocol_version: 3, target_channel_id: channel_id, session_id: sessionId, in_reply_to: id, transfer_id: reply.transfer_id } as const;
+    a.sent[1].resolve(outcome === 'ready'
+      ? { ...base, type: 'file_digest_result', file_version: reply.file_version, byte_length: 5, sha256: (await payload('hello')).sha256 }
+      : { ...base, type: 'file_error', code: 'file_changed' });
+  }
+  await pending;
+  expect(h.api.view.getState(source.publication_id)).toBeUndefined();
+  expect(original.playback(source.publication_id)).toBeUndefined();
+  expect(a.sent.map(s => s.frame.type)).toEqual(outcome === 'video' ? ['file_open', 'file_close'] : ['file_open', 'file_digest', 'file_close']);
+  await h.update(a.target);
+  if (outcome !== 'video') expect(h.api.view.getState(source.publication_id)).toMatchObject({ phase: outcome });
+});
+
+test("switching views keeps the download at its source and never clicks in a different session", async () => {
+  const a = fakeControl("control");
+  const b = { ...a.target, endpointId: "other-slot", sessionId: "other-session" };
+  const h = await harness(a.target, undefined, { deviceReads: new Map(), getControlClient: () => a.target.client });
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+  try {
+    const initial = h.api.controller;
+    const pending = h.api.view.download!(source);
+    await vi.waitFor(() => expect(a.sent).toHaveLength(1));
+    await h.update(b);
+    expect(h.api.controller).not.toBe(initial);
+    expect(initial.snapshot().active).toBe(true);
+    a.sent[0].resolve(opened(a.sent[0]));
+    await vi.waitFor(() => expect(a.sent[1]?.frame.type).toBe("file_digest"));
+    const read = a.sent[1].frame;
+    const { sha256 } = await payload("hello");
+    a.sent[1].resolve({ protocol_version: 3, type: "file_digest_result", target_channel_id: read.channel_id, session_id: sessionId,
+      in_reply_to: read.id, transfer_id: "file-transfer", file_version: "a".repeat(64), byte_length: 5, sha256 });
+    await pending;
+    expect(click).not.toHaveBeenCalled();
+    expect(h.api.view.getState(source.publication_id)).toBeUndefined();
+    expect(h.api.tasks.busy).toBe(true);
+    await h.update(a.target);
+    expect(h.api.controller).toBe(initial);
+    expect(h.api.view.getState(source.publication_id)).toMatchObject({ phase: "ready", stage: "save_ready", sha256 });
+    expect(click).not.toHaveBeenCalled();
+    await h.api.view.download!(source);
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(h.api.tasks.busy).toBe(false);
+    expect(a.sent.filter(exchange => exchange.frame.type === "file_open")).toHaveLength(1);
+  } finally { click.mockRestore(); }
 });
 
 test("an already absent target can reverify the same leaf after a branch change", async () => {
@@ -164,11 +225,11 @@ test("delivery media uses only a current proof or retained memory, without chang
   await vi.waitFor(() => expect(a.sent[1]?.frame).toMatchObject({ type: "file_open", publication_id: image.publication_id }));
   a.sent[1].resolve({ ...opened(a.sent[1]), publication_id: image.publication_id, file_name: image.file_name, mime_type: image.mime_type,
     preview: { kind: "image", width: 1, height: 1 } });
-  await vi.waitFor(() => expect(a.sent[2]?.frame.type).toBe("file_read"));
+  await vi.waitFor(() => expect(a.sent[2]?.frame.type).toBe("file_digest"));
   const frame = a.sent[2].frame;
   const { bytes, sha256 } = await payload("hello");
-  a.sent[2].resolve({ protocol_version: 2, type: "file_chunk", target_channel_id: frame.channel_id, session_id: frame.session_id, in_reply_to: frame.id,
-    transfer_id: "file-transfer", offset: 0, final: true, total_bytes: bytes.byteLength, sha256, data_base64: btoa("hello") });
+  a.sent[2].resolve({ protocol_version: 3, type: "file_digest_result", target_channel_id: frame.channel_id, session_id: frame.session_id, in_reply_to: frame.id,
+    transfer_id: "file-transfer", file_version: "a".repeat(64), byte_length: bytes.length, sha256 });
   await fetching;
   const ready = h.api.view.getState(image.publication_id);
   expect(ready).toMatchObject({ phase: "ready", sha256 });

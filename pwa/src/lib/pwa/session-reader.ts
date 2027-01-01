@@ -23,7 +23,7 @@ function makePager<T>(): Pager<T> {
 }
 
 type PinCheck = { slotId: string; revision: number; confirmed: boolean; finish: () => void };
-export type ReaderPairing = { ownerId: string; pairedAt?: string; knownCreation: Map<string, number>; denied: boolean };
+export type ReaderPairing = { fileChannelId?: string; ownerId: string; pairedAt?: string; knownCreation: Map<string, number>; denied: boolean };
 type ReaderOptions = {
   relay: ControlTransport;
   pairing: ReaderPairing;
@@ -88,6 +88,7 @@ export class DeviceReader {
     this.depth = depth;
     this.publish = publish;
     this.client = new ControlClient({ relay, deviceId: this.deviceId, controlRuntimeId: this.runtimeId,
+      fileChannelId: pairing.fileChannelId ??= crypto.randomUUID(),
       onPinsChanged: () => {
         if (!this.available) return;
         if (!this.pinNotice || !(this.slots.task?.first || this.slots.queuedRefresh)) this.pinNotice = Symbol();

@@ -8,6 +8,9 @@ export const NODE = 'runtime/bin/node';
 export const CLI = 'host/dist/packed/cli/main.js';
 export const WORKER = 'host/dist/packed/worker/main.js';
 export const NODE_VERSION = '24.22.3';
+export const CURRENT_DATA = 2;
+export const HOST_PACKAGE = 'host/package.json';
+export const MAX_PACKAGE_JSON = 1024 * 1024;
 export const SEARCH_TOOLS = [
   { name: 'rg', version: '15.1.0', licenses: ['COPYING', 'LICENSE-MIT', 'UNLICENSE'] },
   { name: 'fd', version: '10.3.0', licenses: ['LICENSE-MIT', 'LICENSE-APACHE'] },
@@ -56,8 +59,10 @@ export function fileSummary(path) {
   });
 }
 
+export const isKnownHostData = value => value === 1 || value === CURRENT_DATA;
+
 export function validateCore(value) {
-  must(keys(value, 'arch,build,data,files,schema,site') && value.schema === 1 && value.data === 1 &&
+  must(keys(value, 'arch,build,data,files,schema,site') && value.schema === 1 && isKnownHostData(value.data) &&
     Number.isSafeInteger(value.build) && value.build > 0 && value.site === SITE &&
     ['arm64', 'x64'].includes(value.arch) && digest(value.files), BAD);
   return value;
@@ -74,6 +79,32 @@ export function readManifest(app) {
     must(core.arch === process.arch, BAD);
     return { ...core, channel };
   });
+}
+
+export function validateIndex(index, { schema, site, build, data, arch }) {
+  const core = { schema, site, build, data, arch };
+  must(keys(index, 'app,core,installer') && keys(index.core, 'arch,build,data,schema,site') &&
+    Object.entries(core).every(([k, v]) => index.core[k] === v) && Array.isArray(index.app) && Array.isArray(index.installer), BAD);
+  return index;
+}
+
+export function readVerifiedIndex(app, manifest) {
+  const bytes = readRegular(join(app, 'files.json'), (fd, info) => {
+    must(info.size <= MAX_INDEX, BAD);
+    return readFileSync(fd);
+  });
+  must(createHash('sha256').update(bytes).digest('hex') === manifest.files, BAD);
+  return validateIndex(JSON.parse(bytes), manifest);
+}
+
+export function verifyPackagedHost(bytes, index) {
+  const rows = index.app.filter(row => Array.isArray(row) && row[0] === HOST_PACKAGE);
+  must(rows.length === 1 && rows[0][2] === createHash('sha256').update(bytes).digest('hex'), BAD);
+  const message = 'Host 包的构建或数据格式声明不符';
+  let pkg;
+  try { pkg = JSON.parse(bytes); }
+  catch { throw new Error(message); }
+  must(pkg?.name === '@yefengr/pi-air' && pkg.piAirBuild === index.core.build && pkg.piAirDataFormat === CURRENT_DATA, message);
 }
 
 // 外层显示信息不参与已安装程序的归属判断；旧核心的安装器不接受多余文件。
@@ -122,7 +153,7 @@ export function indexFiles(app) {
   tree(app, '', files, true);
   const unique = new Set(files.map(([key]) => key.toLowerCase()));
   const entries = new Map(files);
-  const required = [CLI, WORKER, 'host/package.json', 'host/LICENSE', 'host/Pi-LICENSE', 'runtime/LICENSE', ...SEARCH_LICENSES];
+  const required = [CLI, WORKER, HOST_PACKAGE, 'host/LICENSE', 'host/Pi-LICENSE', 'runtime/LICENSE', ...SEARCH_LICENSES];
   must(files.length === unique.size && entries.get(NODE) && required.every(key => entries.has(key)), BAD);
   return files.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
 }
@@ -130,16 +161,16 @@ export function indexFiles(app) {
 export function verifyApp(app, expected, bundle = false) {
   const manifest = readManifest(app);
   must(!expected || Object.entries(expected).every(([k, v]) => manifest[k] === v), BAD);
-  const bytes = readRegular(join(app, 'files.json'), (fd, info) => {
-    must(info.size <= MAX_INDEX, BAD);
-    return readFileSync(fd);
-  });
-  must(createHash('sha256').update(bytes).digest('hex') === manifest.files, BAD);
-  const index = JSON.parse(bytes);
-  const record = { schema: manifest.schema, site: manifest.site, build: manifest.build, data: manifest.data, arch: manifest.arch };
-  must(keys(index, 'app,core,installer') && keys(index.core, 'arch,build,data,schema,site') &&
-    Object.entries(record).every(([k, v]) => index.core[k] === v) &&
-    JSON.stringify(index.app) === JSON.stringify(indexFiles(app)), BAD);
+  if (bundle) must(manifest.data === CURRENT_DATA, '待安装包数据格式不兼容，请使用新版 Pi Air Host 安装包。');
+  const index = readVerifiedIndex(app, manifest);
+  must(JSON.stringify(index.app) === JSON.stringify(indexFiles(app)), BAD);
+  if (manifest.data === CURRENT_DATA) {
+    const pkg = readRegular(join(app, HOST_PACKAGE), (fd, info) => {
+      must(info.size <= MAX_PACKAGE_JSON, BAD);
+      return readFileSync(fd);
+    });
+    verifyPackagedHost(pkg, index);
+  }
   if (bundle) {
     const dir = join(app, '..');
     readRelease(dir, manifest);

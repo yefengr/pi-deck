@@ -8,7 +8,7 @@ import { prepareAirPaths, readRelayProxy, resolveAirPaths, sdkEnvironment, worke
 import { executeLocal, parseLocal, type LocalCommand } from '../daemon/local.js';
 import { serveLocal, tryLocal } from '../daemon/local-socket.js';
 import {
-  defaultServiceDependencies, installService, serviceStatus, startService, stopService, uninstallService, type ServiceTarget,
+  defaultServiceDependencies, installService, migrateInstalledStore, serviceStatus, startService, stopService, uninstallService, type ServiceTarget,
 } from '../daemon/macos-service.js';
 import { readManagedManifest, type ManagedManifest } from '../daemon/managed-manifest.js';
 import { rebindProject } from '../daemon/project-rebind.js';
@@ -117,6 +117,8 @@ async function foreground(store: Store, agentDir: string, source: string | Manag
   bindings.onChange((projectId) => providers.invalidateProject(projectId));
   const ctx = { store, supervisor, agentDir, providers, projectLaunch, projectLaunchBindings: bindings,
     unavailableProjects, accepting: () => !stopping };
+  const { fileAccess } = await import('../daemon/file-access.js');
+  fileAccess(ctx);
   const link: RelayLink = new RelayLink(route, ctx, proxy);
   const service = await serveLocal(store.root, (cmd) => executeLocal(ctx, cmd, link));
   await new Promise<void>((done, fail) => {
@@ -187,7 +189,7 @@ async function main() {
   if (extension && tokens.some(t => t.index < commandIndex && (t.kind !== 'option' || !['agent-dir', 'data-dir'].includes(t.name)))) {
     throw new AirError('invalid_command');
   }
-  const paths = resolveAirPaths({ dataDir: values['data-dir'], agentDir: values['agent-dir'], service: cmd === 'service' });
+  const paths = resolveAirPaths({ dataDir: values['data-dir'], agentDir: values['agent-dir'], service: cmd === 'service' || cmd === 'migrate-store' });
   const { root, agentDir } = paths;
   const env = sdkEnvironment(process.env, agentDir);
   for (const key of Object.keys(process.env)) if (!(key in env)) delete process.env[key];
@@ -202,7 +204,10 @@ async function main() {
     ? { relay: values.relay ?? process.env.PI_AIR_RELAY_URL ?? 'ws://127.0.0.1:3000' }
     : { managedManifest: manifest };
   let result: unknown;
-  if (cmd === 'service') {
+  if (cmd === 'migrate-store') {
+    if (process.argv.length !== 4 || !sub || process.argv[1] !== defaultServiceDependencies().cliPath) throw new AirError('invalid_command');
+    result = migrateInstalledStore({ root, agentDir, dataDirExplicit: false, agentDirExplicit: false }, sub);
+  } else if (cmd === 'service') {
     if (positionals.length !== 2 || !SERVICE_ACTIONS.has(sub ?? '')) throw new AirError('invalid_command');
     const target: ServiceTarget = {
       root, agentDir, label: values.label,
@@ -223,7 +228,10 @@ async function main() {
     const source = route.managedManifest === undefined ? route.relay : managedRun(root, agentDir, route.managedManifest,
       values['data-dir'] !== undefined && values['agent-dir'] !== undefined);
     const store = Store.open(root);
-    try { await foreground(store, agentDir, source); } finally { store.close(); }
+    try {
+      store.assertStartable();
+      await foreground(store, agentDir, source);
+    } finally { store.close(); }
     return;
   } else if (rebindingProject) {
     const projectId = projectIdSchema.safeParse(id);
@@ -249,6 +257,8 @@ async function main() {
 
 main().catch((error: unknown) => {
   const event = error instanceof AirError && /^[a-z_]{1,64}$/.test(error.code) ? error.code : 'runtime_error';
-  process.stderr.write(`${JSON.stringify({ error: event })}\n`);
+  const message = event === 'state_migration_required' ? '请先停稳服务，用同一渠道安装包完成数据迁移；非渠道安装请按维护说明操作。'
+    : event === 'state_migration_invalid' ? '无法核实迁移事务，请保持停机并保留原件、备份和事务记录。' : undefined;
+  process.stderr.write(`${JSON.stringify({ error: event, message })}\n`);
   process.exitCode = 1;
 });

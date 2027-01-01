@@ -7,13 +7,13 @@ import { ThinkingTextParser } from "./thinking-text-parser";
 
 function partial(id: string, group: string, delta: string, kind: "assistant" | "thinking" | "tool" = "assistant"): TimelineViewItem {
   const value: TimelinePartial = kind === "tool"
-    ? { protocol_version: 2, type: "timeline_partial", session_id: "s", leaf_id: "g", group_id: group, partial_id: id, kind, tool_call_id: `${id}-call`, tool: "bash", status: "delta", delta }
-    : { protocol_version: 2, type: "timeline_partial", session_id: "s", leaf_id: "g", group_id: group, partial_id: id, kind, status: "delta", delta };
+    ? { protocol_version: 3, type: "timeline_partial", session_id: "s", leaf_id: "g", group_id: group, partial_id: id, kind, tool_call_id: `${id}-call`, tool: "bash", status: "delta", delta }
+    : { protocol_version: 3, type: "timeline_partial", session_id: "s", leaf_id: "g", group_id: group, partial_id: id, kind, status: "delta", delta };
   return { kind: "partial", partial: value, createdAt: 1 };
 }
 
 function blocksPartial(blocks: NonNullable<Extract<TimelinePartial, { kind: "assistant" }>["blocks"]>, kind: "assistant" | "thinking" = "assistant"): TimelineViewItem {
-  const base = { protocol_version: 2 as const, type: "timeline_partial" as const, session_id: "s", leaf_id: "g", group_id: "g", partial_id: "p", status: "delta" as const };
+  const base = { protocol_version: 3 as const, type: "timeline_partial" as const, session_id: "s", leaf_id: "g", group_id: "g", partial_id: "p", status: "delta" as const };
   const value: TimelinePartial = kind === "assistant" ? { ...base, kind, blocks } : { ...base, kind, blocks: blocks.map(block => {
     if (block.type !== "thinking") throw new Error("invalid thinking fixture");
     return block;

@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from '@pi-air/protocol/session';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { AgentSession, ResourceDiagnostic, ResourceLoader } from '@earendil-works/pi-coding-agent';
 import { SESSION_RELOAD_BUSY, SESSION_RELOAD_FAILED, type ClientFrame, type ServerFrame } from '@pi-air/protocol/session';
@@ -69,7 +70,7 @@ export class SessionReloadTask {
   }
 
   reply(outcome: 'accepted' | ReloadOutcome): ServerFrame {
-    const direct = { protocol_version: 2 as const, target_channel_id: this.request.channel_id,
+    const direct = { protocol_version: WIRE_SESSION_VERSION, target_channel_id: this.request.channel_id,
       in_reply_to: this.request.id, action: 'session_reload' as const };
     return outcome === 'accepted' || outcome === 'completed'
       ? { ...direct, type: 'action_ok', session_id: this.request.session_id, phase: outcome }

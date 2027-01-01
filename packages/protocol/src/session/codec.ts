@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PROTOCOL_VERSION } from "../constants.js";
 import {
   clientFrameSchema,
   clientFrameTypes,
@@ -110,8 +111,8 @@ function assertByteLimit(value: Record<string, unknown>, bytes: number, limit = 
 }
 
 function assertVersion(value: Record<string, unknown>): void {
-  if (value.protocol_version !== 2) {
-    throw new DecodeError("version", "protocol_version must be 2");
+  if (value.protocol_version !== PROTOCOL_VERSION) {
+    throw new DecodeError("version", `protocol_version must be ${PROTOCOL_VERSION}`);
   }
 }
 

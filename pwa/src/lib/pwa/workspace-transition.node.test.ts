@@ -9,7 +9,7 @@ import { WorkspaceTransition } from "./workspace-transition";
 const source: TimelineScope = { deviceId: "computer", endpointId: "slot", runtimeInstanceId: "runtime", sessionId: "original",
   selfSenderRef: "owner", channelId: "channel", leafId: null };
 const target = { ...source, sessionId: "workspace" };
-const receipt = { protocol_version: 2, type: "workspace_switch", status: "completed", workspace_name: "Tree", created: true,
+const receipt = { protocol_version: 3, type: "workspace_switch", status: "completed", workspace_name: "Tree", created: true,
   operation_id: "move", session_id: source.sessionId, target_session_id: target.sessionId, leaf_id: null } satisfies WorkspaceSwitchFrame;
 const sourceKey = sessionDraftKey(source.deviceId, source.endpointId, source.sessionId);
 const targetKey = sessionDraftKey(target.deviceId, target.endpointId, target.sessionId);

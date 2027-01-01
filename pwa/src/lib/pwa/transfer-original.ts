@@ -1,7 +1,7 @@
-import { filePreviewSchema, type AttachmentDescriptor, type FilePreview } from "@pi-air/protocol/session";
+import { FILE_PREVIEW_MAX_BYTES, filePreviewSchema, type AttachmentDescriptor, type FilePreview } from "@pi-air/protocol/session";
 import { localMp4 } from "./video-preview";
 import { attachmentFile, isAttachmentFile, type FileSource } from "./file-source";
-import { readOriginal, writeOriginal, type OriginalFile, type OriginalScope } from "./original-cache";
+import { publicationOriginalKey, readOriginal, writeOriginal, type OriginalFile, type OriginalScope } from "./original-cache";
 
 // 线上 ID 不属于共同命名空间，不能靠前缀猜来源；附件还必须匹配正式摘要。
 export function originalKey(source: FileSource): string {
@@ -10,7 +10,7 @@ export function originalKey(source: FileSource): string {
     const { event_id, block_index, offset } = source.reference;
     return JSON.stringify(["reference", event_id, block_index, offset]);
   }
-  return JSON.stringify(["publication", source.publication_id]);
+  return publicationOriginalKey(source.publication_id);
 }
 
 const saving = new Map<string, Promise<OriginalFile | undefined>>();
@@ -41,6 +41,7 @@ async function uploadPreview(file: File, mime: string): Promise<FilePreview> {
 
 /** 仅从上传客户端已核对原 File 大小、摘要和正式 ID 的成功回执调用。保存不参与提交门禁。 */
 export function rememberUpload(scope: OriginalScope, file: File, descriptor: AttachmentDescriptor): void {
+  if (file.size > FILE_PREVIEW_MAX_BYTES || file.size !== descriptor.byte_length) return;
   const source = attachmentFile(descriptor);
   const key = originalKey(source);
   const id = savingKey(scope, key);

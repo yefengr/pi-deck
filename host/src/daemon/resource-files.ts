@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { RESOURCE_CHUNK_BYTES } from '@pi-air/protocol/control';
+import { createHash } from 'node:crypto';
+import { fileAccess } from './file-access.js';
 import { AttachmentSourceResolver } from '../worker/files/attachment-source.js';
 import { FileReaderRuntime, type AuthorizedFile, type FileScope, type FileSource, type ResolvedFile } from '../worker/files/reader.js';
 import { assertPublicSource, resolveFileReference, type PrivateRoots } from '../worker/files/reference.js';
@@ -32,7 +33,7 @@ function pinWorkspace(ctx: ControlContext, auth: HistoryAuthorization): () => vo
 async function resolveSource(ctx: ControlContext, signal: AbortSignal, scope: FileScope, source: FileSource,
   attachments: AttachmentSourceResolver, roots: PrivateRoots): Promise<AuthorizedFile> {
   let checkWorkspace: (() => void) | undefined;
-  const branch = new ResourceBranch(ctx, scope, signal, async (manager, timeline, auth): Promise<ResolvedFile> => {
+  const branch = new ResourceBranch(ctx, scope, signal, async (manager, timeline, auth): Promise<ResolvedFile & Pick<AuthorizedFile, 'branch'>> => {
     let file: ResolvedFile | null;
     if (source.kind === 'attachment') {
       // 附件原件在受管数据根内；已移除工作树的历史消息仍须按正式绑定和摘要读取。
@@ -49,7 +50,11 @@ async function resolveSource(ctx: ControlContext, signal: AbortSignal, scope: Fi
     }
     if (!file) throw unavailable();
     assertPublicSource(file.sourcePath, roots);
-    return file;
+    const { dev, ino, birthtimeNs } = auth.expected!;
+    const identity = createHash('sha256').update(JSON.stringify([String(dev), String(ino), String(birthtimeNs),
+      auth.slot.sessionPath, auth.project.cwd, auth.project.dev, auth.project.ino, auth.slot.workspace])).digest('hex');
+    const branchIds = new Set(manager.getBranch().map(entry => entry.id));
+    return { ...file, branch: { identity, leaf: manager.getLeafId(), contains: leaf => branchIds.has(leaf) } };
   });
   try {
     const { value: original } = await branch.read();
@@ -71,7 +76,7 @@ export function resourceFiles(ctx: ControlContext, signal: AbortSignal): FileRea
   const roots = { agentDir: canonicalizeDirectory(ctx.agentDir, 'project_unavailable'), dataRoot: ctx.store.root };
   const attachments = new AttachmentSourceResolver(join(roots.dataRoot, 'attachments'));
   return new FileReaderRuntime({
-    chunkBytes: RESOURCE_CHUNK_BYTES,
+    anchors: fileAccess(ctx).anchors,
     isCurrent: scope => {
       try { checkResourceScope(ctx, scope, signal); return true; } catch { return false; }
     },

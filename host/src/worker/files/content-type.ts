@@ -1,12 +1,15 @@
 import type { FileHandle } from 'node:fs/promises';
 import { extname } from 'node:path';
-import { FILE_MAX_IMAGE_PIXELS, isMp4Video, type FilePreview } from '@pi-air/protocol/session';
+import { FILE_MAX_IMAGE_PIXELS, FILE_PREVIEW_MAX_BYTES, inspectMp4, isMp4Video, type FilePreview } from '@pi-air/protocol/session';
+import { inspectAudio } from './audio.js';
 import { ImageStructureReader, MAX_INSPECTION_READS, staticGif, staticPng, staticWebp, type Dimensions } from './image-structure.js';
 import { FileAccessError } from './safe-open.js';
 
 const HEAD_MAX_BYTES = 256 * 1024;
 type Inspection = { mimeType: string; preview: FilePreview };
 const NONE: FilePreview = { kind: 'none' };
+const BINARY: Inspection = { mimeType: 'application/octet-stream', preview: NONE };
+const MP4_VIDEO: Inspection = { mimeType: 'video/mp4', preview: { kind: 'video' } };
 
 function image(mimeType: string, dimensions: Dimensions | undefined): Inspection {
   if (!dimensions || dimensions.width <= 0 || dimensions.height <= 0 || dimensions.width * dimensions.height > FILE_MAX_IMAGE_PIXELS) {
@@ -51,9 +54,35 @@ function isText(head: Buffer, truncated: boolean): boolean {
   } catch { return false; }
 }
 
+function readMp4(handle: FileHandle) {
+  return async (offset: number, length: number) => {
+    const buffer = Buffer.alloc(length);
+    const { bytesRead } = await handle.read(buffer, 0, length, offset);
+    return buffer.subarray(0, bytesRead);
+  };
+}
+
+export function isMp4File(handle: FileHandle, byteLength: number): Promise<boolean> {
+  return isMp4Video(byteLength, readMp4(handle));
+}
+
 /** 有界头识别不是完整解码认证；HTML/SVG 与所有文本都只能由消费端转义显示。 */
-export async function inspectFile(handle: FileHandle, byteLength: number, fileName: string): Promise<Inspection> {
+export async function inspectFile(handle: FileHandle, byteLength: number, fileName: string,
+  sourceKind?: 'publication' | 'attachment' | 'reference'): Promise<Inspection> {
   if (!Number.isSafeInteger(byteLength) || byteLength < 0) throw new FileAccessError('io_error');
+  const publication = sourceKind === 'publication';
+  if (publication) {
+    // 交付音视频只读稀疏结构；不要为识别先读取普通预览的整段文件头。
+    const reader = new ImageStructureReader(handle, Buffer.alloc(0), byteLength, 0);
+    const audio = await inspectAudio(reader);
+    if (audio) return { mimeType: audio, preview: { kind: 'audio' } };
+    const mp4 = await inspectMp4(byteLength, async (offset, length) => (await reader.get(offset, length)) ?? Buffer.alloc(0));
+    if (mp4 === 'video') return MP4_VIDEO;
+    if (mp4 === 'audio') return { mimeType: 'audio/mp4', preview: { kind: 'audio' } };
+  }
+  if (byteLength > FILE_PREVIEW_MAX_BYTES) {
+    return !publication && await isMp4File(handle, byteLength) ? MP4_VIDEO : BINARY;
+  }
   const buffer = Buffer.alloc(Math.min(byteLength, HEAD_MAX_BYTES));
   let offset = 0;
   let reads = 0;
@@ -77,10 +106,10 @@ export async function inspectFile(handle: FileHandle, byteLength: number, fileNa
   }
   if (head.length >= 5 && head.toString('latin1', 0, 5) === '%PDF-') return { mimeType: 'application/pdf', preview: NONE };
   if (head.length >= 4 && ['504b0304', '504b0506', '504b0708'].includes(head.toString('hex', 0, 4))) return { mimeType: 'application/zip', preview: NONE };
-  if (completeHead && await isMp4Video(byteLength, async (offset, length) => (await reader.get(offset, length)) ?? Buffer.alloc(0))) {
-    return { mimeType: 'video/mp4', preview: { kind: 'video' } };
+  if (completeHead && !publication && await isMp4Video(byteLength, async (offset, length) => (await reader.get(offset, length)) ?? Buffer.alloc(0))) {
+    return MP4_VIDEO;
   }
-  if (!completeHead || !isText(head, byteLength > head.length)) return { mimeType: 'application/octet-stream', preview: NONE };
+  if (!completeHead || !isText(head, byteLength > head.length)) return BINARY;
   const markdown = ['.md', '.markdown'].includes(extname(fileName).toLowerCase());
   return { mimeType: markdown ? 'text/markdown' : 'text/plain', preview: { kind: 'text' } };
 }

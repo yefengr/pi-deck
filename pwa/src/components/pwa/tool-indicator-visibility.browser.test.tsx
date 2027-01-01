@@ -18,7 +18,7 @@ afterEach(async () => {
 
 const scope = { session_id: "session", leaf_id: "leaf", group_id: "run" };
 function running(id: string): TimelineViewItem {
-  const partial: TimelinePartial = { ...scope, protocol_version: 2, type: "timeline_partial", kind: "tool", partial_id: `tool:${id}`, tool_call_id: id, tool: "read", args: { path: `${id}.ts` }, status: "running" };
+  const partial: TimelinePartial = { ...scope, protocol_version: 3, type: "timeline_partial", kind: "tool", partial_id: `tool:${id}`, tool_call_id: id, tool: "read", args: { path: `${id}.ts` }, status: "running" };
   return { kind: "partial", createdAt: 0, partial };
 }
 function completed(id: string): TimelineViewItem {

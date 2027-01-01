@@ -54,6 +54,7 @@ async function fixture(t, push = false) {
   }
   const ref = { generation: 1, shellSha256: hash(JSON.stringify(entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))) };
   responses.set('/app/settings', responses.get('/app'));
+  await set('/_air_media/v1/probe', 'text/plain', 'no-store', 'Not Found', undefined, { status: 404 });
   await set('/versions/1/index.json', 'application/json', 'public, immutable', index);
   await set('/versions/1/index.html', 'text/html', 'no-cache', entry);
   await set('/versions/1/assets/a.js', 'application/javascript', 'immutable', asset);
@@ -108,7 +109,7 @@ test('回环验证壳、目录、PWA 与旧版资源、Relay 握手和路由退�
   await f.probes.retired(f.origin, [2]);
   for (const path of ['/app/settings', '/releases/catalog.json', '/versions/1/index.json', '/versions/1/assets/a.js',
     '/assets/old.js', '/relay/1/health', 'upgrade:/relay/1/', '/relay/2/health',
-    '/air-push.js', '/app/_push', '/app/_push/', '/app/_push/probe/settings']) assert.ok(f.hits.includes(path), path);
+    '/_air_media/v1/probe', '/air-push.js', '/app/_push', '/app/_push/', '/app/_push/probe/settings']) assert.ok(f.hits.includes(path), path);
   assert.ok(!f.hits.some(path => path.startsWith('/downloads/')));
 });
 
@@ -134,6 +135,10 @@ test('切换前按仍生效的旧壳验活；旧脚本地址和专用路径不�
   const newer = { ...f.ctx, catalog: { ...catalog, generation: 2 }, previous: catalog,
     previousShell: f.ref, candidateShell: { generation: 2, shellSha256: 'a'.repeat(64) } };
   await f.probes.site(f.origin, newer);
+  const media = f.responses.get('/_air_media/v1/probe');
+  media.cache = 'public';
+  await assert.rejects(f.confirm(), /验活响应不合法：\/_air_media/);
+  media.cache = 'no-store';
   const old = f.responses.get(`/${PUSH_SCRIPT}`);
   f.responses.set(`/${PUSH_SCRIPT}`, f.responses.get('/app'));
   await assert.rejects(f.confirm(), /验活响应不合法：\/air-push.js/);

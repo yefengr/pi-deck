@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from "@pi-air/protocol/session";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Messages } from "@/lib/i18n";
 import type { PeerChannel } from "@/lib/pi-air/peer-channel";
@@ -49,7 +50,7 @@ export function useAgentRetry(id: () => string, getCancelScope: (channel: Channe
     const subscription = { channel, id: `${REQUEST_ID_PREFIX}${id()}`, sessionId: scope.sessionId, revision: -1, waiting: null, cancel: null };
     // 先绑定再发送，兼容同步到达的快照或旧端协议错误。
     active.current = subscription;
-    channel.send({ protocol_version: 2, type: "retry_subscribe", id: subscription.id, channel_id: scope.channelId, session_id: scope.sessionId, leaf_id: scope.leafId });
+    channel.send({ protocol_version: WIRE_SESSION_VERSION, type: "retry_subscribe", id: subscription.id, channel_id: scope.channelId, session_id: scope.sessionId, leaf_id: scope.leafId });
   }, [clear, id]);
 
   const settleCancel = useCallback((subscription: Subscription, attempt: CancelAttempt, phase: CancelPhase) => {
@@ -105,7 +106,7 @@ export function useAgentRetry(id: () => string, getCancelScope: (channel: Channe
     };
     subscription.cancel = attempt;
     publish(subscription);
-    if (!subscription.channel.send({ protocol_version: 2, type: "retry_cancel", id: attempt.id, channel_id: scope.channelId, session_id: scope.sessionId,
+    if (!subscription.channel.send({ protocol_version: WIRE_SESSION_VERSION, type: "retry_cancel", id: attempt.id, channel_id: scope.channelId, session_id: scope.sessionId,
       leaf_id: scope.leafId, subscription_id: subscription.id, retry_id: current.retry_id })) settleCancel(subscription, attempt, "unconfirmed");
   }, [getCancelScope, id, publish, retryId, settleCancel, subscriptionId]);
 

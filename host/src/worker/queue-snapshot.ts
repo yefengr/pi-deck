@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from '@pi-air/protocol/session';
 import { MAX_FRAGMENT_BYTES, type ServerFrame } from '@pi-air/protocol/session';
 
 type Snapshot = Extract<ServerFrame, { type: 'queued_message_state' }>;
@@ -10,7 +11,7 @@ const ITEMS_BYTES = 4 * MAX_FRAGMENT_BYTES;
 export function* queueFrames(scope: Scope, revision: number, rows: Item[]): Generator<Snapshot> {
   let chunk = 0;
   const frame = (items: Item[], final: boolean): Snapshot => ({
-    ...scope, protocol_version: 2, type: 'queued_message_state', snapshot_id: String(revision),
+    ...scope, protocol_version: WIRE_SESSION_VERSION, type: 'queued_message_state', snapshot_id: String(revision),
     chunk_index: chunk++, final, items,
   });
   let items: Item[] = [];

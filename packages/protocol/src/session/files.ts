@@ -6,9 +6,9 @@ import type { TimelineEvent } from "./schema.js";
 /** custom_type of the published-file metadata custom event payload. */
 export const PUBLISHED_FILE_TYPE = "pi-air:published-file-v1" as const;
 /** Hard ceiling for one published file's original bytes; also the total transfer size. */
-export const FILE_MAX_BYTES = 50 * 1024 * 1024;
-/** Decoded bytes carried by one read chunk. */
-export const FILE_CHUNK_BYTES = 64 * 1024;
+export const FILE_MAX_BYTES = 200 * 1024 * 1024;
+/** 普通预览和单件原件缓存上限，独立于传输能力。 */
+export const FILE_PREVIEW_MAX_BYTES = 50 * 1024 * 1024;
 /** Largest image the client may fetch automatically for preview. */
 export const FILE_AUTO_IMAGE_BYTES = 10 * 1024 * 1024;
 /** Total decoded pixels allowed for an image preview. */
@@ -31,43 +31,7 @@ export function fileReferencePath(href: string): string | null {
   return path;
 }
 
-const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-
-/** Decoded byte length of a canonical Base64 string, or null when it is not canonical. */
-export function canonicalBase64ByteLength(value: string): number | null {
-  if (!BASE64_PATTERN.test(value)) return null;
-  try {
-    // atob returns one code unit per byte. Round-trip it directly to reject non-zero padding bits.
-    const binary = atob(value);
-    return btoa(binary) === value ? binary.length : null;
-  } catch {
-    return null;
-  }
-}
-
-function canonicalBase64Schema(maxBytes: number): z.ZodString {
-  const maxChars = 4 * Math.ceil(maxBytes / 3);
-  return z
-    .string()
-    .max(maxChars)
-    .regex(BASE64_PATTERN)
-    .superRefine((value, ctx) => {
-      const byteLength = canonicalBase64ByteLength(value);
-      if (byteLength === null) {
-        ctx.addIssue({ code: "custom", message: "value must be canonical Base64" });
-        return;
-      }
-      if (byteLength > maxBytes) {
-        ctx.addIssue({ code: "custom", message: `decoded value must be at most ${maxBytes} bytes` });
-      }
-    });
-}
-
-/**
- * Read-chunk payload; canonical Base64 whose decoded size is 0..64 KiB. The empty
- * value is only valid for the empty final chunk of a zero-length file.
- */
-export const fileChunkDataSchema = canonicalBase64Schema(FILE_CHUNK_BYTES);
+export { canonicalBase64ByteLength } from "./base64.js";
 
 /** Display-only file name; never used to derive a path. Rejects NUL and control characters. */
 export const fileFileNameSchema = z
@@ -91,14 +55,6 @@ export const fileByteLengthSchema = z
   .max(FILE_MAX_BYTES);
 
 export const fileSha256Schema = z.string().regex(/^[0-9a-f]{64}$/);
-
-/** Read offset inside the original file; never a byte range. */
-export const fileOffsetSchema = z
-  .number()
-  .int()
-  .nonnegative()
-  .finite()
-  .max(FILE_MAX_BYTES);
 
 /** Fixed local failure codes; they never carry paths, exception text or retry hints. */
 export const fileErrorCodeSchema = z.enum([
@@ -163,10 +119,15 @@ const imagePreviewSchema = strictObject({
   }
 });
 
+export function isPublishedAudioMime(mime: string): boolean {
+  return mime === 'audio/mpeg' || mime === 'audio/wav' || mime === 'audio/mp4';
+}
+
 /** Server-advertised preview capability for the current file content. */
 export const filePreviewSchema = z.union([
   imagePreviewSchema,
   strictObject({ kind: z.literal("video") }),
+  strictObject({ kind: z.literal("audio") }),
   strictObject({ kind: z.literal("text") }),
   strictObject({ kind: z.literal("none") }),
 ]);

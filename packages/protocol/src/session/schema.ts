@@ -411,8 +411,8 @@ export const CLIENT_FRAME_TYPES = [
   "session_hello", "user_message", "user_message_status_request", "user_message_observed", "session_sync", "ping", "cancel",
   "session_compact", "session_name_set", "session_reload", "session_message_withdraw", "model_set", "provider_select", "thinking_set", "list_models", "list_commands", "queued_message_set",
   "queued_message_clear", "queued_message_steer", "approve_tool", "extension_info_request",
-  "attachment_capabilities_request", "attachment_begin", "attachment_chunk", "attachment_finish", "attachment_status_request", "attachment_cancel", "attachment_discard",
-  "file_open", "file_attachment_open", "file_reference_open", "file_read", "file_close",
+  "attachment_capabilities_request", "attachment_begin", "attachment_finish", "attachment_status_request", "attachment_cancel", "attachment_discard",
+  "file_open", "file_attachment_open", "file_reference_open", "file_digest", "file_close",
   "tool_details_open", "tool_details_close", "session_status_subscribe", "retry_subscribe", "retry_cancel",
 ] as const;
 export const SERVER_FRAME_TYPES = [
@@ -421,7 +421,7 @@ export const SERVER_FRAME_TYPES = [
   "cancelled", "action_ok", "action_error", "compaction_activity", "session_name_changed", "session_reloaded", "workspace_switch", "models_list", "commands_list", "queued_message_state", "queued_message_result", "bye",
   "extension_info",
   "attachment_capabilities", "attachment_state", "attachment_error", "attachment_discarded",
-  "file_opened", "file_chunk", "file_closed", "file_error",
+  "file_opened", "file_digest_result", "file_closed", "file_error",
   "tool_details_chunk", "tool_details_error", "session_status", "retry_state", "retry_cancel_result",
 ] as const;
 export type ClientFrameType = (typeof CLIENT_FRAME_TYPES)[number];

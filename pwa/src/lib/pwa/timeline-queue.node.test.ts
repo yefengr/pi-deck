@@ -8,7 +8,7 @@ import { ATTACHMENT_METADATA_TYPE, MAX_QUEUED_BYTES, MAX_QUEUED_MESSAGES, type A
 import type { QueueItem, QueueSnapshot } from "./timeline-queue-snapshot";
 
 const scope: TimelineScope = { deviceId: "d", endpointId: "e", runtimeInstanceId: "r", sessionId: "s", leafId: "g", selfSenderRef: "owner", channelId: "c" };
-const base = { protocol_version: 2 as const, session_id: "s", leaf_id: "g" };
+const base = { protocol_version: 3 as const, session_id: "s", leaf_id: "g" };
 const direct = { ...base, target_channel_id: "c" };
 const own: QueueItem = { id: "worker-1", client_request_id: "q", text: "later", attachment_count: 0, sender_ref: "owner", editable: true, insertable: true, created_at: 1 };
 const peer: QueueItem = { id: "q", text: "later", attachment_count: 0, sender_ref: "other", editable: true, insertable: true, created_at: 10 };
@@ -467,7 +467,7 @@ test.each(["explicit", "disconnect", "protocol-error"] as const)("original attac
   runtime.commit(metadata("other"));
   if (mode === "explicit") runtime.markUnknownDelivery("q");
   else if (mode === "disconnect") { runtime.markDisconnected(); runtime.setScope(scope); }
-  else runtime.receive({ protocol_version: 2, type: "protocol_error", target_channel_id: "c", in_reply_to: "send", code: "internal_error", message: "error" });
+  else runtime.receive({ protocol_version: 3, type: "protocol_error", target_channel_id: "c", in_reply_to: "send", code: "internal_error", message: "error" });
   expect(runtime.pendingItems).toMatchObject([{ delivery: "unknown_delivery", text: "original", attachments: [original] }]);
   runtime.receive(snapshot(1, [{ ...own, text: "original", attachment_count: 1, insertable: false }]));
   runtime.commit(metadata("other-2"));

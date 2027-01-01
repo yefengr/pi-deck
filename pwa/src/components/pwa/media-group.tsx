@@ -4,8 +4,8 @@ import type { PublishedFileDescriptor } from "@pi-air/protocol/session";
 import { useI18n } from "@/lib/i18n";
 import { mediaLayout } from "@/lib/pwa/media-layout";
 import { MediaCard } from "./media-card";
-import { mediaInfo, useMediaAccess, useMediaScope } from "./media-delivery";
-import { canOpenMedia, MediaThumbnail, PublishedName, transferPercent, type CardMediaInfo } from "./media-thumbnail";
+import { fileDownloadError, fileDownloadPending, mediaInfo, useFileDownloadStatus, useMediaAccess, useMediaScope } from "./media-delivery";
+import { canOpenMedia, MediaThumbnail, PublishedName, publishedFileError, type CardMediaInfo } from "./media-thumbnail";
 import { usePublishedFilesView, type PublishedFilesView, type PublishedFileViewState } from "./published-files-context";
 import { useReaderTrigger } from "./reader-layout";
 import { useMediaGeometry, useMediaSize } from "./use-media-size";
@@ -28,7 +28,7 @@ export function MediaGroup({ items, onOpen, onList }: GroupProps) {
     const info = mediaInfo(item.file, state);
     return info ? [{ ...item, state, info }] : [];
   }) : [];
-  const qualified = access === "retained" || files?.canFetch || members.some(item => item.state?.phase === "ready");
+  const qualified = access === "retained" || files?.canFetch || members.some(item => item.state?.phase === "ready" || item.state?.stage !== undefined);
   if (files && qualified && items.length > 1 && members.length === items.length) return <MediaGrid items={members} files={files} online={access === "online"} onOpen={onOpen} onList={onList} />;
   return items.map(({ file, key }) => <StaticMember key={key} file={file} rowKey={key} />);
 }
@@ -80,6 +80,7 @@ function useMediaGroupPress() {
 function MediaGrid({ items, files, online, onOpen, onList }: Omit<GroupProps, "items"> & { items: readonly Member[]; files: PublishedFilesView; online: boolean }) {
   const { t, format } = useI18n();
   const scope = useMediaScope();
+  const downloadStatus = useFileDownloadStatus();
   const trigger = useReaderTrigger();
   const press = useMediaGroupPress();
   const { root, width, viewportHeight } = useMediaSize();
@@ -97,9 +98,12 @@ function MediaGrid({ items, files, online, onOpen, onList }: Omit<GroupProps, "i
   const returnFocus = useRef(false);
   const canFetch = online && files.canFetch;
   const images = items.filter(item => item.info.kind === "image").length;
-  const pending = items.find(item => scope.pending(item.file.publication_id));
-  const progress = pending ? transferPercent(pending.state?.receivedBytes ?? 0, pending.state?.byteLength ?? pending.file.byte_length) : undefined;
-  useMediaGeometry(root, `${keys}:${layout?.width}:${layout?.height}:${JSON.stringify(layout?.tiles)}:${pending?.key}`);
+  const pending = items.find(item => fileDownloadPending(files, item.file.publication_id, item.state, scope));
+  const failed = items.find(item => fileDownloadError(files, item.file.publication_id, item.state, scope));
+  const notice = pending ?? failed ?? items.find(item => item.state?.stage === "save_ready" || item.state?.stage === "handed_off");
+  const error = notice && !pending ? fileDownloadError(files, notice.file.publication_id, notice.state, scope) : undefined;
+  const status = notice && !error ? downloadStatus(notice.state, notice.state?.byteLength ?? notice.file.byte_length, !!pending) : undefined;
+  useMediaGeometry(root, `${keys}:${layout?.width}:${layout?.height}:${JSON.stringify(layout?.tiles)}:${notice?.key}`);
   useLayoutEffect(() => {
     if (!expanded && returnFocus.current && expand.current) {
       returnFocus.current = false;
@@ -140,7 +144,7 @@ function MediaGrid({ items, files, online, onOpen, onList }: Omit<GroupProps, "i
     <div className="pwa-media-summary">
       <div className="pwa-media-summary-text">
         <span>{t.files.mediaCount(images, items.length - images)}</span>
-        {progress !== undefined ? <span role="status">{t.files.fetchProgress} {format.number(progress)}%</span> : null}
+        {status ? <span role="status">{status}</span> : error ? <span className="pwa-published-error" role="alert">{publishedFileError(error, t.files)}</span> : null}
       </div>
       <UnstyledButton type="button" className="pwa-media-text-action" data-media-list="" aria-haspopup="dialog" onClick={event => {
         if (files.scopeToken === token) onList(event.currentTarget, group);

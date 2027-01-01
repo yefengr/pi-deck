@@ -1,6 +1,9 @@
+import { randomUUID } from 'node:crypto';
+import { FILE_FRAME_BYTES, type FileRouteFrame } from '@pi-air/protocol/outer';
 import WebSocket from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { PeerRegistry, type Peer } from './registry.js';
 import { TransportPool, type RouteInput, type TransportPeer, type TransportPoolOptions } from "./transport.js";
 
 const OPEN = WebSocket.OPEN;
@@ -9,15 +12,15 @@ const OPEN = WebSocket.OPEN;
 class FakeSocket implements TransportPeer {
   readyState: number = OPEN;
   bufferedAmount = 0;
-  readonly written: string[] = [];
+  readonly written: (string | Uint8Array)[] = [];
   terminateCount = 0;
   throwOnSend = false;
   private readonly pending: Array<{ bytes: number; callback: (error?: Error) => void }> = [];
 
-  send(text: string, callback: (error?: Error) => void): void {
+  send(payload: string | Uint8Array, callback: (error?: Error) => void): void {
     if (this.throwOnSend) throw new Error("send failed");
-    const bytes = Buffer.byteLength(text, "utf8");
-    this.written.push(text);
+    const bytes = typeof payload === 'string' ? Buffer.byteLength(payload, 'utf8') : payload.byteLength;
+    this.written.push(payload);
     this.bufferedAmount += bytes;
     this.pending.push({ bytes, callback });
   }
@@ -63,6 +66,7 @@ function payload(text: string): { label?: string; delivery_id?: string } {
 
 function writtenLabels(socket: FakeSocket): string[] {
   return socket.written.flatMap((text) => {
+    if (typeof text !== 'string') return [];
     const frame = payload(text);
     return typeof frame.label === "string" ? [frame.label] : [];
   });
@@ -70,7 +74,7 @@ function writtenLabels(socket: FakeSocket): string[] {
 
 function lastLabel(socket: FakeSocket): string | undefined {
   const last = socket.written.at(-1);
-  return last === undefined ? undefined : payload(last).label;
+  return typeof last === 'string' ? payload(last).label : undefined;
 }
 
 type AcceptOptions = { source?: TransportPeer; ownerId?: string; padding?: number };
@@ -332,6 +336,136 @@ describe("预算", () => {
     expect(pool.route(first, control, encoder("blocked").encode)).toBe("busy");
     expect(accept(pool, second, control, "second")).toBeDefined();
     expect(pool.lanePending(second, "control").frames).toBe(1);
+    pool.close();
+  });
+});
+
+describe('文件 bulk 队列', () => {
+  const input = { deviceId: 'device-1', lane: 'bulk', endpointId: 'file' } as const;
+  const binaries = ({ written }: FakeSocket) => written.filter((frame) => typeof frame !== 'string');
+
+  function sendFile(pool: TransportPool, socket: FakeSocket, source: FakeSocket, owner: string, bytes: Uint8Array): string {
+    let deliveryId = '';
+    expect(pool.routeFile(socket, input, (id) => {
+      deliveryId = id;
+      return bytes;
+    }, source, owner, () => true)).toBe('accepted');
+    return deliveryId;
+  }
+
+  it('一次调度只写一个文件块；高水位计入本帧，低水位前控制仍能写', () => {
+    vi.useFakeTimers();
+    const pool = createPool();
+    const socket = new FakeSocket();
+    const source = new FakeSocket();
+    pool.add(socket, () => undefined);
+    pool.add(source, () => undefined);
+    const block = new Uint8Array(FILE_FRAME_BYTES);
+    for (let index = 0; index < 6; index += 1) sendFile(pool, socket, source, 'owner', block);
+    expect(binaries(socket)).toHaveLength(1);
+    expect(pool.lanePending(socket, 'bulk')).toEqual({ frames: 6, bytes: 6 * FILE_FRAME_BYTES });
+    vi.advanceTimersByTime(10);
+    expect(binaries(socket)).toHaveLength(4);
+    expect(socket.bufferedAmount).toBe(4 * FILE_FRAME_BYTES);
+    expect(pool.queuedFrames(socket)).toBe(2);
+
+    accept(pool, socket, control, 'stop');
+    expect(lastLabel(socket)).toBe('stop');
+    socket.drain();
+    socket.drain();
+    expect(socket.bufferedAmount).toBeGreaterThan(2 * FILE_FRAME_BYTES);
+    expect(binaries(socket)).toHaveLength(4);
+    socket.drain();
+    expect(binaries(socket)).toHaveLength(5);
+    vi.advanceTimersByTime(10);
+    expect(binaries(socket)).toHaveLength(6);
+    pool.close();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('受收紧连接缓冲约束时仍按高低水位滞回，无永远无法写出的文件票据', () => {
+    vi.useFakeTimers();
+    const socket = new FakeSocket();
+    const source = new FakeSocket();
+    const pool = createPool({ maxBufferedBytes: 400_000 });
+    pool.add(socket, () => undefined);
+    pool.add(source, () => undefined);
+    const bytes = new Uint8Array(70_000);
+    for (let index = 0; index < 4; index += 1) sendFile(pool, socket, source, 'owner', bytes);
+    vi.advanceTimersByTime(10);
+    expect(binaries(socket)).toHaveLength(3);
+    socket.drain();
+    expect(binaries(socket)).toHaveLength(3);
+    socket.drain();
+    expect(binaries(socket)).toHaveLength(4);
+    const tooLarge = new Uint8Array(FILE_FRAME_BYTES);
+    expect(pool.routeFile(socket, input, () => tooLarge, source, 'owner', () => true)).toBe('busy');
+    expect(pool.ticketCount).toBe(4);
+    pool.close();
+  });
+
+  it('撤权与源 socket 断开只清自己的文件票据，未写与迟到 credit 都不还额', () => {
+    vi.useFakeTimers();
+    const pool = createPool();
+    const receiver = new FakeSocket();
+    const a = new FakeSocket();
+    const b = new FakeSocket();
+    for (const socket of [receiver, a, b]) pool.add(socket, () => undefined);
+    const sent = sendFile(pool, receiver, a, 'A', Uint8Array.of(1));
+    const revoked = sendFile(pool, receiver, a, 'A', Uint8Array.of(2));
+    const survivor = sendFile(pool, receiver, b, 'B', Uint8Array.of(3));
+    expect(pool.credit(receiver, survivor)).toBe(false);
+    pool.revoke(input.deviceId, 'A');
+    expect(pool.ticketCount).toBe(1);
+    expect(pool.credit(receiver, revoked)).toBe(false);
+    expect(pool.credit(receiver, sent)).toBe(false);
+    vi.advanceTimersByTime(10);
+    expect(binaries(receiver)).toEqual([Uint8Array.of(1), Uint8Array.of(3)]);
+    expect(pool.credit(a, survivor)).toBe(false);
+
+    const departing = sendFile(pool, receiver, b, 'B', Uint8Array.of(4));
+    const oldQueue = sendFile(pool, receiver, b, 'B', Uint8Array.of(5));
+    pool.remove(b);
+    vi.advanceTimersByTime(10);
+    expect(binaries(receiver)).toEqual([Uint8Array.of(1), Uint8Array.of(3), Uint8Array.of(4)]);
+    expect(pool.ticketCount).toBe(0);
+    for (const id of [survivor, departing, oldQueue]) expect(pool.credit(receiver, id)).toBe(false);
+    pool.close();
+  });
+
+  it('Registry 在真正写出前丢弃已更换 endpoint 运行代的上传，保留新代帧', () => {
+    vi.useFakeTimers();
+    const pool = createPool();
+    const registry = new PeerRegistry(pool, 1, 0);
+    const fakeHost = new FakeSocket();
+    const fakeOwner = new FakeSocket();
+    const makePeer = (role: Peer['role'], socket: FakeSocket, identity: number): Peer => ({
+      role, socket: socket as unknown as WebSocket, id: Buffer.alloc(32, identity).toString('base64'), disconnect: () => pool.remove(socket),
+    });
+    const owner = makePeer('owner', fakeOwner, 1);
+    const host = makePeer('host', fakeHost, 2);
+    pool.add(fakeHost, host.disconnect);
+    pool.add(fakeOwner, owner.disconnect);
+    registry.ready(owner);
+    const control_runtime_id = randomUUID();
+    const ep = { endpoint_id: randomUUID(), runtime_instance_id: randomUUID(), metadata: { name: 'fixture' } };
+    expect(registry.snapshot(host, { type: 'device_snapshot', control_runtime_id, acl_revision: 1,
+      authorized_owner_ids: [owner.id], endpoints: [ep], control_version: 1, session_version: 2, host_build: 0 })).toBe(true);
+    const upload = (runtime_instance_id: string, marker: number): FileRouteFrame<'ownerToRelay'> => ({
+      route: { type: 'route', route_id: randomUUID(), op: 'upload', purpose: 'session', traffic_class: 'bulk', device_id: host.id,
+        target: { kind: 'session', endpoint_id: ep.endpoint_id, runtime_instance_id } },
+      header: Uint8Array.of(0), bytes: Uint8Array.of(marker),
+    });
+    expect(registry.routeFileOwner(owner, upload(ep.runtime_instance_id, 1))).toBe('accepted');
+    expect(registry.routeFileOwner(owner, upload(ep.runtime_instance_id, 2))).toBe('accepted');
+    const next = { ...ep, runtime_instance_id: randomUUID() };
+    registry.endpoint(host, { type: 'endpoint_upsert', control_runtime_id, endpoint: next });
+    expect(registry.routeFileOwner(owner, upload(next.runtime_instance_id, 3))).toBe('accepted');
+    expect(pool.queuedFrames(fakeHost)).toBe(2);
+    vi.advanceTimersByTime(10);
+    expect(binaries(fakeHost).map((bytes) => bytes.at(-1))).toEqual([1, 3]);
+    expect(pool.queuedFrames(fakeHost)).toBe(0);
+    expect(pool.ticketCount).toBe(2);
     pool.close();
   });
 });

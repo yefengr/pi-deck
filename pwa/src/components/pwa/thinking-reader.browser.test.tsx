@@ -17,14 +17,14 @@ import { PublishedFilesProvider, type PublishedFilesView } from "./published-fil
 // 合成的隔离展示数据；不连接 Pi，不写历史、投递状态或真实文件。
 const base = { session_id: "thinking-reader", leaf_id: "leaf", group_id: "run", timestamp: 1 };
 const thought = (text: string, id = "answer"): TimelineViewItem => ({ kind: "partial", createdAt: 1, partial: {
-  protocol_version: 2, type: "timeline_partial", ...base, partial_id: `${id}:thinking:0`, kind: "thinking", status: "delta", delta: text,
+  protocol_version: 3, type: "timeline_partial", ...base, partial_id: `${id}:thinking:0`, kind: "thinking", status: "delta", delta: text,
 } });
 const formalThought = (text: string, id = "answer"): TimelineViewItem => ({ kind: "event", event: {
   ...base, leaf_id: "formal-leaf", event_id: id, kind: "assistant", status: "complete", blocks: [{ type: "thinking", text }],
 } });
 const body = (text: string, id = "body"): TimelineViewItem => ({ kind: "event", event: { ...base, event_id: id, kind: "assistant", status: "complete", blocks: [{ type: "text", text }] } });
 const tool = (id = "check", partial = false): TimelineViewItem => partial ? { kind: "partial", createdAt: 1, partial: {
-  protocol_version: 2, type: "timeline_partial", ...base, partial_id: `tool:${id}`, kind: "tool", tool_call_id: id, tool: "bash", args: { command: "pnpm --filter pwa typecheck" }, status: "running", delta: "Running output",
+  protocol_version: 3, type: "timeline_partial", ...base, partial_id: `tool:${id}`, kind: "tool", tool_call_id: id, tool: "bash", args: { command: "pnpm --filter pwa typecheck" }, status: "running", delta: "Running output",
 } } : { kind: "event", event: { ...base, event_id: id, kind: "tool", tool_call_id: id, tool: "bash", args: { command: "pnpm --filter pwa typecheck" }, status: "complete", truncated: false, result: "Completed output" } };
 const end: TimelineViewItem = { kind: "event", event: { ...base, event_id: "run-end", kind: "run_end", status: "complete", timestamp: 3 } };
 const summary: TimelineViewItem = { kind: "event", event: { ...base, event_id: "summary", kind: "compaction", payload: { summary: "Original summary content" }, truncated: false } };

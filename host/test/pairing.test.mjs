@@ -35,7 +35,7 @@ test('真实 Host 只在持久 ACL 确认且连接、代次、revision 均匹配
   for (const invalid of [
     { ...value, control_runtime_id: randomUUID() },
     { ...value, acl_revision: 3 },
-    { ...value, protocol_version: 2 },
+    { ...value, protocol_version: 3 },
     { ...value, applied: false, acl_revision: 0 },
   ]) host.send(JSON.stringify(invalid));
   await assert.rejects(c.next(result, 200), /frame timeout/);

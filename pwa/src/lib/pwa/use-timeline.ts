@@ -509,9 +509,14 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     setRuntime(next);
   }, [reading]);
 
-  const park = useCallback(() => {
+  const park = useCallback((recovering?: TimelineScope) => {
     const runtime = runtimeRef.current;
-    if (!runtime.currentScope || runtime.readOnlyView || runtime.replacing || branchGate.current !== "ready" || failedCatchupRef.current) return null;
+    const scope = runtime.currentScope;
+    if (!scope || runtime.readOnlyView) return null;
+    const synchronized = !runtime.replacing && branchGate.current === "ready" && !failedCatchupRef.current;
+    // 未同步的运行时只能交给同一批次重新握手，不允许被 take 当作就绪会话。
+    if (!synchronized && (!recovering || scope.deviceId !== recovering.deviceId || scope.endpointId !== recovering.endpointId
+      || scope.channelId !== recovering.channelId || scope.sessionId !== recovering.sessionId || scope.runtimeInstanceId !== recovering.runtimeInstanceId)) return null;
     ++contextGenerationRef.current;
     ++previewTokenRef.current;
     disposeLoader();
@@ -520,7 +525,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     const fragments = fragmentAssemblerRef.current;
     fragmentAssemblerRef.current = null;
     selectRuntime(new TimelineRuntime());
-    return { runtime, fragments };
+    return { runtime, fragments, synchronized };
   }, [disposeLoader, selectRuntime, streamDisplay]);
 
   const restore = useCallback((data: { runtime: TimelineRuntime; fragments: TimelineEventFragmentAssembler | null },

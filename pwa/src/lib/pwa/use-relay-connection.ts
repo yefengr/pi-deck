@@ -17,7 +17,7 @@ type UseRelayConnectionOptions = {
   devices: readonly PwaDeviceRecord[];
   pendingDeviceIds?: readonly string[];
   onRecovery?: () => void;
-  onControl: (frame: ControlFrame) => void;
+  onControl: (frame: ControlFrame, relay: RelayClient) => void;
   onSessionDisconnect: (retainSnapshot: boolean) => void;
   onAllEndpointsOffline: () => void;
   onRetryFinished: () => void;
@@ -248,7 +248,7 @@ export function useRelayConnection({
         setRelayVersion(expectedRelayBuild === undefined ? frame.version : `#${expectedRelayBuild}`);
         return;
       }
-      onControl(frame);
+      onControl(frame, relay);
     });
     const unsubscribeState = relay.on("state", (state) => {
       if (cancelled || relayRef.current !== relay || state !== "closed") return;

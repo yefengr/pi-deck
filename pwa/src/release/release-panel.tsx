@@ -1,14 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Button, Stack } from "@mantine/core";
 import { compareProductVersions, type ReleaseCatalog, type ReleaseChannel } from "@pi-air/protocol/release";
 import { useI18n } from "@/lib/i18n";
+import { useAppUpdateGuard } from "@/lib/pwa/update-guard";
+import { APP_UPDATE_BLOCKED, APP_UPDATE_RETRY } from "./worker-update-protocol";
 import { installNote, macDownloads } from "./mac-downloads";
 import type { ReleaseRuntime } from "./runtime";
 
 const names = { preview: "Preview", stable: "Stable" };
 
 export function ReleasePanel({ runtime }: { runtime: ReleaseRuntime }) {
-  const en = useI18n().locale === "en";
+  const { locale, t } = useI18n();
+  const en = locale === "en";
+  const guard = useAppUpdateGuard();
+  const handingOff = useSyncExternalStore(guard.subscribe, guard.isHandingOff, guard.isHandingOff);
+  const selecting = useRef(false);
   const { selection } = runtime;
   const [catalog, setCatalog] = useState(runtime.catalog);
   const [pending, setPending] = useState(false);
@@ -36,17 +42,24 @@ export function ReleasePanel({ runtime }: { runtime: ReleaseRuntime }) {
     } catch { setFeedback(failure); } finally { setPending(false); }
   };
   const select = async (destination: ReleaseChannel, version: string) => {
+    if (selecting.current || guard.isHandingOff()) return;
+    if (!runtime.guardedSelect) return setFeedback(t.pwaNotice.updateRetry);
+    if (!guard.isSafe()) return setFeedback(t.pwaNotice.updateBlocked);
     const label = `${names[destination]} ${version}`;
-    if (!window.confirm(en ? `Switch to ${label} and reload? Close other Pi Air tabs first. Unsent attachments may be lost. Your Mac won't be updated.` :
-      `切换到 ${label} 并重新加载？请先关闭其他 Pi Air 页面。未发送的附件可能丢失，Mac 上的 Host 不会自动更新。`)) return;
+    if (!window.confirm(en ? `Switch to ${label} and reload? Close other Pi Air tabs first. Your Mac won't be updated.` :
+      `切换到 ${label} 并重新加载？请先关闭其他 Pi Air 页面。Mac 上的 Host 不会自动更新。`)) return;
+    selecting.current = true;
     setPending(true);
     setFeedback(en ? "Verifying resources…" : "正在校验资源…");
-    try { await runtime.select(destination, version); } catch {
+    try { await runtime.select(destination, version, guard); } catch (error) {
+      selecting.current = false;
       setPending(false);
-      setFeedback(en ? "Couldn't switch. Close other Pi Air tabs, check the network and available storage, then retry." : "切换失败。请关闭其他 Pi Air 页面，检查网络和可用空间后重试。");
+      const code = error instanceof Error ? error.message : "";
+      setFeedback(code === APP_UPDATE_BLOCKED ? t.pwaNotice.updateBlocked : code === APP_UPDATE_RETRY ? t.pwaNotice.updateRetry :
+        (en ? "Couldn't switch. Close other Pi Air tabs, check the network and available storage, then retry." : "切换失败。请关闭其他 Pi Air 页面，检查网络和可用空间后重试。"));
     }
   };
-  const switchButton = (target: ReleaseChannel, version: string) => <Button variant="default" disabled={pending} data-switch-version={version} onClick={() => void select(target, version)}>
+  const switchButton = (target: ReleaseChannel, version: string) => <Button variant="default" disabled={pending || handingOff} data-switch-version={version} onClick={() => void select(target, version)}>
     {target !== channel ? (en ? `Switch to ${names[target]}` : `切换至 ${names[target]}`) : compareProductVersions(version, selection.version) > 0 ? (en ? "Update to" : "更新至") : (en ? "Roll back to" : "回退至")} {version}
   </Button>;
   return <section className="pwa-settings-section" aria-labelledby="air-version-heading" data-testid="air-release">

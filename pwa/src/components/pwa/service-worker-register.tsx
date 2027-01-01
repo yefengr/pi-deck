@@ -1,9 +1,9 @@
 import { Alert } from "@mantine/core";
-import { useCallback, useEffect, useRef, useState, type FocusEvent } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FocusEvent } from "react";
 import { PwaOperationNotifications, PwaToastProvider, useToast } from "@/components/pwa/pwa-operation-notifications";
 import { createOperationNotificationController, type OperationNotificationController } from "@/lib/pwa/operation-notifications";
 import { PwaRuntimeNoticePortal } from "@/components/pwa/pwa-app-shell";
-import { refreshPwaApp } from "@/lib/pwa/service-worker-update";
+import { refreshPwaApp, useAppUpdateGuard, type AppRefreshResult } from "@/lib/pwa/update-guard";
 import { useI18n } from "@/lib/i18n";
 import { isPushPath } from "@/release/resource-paths";
 import { presenceProps, usePresence } from "./use-presence";
@@ -130,7 +130,9 @@ function StandaloneServiceWorkerRegister() {
 }
 
 function ServiceWorkerRegisterContent({ notifications }: { notifications: OperationNotificationController }) {
-  const [registration, setRegistration] = useState<ServiceWorkerRegistration | null>(null);
+  const guard = useAppUpdateGuard();
+  const handingOff = useSyncExternalStore(guard.subscribe, guard.isHandingOff, guard.isHandingOff);
+  const [updateResult, setUpdateResult] = useState<AppRefreshResult | null>(null);
   const [updateVersion, setUpdateVersion] = useState(0);
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState(0);
   const waitingWorkerRef = useRef<ServiceWorker | null>(null);
@@ -162,8 +164,10 @@ function ServiceWorkerRegisterContent({ notifications }: { notifications: Operat
     let currentRegistration: ServiceWorkerRegistration | null = null;
     const inspectWaitingWorker = () => {
       const waiting = currentRegistration?.waiting;
-      if (disposed || !waiting || !navigator.serviceWorker.controller || waitingWorkerRef.current === waiting) return;
+      if (disposed || !waiting || waitingWorkerRef.current === waiting ||
+          (!currentRegistration?.active && !navigator.serviceWorker.controller)) return;
       waitingWorkerRef.current = waiting;
+      setUpdateResult(null);
       updateRequestedRef.current = false;
       setUpdateRequested(false);
       setUpdateVersion((version) => version + 1);
@@ -179,8 +183,8 @@ function ServiceWorkerRegisterContent({ notifications }: { notifications: Operat
     void navigator.serviceWorker.register("/sw.js", { scope: "/app" }).then((nextRegistration) => {
       if (disposed) return;
       currentRegistration = nextRegistration;
-      setRegistration(nextRegistration);
       inspectWaitingWorker();
+      onUpdateFound();
       nextRegistration.addEventListener("updatefound", onUpdateFound);
     }).catch(() => {
       if (!disposed) setUnsupported(true);
@@ -193,21 +197,29 @@ function ServiceWorkerRegisterContent({ notifications }: { notifications: Operat
   }, []);
 
   const applyUpdate = useCallback(() => {
-    if (updateRequestedRef.current) return;
+    const expectedWaiting = waitingWorkerRef.current;
+    if (updateRequestedRef.current || guard.isHandingOff() || !expectedWaiting) return;
     updateRequestedRef.current = true;
     setUpdateRequested(true);
-    void refreshPwaApp(registration);
-  }, [registration]);
+    setUpdateResult(null);
+    void refreshPwaApp({ guard, expectedWaiting }).then(result => {
+      if (waitingWorkerRef.current !== expectedWaiting || result === "reload_requested") return;
+      updateRequestedRef.current = false;
+      setUpdateRequested(false);
+      setUpdateResult(result);
+    });
+  }, [guard]);
   const { t } = useI18n();
   const updateNotice = t.pwaNotice;
   useEffect(() => {
     if (updateVersion === 0 || dismissedUpdateVersion === updateVersion) return;
-    notifications.showUpdate(updateNotice.updateTitle, {
+    const message = updateResult === "blocked" ? updateNotice.updateBlocked : updateResult === "retry" ? updateNotice.updateRetry : updateNotice.updateTitle;
+    notifications.showUpdate(message, {
       label: updateRequested ? updateNotice.updating : updateNotice.refresh,
       onClick: applyUpdate,
-      disabled: updateRequested,
+      disabled: updateRequested || handingOff,
     }, () => setDismissedUpdateVersion(updateVersion));
-  }, [applyUpdate, dismissedUpdateVersion, notifications, updateNotice, updateRequested, updateVersion]);
+  }, [applyUpdate, dismissedUpdateVersion, handingOff, notifications, updateNotice, updateRequested, updateResult, updateVersion]);
 
   // 更新提示使用独立的操作 Toast；浏览器能力提示仍在文档流 Alert 中，关闭后淡出。
   const notice = usePresence(!dismissed && unsupported ? true : null);

@@ -1,7 +1,8 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from '@pi-air/protocol/session';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentSession, AgentSessionEvent, ExtensionError, InputSource } from '@earendil-works/pi-coding-agent';
-import { type AttachmentMetadata, type ClientFrame, MAX_QUEUED_BYTES, MAX_QUEUED_MESSAGES, SESSION_RELOAD_BUSY,
+import { type AttachmentMetadata, type ClientFrame, MAX_QUEUED_BYTES, MAX_QUEUED_MESSAGES, PROTOCOL_VERSION, SESSION_RELOAD_BUSY,
   SESSION_WITHDRAW_BUSY, SESSION_WITHDRAW_FAILED, SESSION_WITHDRAW_INVALID_TARGET, SESSION_WITHDRAW_QUEUE_NOT_EMPTY,
   type ServerFrame, type TimelineEvent, TOOL_DETAILS_CAPABILITY } from '@pi-air/protocol/session';
 import { AgentRetry } from './agent-retry.js';
@@ -19,8 +20,8 @@ import { SessionExecution } from './session-execution.js';
 import { sdkIdle } from './session-idle.js';
 import { SessionOutput, type OutputFrame } from './session-output.js';
 import { type ReloadRequest, sdkReloadBusy, SessionReloadTask } from './session-reload.js';
-import { CHANNEL_TTL_MS, isAttachmentFrame, SessionResources } from './session-resources.js';
-import { MAX_RETAINED_RESULTS, type CompletionBatch, type ResourceTool, type WorkerResourceSnapshot } from '../daemon/supervisor-ipc.js';
+import { attachmentError, CHANNEL_TTL_MS, isAttachmentFrame, SessionResources, type AttachRequest } from './session-resources.js';
+import { MAX_RETAINED_RESULTS, type CompletionBatch, type ResourceTool, type UploadChunk, type UploadHeader, type WorkerResourceSnapshot } from '../daemon/supervisor-ipc.js';
 import { prepareWithdrawDraft, SessionWithdrawTask, type WithdrawOutcome, type WithdrawRequest } from './session-withdraw.js';
 import { TimelineHistoryPager } from './timeline/history.js';
 import { TimelineRequestScope } from './timeline/request_scope.js';
@@ -383,7 +384,7 @@ export class WorkerConversation {
         const sessionId = this.session.sessionId;
         const name = readSessionName(this.session);
         this.projectSessionName(sessionId, name);
-        void this.broadcast({ type: 'session_name_changed', protocol_version: 2, session_id: sessionId, leaf_id: this.leaf,
+        void this.broadcast({ type: 'session_name_changed', protocol_version: WIRE_SESSION_VERSION, session_id: sessionId, leaf_id: this.leaf,
           ...(name === undefined ? {} : { session_name: name }) });
         break;
       }
@@ -410,7 +411,27 @@ export class WorkerConversation {
   }
 
   replyScope(frame: ClientFrame) {
-    return { protocol_version: 2 as const, in_reply_to: frame.id, target_channel_id: frame.channel_id };
+    return { protocol_version: PROTOCOL_VERSION, in_reply_to: frame.id, target_channel_id: frame.channel_id };
+  }
+
+  async handleUpload(upload: UploadChunk, owner: string): Promise<ServerFrame> {
+    return this.attachmentRejection(upload.header, owner) ?? this.resources.writeUpload(upload, owner);
+  }
+
+  private attachmentRejection(frame: AttachRequest | UploadHeader, owner: string): ServerFrame | undefined {
+    const capability = frame.type === 'attachment_capabilities_request';
+    const channel = this.channel(frame.channel_id);
+    if (!channel || channel.owner !== owner) return capability
+      ? sessionError(frame, 'invalid_channel', '会话通道不可用') : attachmentError(frame, 'invalid_scope');
+    channel.seen = Date.now();
+    if (!channel.advanced) return capability
+      ? sessionError(frame, 'unsupported_type', '当前未接通此能力') : attachmentError(frame, 'invalid_scope');
+    if (frame.session_id !== this.session.sessionId) return capability
+      ? sessionError(frame, 'invalid_leaf', '会话已变更') : attachmentError(frame, 'invalid_scope');
+    const invalid = this.requestScope.invalidReason(frame.channel_id, { sessionId: frame.session_id });
+    if (!invalid) return;
+    if (!this.withdrawTask?.started) return this.requestScope.resetFrame(frame.channel_id, invalid);
+    return capability ? sessionError(frame, 'unsupported_type', SESSION_WITHDRAW_BUSY) : attachmentError(frame, 'busy', true);
   }
 
   async handle(frame: ClientFrame, owner: string, emit: OutputFrame): Promise<ServerFrame | undefined> {
@@ -426,6 +447,7 @@ export class WorkerConversation {
         ...(advanced && this.activity.snapshot()),
         ...(name === undefined ? {} : { session_name: name }) };
     }
+    if (isAttachmentFrame(frame)) return this.attachmentRejection(frame, owner) ?? this.resources.attachment(frame, owner);
     const channel = this.channel(frame.channel_id);
     if (!channel || channel.owner !== owner) return sessionError(frame, 'invalid_channel', '会话通道不可用');
     channel.seen = Date.now();
@@ -513,7 +535,6 @@ export class WorkerConversation {
     }
     if (frame.type === 'user_message') return this.offer(frame, owner);
     if (frame.type === 'queued_message_clear' || frame.type === 'queued_message_steer') return this.changeQueue(frame, owner);
-    if (isAttachmentFrame(frame)) return this.resources.attachment(frame, owner);
     if (frame.type === 'user_message_observed') return;
   }
 
@@ -672,7 +693,7 @@ export class WorkerConversation {
   /** 委派没有浏览器通道。仍经同一投递日志、turn 许可和原生用户消息落盘核验。 */
   async delegate(owner: string, id: string, task: string, sessionName?: string): Promise<boolean> {
     if (!this.canReplace || this.session.sessionManager.getBranch().some((entry) => entry.type === 'message')) return false;
-    const frame: UserMessage = { type: 'user_message', protocol_version: 2, id, channel_id: id,
+    const frame: UserMessage = { type: 'user_message', protocol_version: WIRE_SESSION_VERSION, id, channel_id: id,
       client_request_id: id, session_id: this.session.sessionId, leaf_id: this.leaf, text: task };
     return new Promise((resolve) => {
       const result = this.offer(frame, owner, resolve, sessionName);
@@ -960,7 +981,7 @@ export class WorkerConversation {
       if (this.reloadIsCurrent(task)) void this.push(owner, task.reply(outcome));
       if (!this.closed && outcome === 'completed' && this.session.sessionId === frame.session_id) {
         // SDK 已改动当前会话时，结果与发起请求的通道寿命无关。
-        void this.broadcast({ type: 'session_reloaded', protocol_version: 2, session_id: frame.session_id, leaf_id: this.leaf });
+        void this.broadcast({ type: 'session_reloaded', protocol_version: WIRE_SESSION_VERSION, session_id: frame.session_id, leaf_id: this.leaf });
       }
       finishConfigurationChange();
       this.schedule();
@@ -1157,7 +1178,7 @@ export class WorkerConversation {
 
   private compaction(status: CompactionStatus,
     reason: Extract<ServerFrame, { type: 'compaction_activity' }>['reason']): void {
-    this.liveOutput.output({ protocol_version: 2, type: 'compaction_activity', session_id: this.session.sessionId, leaf_id: this.leaf, status, reason });
+    this.liveOutput.output({ protocol_version: WIRE_SESSION_VERSION, type: 'compaction_activity', session_id: this.session.sessionId, leaf_id: this.leaf, status, reason });
   }
 
   private queueChanged(): void { for (const owner of this.owners()) this.snapshots.publish(owner); }

@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from '@pi-air/protocol/session';
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
 import {
   SESSION_WITHDRAW_BUSY, SESSION_WITHDRAW_FAILED, SESSION_WITHDRAW_INVALID_TARGET, SESSION_WITHDRAW_QUEUE_NOT_EMPTY,
@@ -56,7 +57,7 @@ export class SessionWithdrawTask {
   }
 
   reply(outcome: 'accepted' | WithdrawOutcome): ServerFrame {
-    const base = { protocol_version: 2 as const, target_channel_id: this.request.channel_id,
+    const base = { protocol_version: WIRE_SESSION_VERSION, target_channel_id: this.request.channel_id,
       in_reply_to: this.request.id, action: 'session_message_withdraw' as const };
     const ok = { ...base, type: 'action_ok' as const, session_id: this.request.session_id, message_id: this.request.message_id };
     if (outcome === 'accepted' || outcome === 'cancelled') return { ...ok, phase: outcome };

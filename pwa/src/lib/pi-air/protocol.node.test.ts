@@ -5,7 +5,7 @@ import { decodeRelayFrame, encodeOwnerFrame, parseRelayFrame } from "./protocol"
 const deviceId = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
 const runtimeId = "22222222-2222-4222-8222-222222222222";
 
-test("decodes strict Outer 4 owner challenge and discovery frames", () => {
+test("decodes strict Outer 5 owner challenge and discovery frames", () => {
   const challenge = decodeOuter("relayToOwner", '{"type":"challenge","nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}');
   expect(challenge).toEqual({ type: "challenge", nonce: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" });
 
@@ -14,14 +14,14 @@ test("decodes strict Outer 4 owner challenge and discovery frames", () => {
     device_id: deviceId,
     online: true,
     control_runtime_id: runtimeId,
-    control_version: 2, session_version: 2, host_build: 0,
+    control_version: 3, session_version: 3, host_build: 0,
     endpoints: [{
       endpoint_id: "11111111-1111-4111-8111-111111111111",
       runtime_instance_id: runtimeId,
       metadata: { name: "daemon", started_at: 1, working: true },
     }],
   });
-  expect(frame).toMatchObject({ type: "device_state", control_version: 2, session_version: 2, host_build: 0 });
+  expect(frame).toMatchObject({ type: "device_state", control_version: 3, session_version: 3, host_build: 0 });
   const old = { ...frame } as Record<string, unknown>;
   delete old.control_version; delete old.session_version; delete old.host_build;
   expectOuterCode(() => parseRelayFrame(old), "schema");
@@ -56,9 +56,9 @@ test("decodes pairing target replies and rejects unknown fields", () => {
     device_id: deviceId,
     control_runtime_id: runtimeId,
     pair_attempt_id: "33333333-3333-4333-8333-333333333333",
-    control_version: 2, session_version: 3,
+    control_version: 3, session_version: 4,
   });
-  expect(target).toMatchObject({ type: "pairing_target", control_version: 2, session_version: 3 });
+  expect(target).toMatchObject({ type: "pairing_target", control_version: 3, session_version: 4 });
   expectOuterCode(() => parseRelayFrame({ type: "pairing_target", in_reply_to: "request-1", found: false, control_version: 1 }), "schema");
 
   expectOuterCode(() => parseRelayFrame({

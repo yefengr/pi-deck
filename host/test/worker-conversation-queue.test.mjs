@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setImmediate as nextTick } from 'node:timers/promises';
 import { createEventBus, parseSessionEntries, SessionManager } from '@earendil-works/pi-coding-agent';
-import { SESSION_WITHDRAW_BUSY, SESSION_WITHDRAW_QUEUE_NOT_EMPTY } from '@pi-air/protocol/session';
+import { MAX_QUEUED_MESSAGES, PROTOCOL_VERSION, SESSION_WITHDRAW_BUSY, SESSION_WITHDRAW_QUEUE_NOT_EMPTY } from '@pi-air/protocol/session';
 import { sessionBuses } from '../dist/worker/runtime.js';
 import { WorkerConversation } from '../dist/worker/conversation.js';
 import { DeliveryJournal } from '../dist/worker/delivery-journal.js';
@@ -16,16 +16,17 @@ const owner = Buffer.alloc(32, 1).toString('base64');
 const other = Buffer.alloc(32, 2).toString('base64');
 const channel = (sender) => sender === owner ? 'first' : 'second';
 
-async function worker(t, { denied, permitGate, persistent = false } = {}) {
-  const manager = SessionManager.inMemory(process.cwd());
+async function worker(t, { denied, permitGate, persistent = false, attachments = false } = {}) {
+  const root = persistent || attachments ? mkdtempSync(join(realpathSync(tmpdir()), 'air-queue-')) : undefined;
+  const attachmentRoot = attachments ? join(root, 'attachments') : undefined;
+  const manager = attachments ? SessionManager.create(root, join(root, 'sessions')) : SessionManager.inMemory(process.cwd());
   const slot = { session_id: manager.getSessionId() };
   const pushed = [], permits = [], inputs = [];
   const sdk = { sessionManager: manager, sessionId: slot.session_id, isStreaming: false, isCompacting: false,
     prompt: async (text) => { inputs.push(text); } };
   const bus = createEventBus();
   sessionBuses.set(sdk, bus);
-  const root = persistent ? mkdtempSync(join(realpathSync(tmpdir()), 'air-queue-')) : undefined;
-  const conversation = new WorkerConversation(sdk, parseSessionEntries, undefined, async (sender, frame) => { pushed.push({ sender, frame }); return true; },
+  const conversation = new WorkerConversation(sdk, parseSessionEntries, attachmentRoot, async (sender, frame) => { pushed.push({ sender, frame }); return true; },
     root, async (sender, execute) => {
       permits.push(sender);
       if (sender === denied) return false;
@@ -54,7 +55,55 @@ async function worker(t, { denied, permitGate, persistent = false } = {}) {
   await hello(); await hello(other);
   await nextTick();
   pushed.length = 0;
-  return { conversation, sdk, bus, slot, pushed, permits, inputs, handle, hello, send, snapshots, receipt, dispose };
+  return { conversation, sdk, bus, slot, pushed, permits, inputs, handle, hello, send, snapshots, receipt, dispose, attachmentRoot };
+}
+
+async function upload(w, text) {
+  const request = (type, fields) => w.handle(sessionFrame(w.slot, type, { channel_id: channel(owner), ...fields }));
+  const capabilities = await request('attachment_capabilities_request');
+  assert.equal(capabilities.type, 'attachment_capabilities');
+  const common = { upload_scope: capabilities.upload_scope, upload_id: randomUUID() };
+  const bytes = Buffer.from(text);
+  const begin = await request('attachment_begin', { ...common, file_name: 'fixture.txt', mime_type: 'text/plain',
+    byte_length: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
+  assert.equal(begin.status, 'receiving');
+  const header = { protocol_version: PROTOCOL_VERSION, type: 'upload', id: randomUUID(), channel_id: channel(owner),
+    session_id: w.slot.session_id, ...common, offset: 0, length: bytes.length };
+  assert.partialDeepStrictEqual(await w.conversation.handleUpload({ header, bytes }, owner),
+    { type: 'attachment_state', received_bytes: bytes.length, status: 'receiving' });
+  const done = await request('attachment_finish', common);
+  assert.equal(done.status, 'complete');
+  return done;
+}
+
+function attachedMessage(w, text, attachment_id, channel_id = channel(owner)) {
+  return sessionFrame(w.slot, 'user_message', { text, channel_id, attachment_ids: [attachment_id], client_request_id: randomUUID() });
+}
+
+function queuedItems(w) {
+  return w.pushed.findLast(({ sender, frame }) => sender === other && frame.type === 'queued_message_state').frame.items;
+}
+
+function clearQueued(w, target_id) {
+  return w.handle(sessionFrame(w.slot, 'queued_message_clear', { channel_id: channel(other), target_id }), other);
+}
+
+function recordNativePrompt(w) {
+  const { conversation, sdk } = w;
+  const manager = sdk.sessionManager;
+  sdk.getSteeringMessages = sdk.getFollowUpMessages = () => [];
+  sdk.setSessionName = (name) => manager.appendSessionInfo(name);
+  sdk.prompt = async (text, { source, preflightResult }) => {
+    w.inputs.push(text);
+    conversation.noteInput(source);
+    preflightResult('started');
+    conversation.onEvent({ type: 'agent_start' });
+    const message = { role: 'user', content: text, timestamp: Date.now() };
+    conversation.onEvent({ type: 'message_start', message });
+    conversation.onEvent({ type: 'message_end', message });
+    manager.appendMessage(message);
+    conversation.onEvent({ type: 'agent_end', messages: [] });
+  };
 }
 
 test('停止只转发到当前会话：聚合多个后台来源、校验作用域，受理后继续报告实际状态', async (t) => {
@@ -397,6 +446,127 @@ test('撤权不取消已接收预约和等待项，旧通道不能接收私有�
   assert.equal(w.pushed.some(({ sender, frame }) => sender === owner && frame.type === 'user_message_status'), false);
   assert.deepEqual(w.snapshots(other).at(-1), []);
   assert.equal(w.conversation.canReplace, true);
+});
+
+for (const action of ['继续投递', '由 B 撤回重发', '由 B 撤回放弃']) {
+  test(`A 撤权后，已入队的附件消息${action}`, async (t) => {
+    const w = await worker(t, { attachments: true });
+    recordNativePrompt(w);
+    const contents = 'queued file content';
+    const { attachment, upload_scope, upload_id } = await upload(w, contents);
+    const { attachment_id, file_name } = attachment;
+    const file = readdirSync(w.attachmentRoot, { recursive: true }).find(path => path.endsWith(join(attachment_id, file_name)));
+    assert.ok(file);
+    const filePath = join(w.attachmentRoot, file);
+    const a = attachedMessage(w, 'original message', attachment_id);
+    const b = attachedMessage(w, 'resent message', attachment_id, channel(other));
+    const invalidTarget = { type: 'user_message_status', status: 'rejected', code: 'invalid_target', retryable: false };
+    const bCapabilities = await w.handle(sessionFrame(w.slot, 'attachment_capabilities_request', { channel_id: channel(other) }), other);
+    assert.equal(bCapabilities.type, 'attachment_capabilities');
+    assert.notEqual(bCapabilities.upload_scope, upload_scope);
+    w.sdk.isStreaming = true;
+    assert.equal((await w.handle(a)).status, 'received');
+    w.conversation.revoke(owner);
+    assert.partialDeepStrictEqual(await w.handle(a), { type: 'protocol_error', code: 'invalid_channel' });
+    assert.deepEqual(w.inputs, []);
+    assert.deepEqual(w.permits, []);
+    assert.equal(w.receipt(a).cancelled, undefined);
+    const [queued] = queuedItems(w);
+    assert.partialDeepStrictEqual(queued, { text: a.text, attachment_count: 1, editable: true, insertable: false });
+    assert.equal(queued.client_request_id, undefined);
+    assert.partialDeepStrictEqual(await w.handle(b, other), invalidTarget);
+
+    if (action !== '继续投递') {
+      // 继续投递不依赖 A 重连；撤回分支另核对重配后的新授权不能接管旧上传或回包。
+      assert.equal((await w.hello()).type, 'session_ready');
+      const fresh = await w.handle(sessionFrame(w.slot, 'attachment_capabilities_request', { channel_id: channel(owner) }));
+      assert.notEqual(fresh.upload_scope, upload_scope);
+      const status = scope => w.handle(sessionFrame(w.slot, 'attachment_status_request', { channel_id: channel(owner), upload_scope: scope, upload_id }));
+      assert.equal((await status(upload_scope)).code, 'invalid_scope');
+      assert.equal((await status(fresh.upload_scope)).code, 'not_found');
+      assert.partialDeepStrictEqual(await w.handle(attachedMessage(w, 'stale attachment', attachment_id)), invalidTarget);
+      assert.partialDeepStrictEqual(await clearQueued(w, queued.id), { type: 'queued_message_result', status: 'cancelled',
+        target_channel_id: channel(other), attachments: { upload_scope: bCapabilities.upload_scope, items: [attachment] } });
+      assert.equal(w.receipt(a).cancelled, true);
+      assert.equal((await clearQueued(w, queued.id)).status, 'not_applied');
+      const alternate = 'another-b-channel';
+      await w.hello(other, alternate);
+      assert.partialDeepStrictEqual(await w.handle({ ...b, channel_id: alternate }, other), invalidTarget);
+      if (action === '由 B 撤回放弃') {
+        const discard = channel_id => w.handle(sessionFrame(w.slot, 'attachment_discard', { channel_id,
+          upload_scope: bCapabilities.upload_scope, attachment_id }), other);
+        // 多一份硬链接会被清理拒绝；放弃仍先撤销重发权，只给原通道重试删除。
+        const alias = `${filePath}.link`;
+        linkSync(filePath, alias);
+        try {
+          assert.partialDeepStrictEqual(await discard(channel(other)), { type: 'attachment_error', code: 'invalid_upload' });
+          assert.equal(existsSync(filePath), true);
+          assert.partialDeepStrictEqual(await w.handle(b, other), invalidTarget);
+        } finally { rmSync(alias); }
+        assert.partialDeepStrictEqual(await discard(alternate), { type: 'attachment_error', code: 'not_found' });
+        assert.partialDeepStrictEqual(await discard(channel(other)), { type: 'attachment_discarded', status: 'cancelled', attachment_id });
+        assert.equal(existsSync(filePath), false);
+      } else {
+        assert.equal((await w.handle(b, other)).status, 'received');
+        assert.partialDeepStrictEqual(await w.handle(attachedMessage(w, 'reuse consumed grant', attachment_id, channel(other)), other), invalidTarget);
+      }
+    }
+
+    w.sdk.isStreaming = false;
+    w.conversation.onEvent({ type: 'agent_settled', aborted: false });
+    await nextTick();
+    assert.equal(w.conversation.canReplace, true);
+    assert.deepEqual(queuedItems(w), []);
+    assert.ok(!w.pushed.some(({ frame }) => frame.in_reply_to === a.id));
+    if (action === '由 B 撤回放弃') {
+      assert.deepEqual(w.inputs, []);
+      assert.deepEqual(w.permits, []);
+      return;
+    }
+    const [sent, sender] = action === '继续投递' ? [a, owner] : [b, other];
+    assert.deepEqual(w.inputs, [`${sent.text}\n${JSON.stringify({ file_name, mime_type: attachment.mime_type,
+      byte_length: attachment.byte_length, path: filePath })}`]);
+    assert.equal(readFileSync(filePath, 'utf8'), contents);
+    assert.deepEqual(w.permits, [sender]);
+    const committed = w.receipt(sent, sender).committed;
+    assert.ok(committed);
+
+    // 已提交消息仍允许 B 导航撤回，但不授予新的原件回填权。
+    const ready = await w.hello(other);
+    const manager = w.sdk.sessionManager;
+    w.sdk.isIdle = true;
+    w.sdk.navigateTree = async (id) => {
+      const { message, parentId } = manager.getEntry(id);
+      assert.equal(message.content, w.inputs[0]);
+      if (parentId === null) manager.resetLeaf();
+      else manager.branch(parentId);
+      return { cancelled: false };
+    };
+    w.sdk.waitForIdle = async () => {};
+    const withdraw = sessionFrame(w.slot, 'session_message_withdraw', { channel_id: channel(other),
+      leaf_id: ready.leaf_id, message_id: committed.id });
+    assert.equal((await w.handle(withdraw, other)).phase, 'accepted');
+    await nextTick();
+    const reply = w.pushed.find(({ frame }) => frame.in_reply_to === withdraw.id)?.frame;
+    assert.partialDeepStrictEqual(reply, { type: 'action_ok', phase: 'completed' });
+    assert.deepEqual(reply.draft, { attachments_unavailable: true });
+  });
+}
+
+test('附件消息满队返回可重试 queue_full，释放队位后可以用同一请求重试', async (t) => {
+  const w = await worker(t, { attachments: true });
+  const { attachment } = await upload(w, 'shared content');
+  w.sdk.isStreaming = true;
+  for (let i = 0; i < MAX_QUEUED_MESSAGES; i++) {
+    assert.equal((await w.handle(attachedMessage(w, `queued ${i}`, attachment.attachment_id))).status, 'received');
+  }
+  const items = queuedItems(w);
+  assert.equal(items.length, MAX_QUEUED_MESSAGES);
+  const extra = attachedMessage(w, 'one more', attachment.attachment_id);
+  assert.partialDeepStrictEqual(await w.handle(extra), { type: 'user_message_status', status: 'rejected', code: 'queue_full', retryable: true });
+  assert.equal(w.receipt(extra), undefined);
+  assert.equal((await clearQueued(w, items[0].id)).status, 'cancelled');
+  assert.equal((await w.handle(extra)).status, 'received');
 });
 
 test('未准入时 dispose 丢弃预约和等待队列，不取消回执、不继续调度', async (t) => {

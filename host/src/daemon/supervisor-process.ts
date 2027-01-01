@@ -32,11 +32,13 @@ export type TerminationOutcome = {
   disposedSeen: boolean;
 };
 
-export function spawnWorker(entry: string, cwd: string, env: NodeJS.ProcessEnv, args: string[] = []): ChildProcess {
+export function spawnWorker(entry: string, cwd: string, env: NodeJS.ProcessEnv, args: string[] = [],
+  serialization: 'json' | 'advanced' = 'json'): ChildProcess {
   return fork(entry, args, {
     cwd,
     env,
     execArgv: [],
+    serialization,
     // 独立进程组便于有界清理；父进程崩溃时 Worker 不随父退出，留给重启后的 unknown 判定。
     detached: true,
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],

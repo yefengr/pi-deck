@@ -20,7 +20,7 @@ vi.mock("./use-process-presentation", async importOriginal => {
 type ListProps = Parameters<typeof MessageList>[0];
 const base = { session_id: "session-1", leaf_id: "leaf-1", group_id: "group-1" };
 const toolRunning: TimelineViewItem = { kind: "partial", createdAt: 0, partial: {
-  protocol_version: 2, type: "timeline_partial", ...base, kind: "tool", partial_id: "tool:tool-1", tool_call_id: "tool-1", tool: "read", args: { path: "README.md" }, status: "running",
+  protocol_version: 3, type: "timeline_partial", ...base, kind: "tool", partial_id: "tool:tool-1", tool_call_id: "tool-1", tool: "read", args: { path: "README.md" }, status: "running",
 } satisfies TimelinePartial };
 const toolDone: TimelineViewItem = { kind: "event", event: { ...base, event_id: "tool-event", timestamp: 1, kind: "tool", tool_call_id: "tool-1", tool: "read", args: { path: "README.md" }, truncated: false, status: "complete", result: {} } satisfies TimelineEvent };
 const reply = (id: string, text: string): TimelineViewItem => ({ kind: "event", event: { ...base, event_id: id, timestamp: 2, kind: "assistant", status: "complete", blocks: [{ type: "text", text }] } });
@@ -131,7 +131,7 @@ test("S2: a new reply delays its entrance when a protected group actually collap
 
 test("S2b: a default-collapsed group does not animate out or delay the first streamed text", async () => {
   const replyPartial = (delta: string): TimelineViewItem => ({ kind: "partial", createdAt: 2, partial: {
-    protocol_version: 2, type: "timeline_partial", ...base, kind: "assistant", partial_id: "reply-1:assistant:0", status: "delta", delta,
+    protocol_version: 3, type: "timeline_partial", ...base, kind: "assistant", partial_id: "reply-1:assistant:0", status: "delta", delta,
   } satisfies TimelinePartial });
   const { screen, update } = await liveList([toolRunning], { running: true });
   const head = document.querySelector("button.pwa-process-head")!;

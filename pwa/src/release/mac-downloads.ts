@@ -12,6 +12,6 @@ export function macDownloads(catalog: ReleaseCatalog, channel: ReleaseChannel, h
 }
 
 export function installNote(en: boolean) {
-  return en ? "Unzip the file and double-click install.command. Upgrading restarts the Host and may interrupt tasks, queues, and transfers. Choose a convenient time."
-    : "解压后双击 install.command。升级会重启 Host，可能中断任务、队列和传输，请选好时机。";
+  return en ? "Unzip the file and double-click install.command. Upgrading restarts the Host and may interrupt tasks, queues, and transfers. Choose a convenient time. Once your data is upgraded to format 2, you cannot switch back to a format 1 Host."
+    : "解压后双击 install.command。升级会重启 Host，可能中断任务、队列和传输，请选好时机。数据升级到格式 2 后，不能再换回格式 1 的 Host。";
 }

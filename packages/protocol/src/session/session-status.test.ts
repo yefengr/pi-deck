@@ -3,10 +3,10 @@ import { decodeClientFrameV2, decodeServerFrameV2, encodeClientFrameV2, encodeSe
 import type { ServerFrame } from "./frames.js";
 import { SESSION_STATUS_MAX_EXTENSIONS } from "./session-status.js";
 
-const request = { protocol_version: 2, type: "session_status_subscribe", id: "status-1", channel_id: "tab-a", session_id: "session", leaf_id: null } as const;
+const request = { protocol_version: 3, type: "session_status_subscribe", id: "status-1", channel_id: "tab-a", session_id: "session", leaf_id: null } as const;
 const item = { key: "example:ci", label: "CI", text: "Passed", section: "session" } as const;
 const snapshot = {
-  protocol_version: 2, type: "session_status", target_channel_id: "tab-a", session_id: "session", leaf_id: "next-tip",
+  protocol_version: 3, type: "session_status", target_channel_id: "tab-a", session_id: "session", leaf_id: "next-tip",
   subscription_id: "status-1",
   status: {
     context: { tokens: null, window: 200_000, auto_compact: true, level: null },
@@ -26,7 +26,7 @@ describe("session status frames", () => {
     expect(decodeServerFrameV2(encodeServerFrameV2(snapshot))).toEqual(snapshot);
     expect(() => decodeServerFrameV2(request)).toThrow();
     expect(() => decodeClientFrameV2(snapshot)).toThrow();
-    expect(() => decodeClientFrameV2({ protocol_version: 2, type: "session_hello", id: "hello", channel_id: "tab-a", session_status: 1 })).toThrow();
+    expect(() => decodeClientFrameV2({ protocol_version: 3, type: "session_hello", id: "hello", channel_id: "tab-a", session_status: 1 })).toThrow();
   });
 
   it("round-trips the actual model and thinking level when present", () => {

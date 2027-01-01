@@ -1,5 +1,6 @@
 import { expect } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { FILE_PREVIEW_MAX_BYTES } from "@pi-air/protocol/session";
 import { readerDocument, sentAttachmentItems } from "./shared/reader-assets";
 import { summaryTools } from "./shared/reader-tools";
 import { getMessages } from "@/lib/i18n";
@@ -311,6 +312,8 @@ async function inspectArchiveLink(layout: SceneLayout, save = false) {
   const saveLink = drawer.getByRole("link", { name: files.save, exact: true });
   await expect.element(saveLink).toBeVisible();
   await expect.element(saveLink).toHaveAttribute("href", expect.stringMatching(/^blob:/));
+  await expect.element(saveLink).toHaveAttribute("download", referenceArchiveName);
+  await expect.element(drawer.getByRole("status").filter({ hasText: files.downloadSaveReady })).toBeVisible();
 }
 scene("desktop", "file-links", { items: links, files: "ready" }, async () => {
   await visible(".pwa-file-reference", "导航源码");
@@ -362,11 +365,43 @@ async function inspectDownloads() {
   await click('[data-publication-id="missing-archive"] button');
   await visible('[data-publication-id="missing-archive"] .pwa-published-error');
   await click('[data-publication-id="archive"] button');
-  await visible('[data-publication-id="archive"] .pwa-published-progress', "50%");
-  await visible('[data-publication-id="large"]', getMessages().files.largeImage);
+  const { common, files } = getMessages();
+  await visible('[data-publication-id="archive"] .pwa-published-progress', files.downloadProgress("50", "1,572,864", "3,145,728"));
+  const archive = page.getByRole("article", { name: deliveryArchive.file_name, exact: true });
+  await expect.element(archive.getByRole("button", { name: common.cancel, exact: true })).toBeEnabled();
+  await expect.element(archive.getByRole("link", { name: files.save, exact: true })).not.toBeInTheDocument();
+  await visible('[data-publication-id="large"]', files.largeImage);
 }
 scene("desktop", "delivery-downloads", downloads, inspectDownloads, () => captureScene("desktop-delivery-downloads"));
 scene("mobile", "delivery-downloads", downloads, inspectDownloads, () => captureScene("mobile-delivery-downloads"));
+
+const largeText = { ...publishedNotes, publication_id: "large-text", file_name: "完整验收日志.txt", byte_length: FILE_PREVIEW_MAX_BYTES + 1 };
+for (const layout of ["desktop", "mobile"] as const) {
+  for (const stage of ["reconnecting", "verifying"] as const) {
+    scene(layout, `file-transfer-${stage}`, { files: "states", downloadStage: stage, items: [
+      assistantText("这份完整验收日志超过预览上限，可以下载原件。"), timelineItem(publicationEvent(largeText)),
+    ] }, async () => {
+      const { common, files } = getMessages();
+      const card = page.getByRole("article", { name: largeText.file_name, exact: true });
+      await expect.element(card.getByRole("button", { name: files.view, exact: true })).not.toBeInTheDocument();
+      await card.getByRole("button", { name: files.download, exact: true }).click();
+      const status = stage === "reconnecting" ? files.downloadReconnecting : files.downloadVerifying;
+      await visible('[data-publication-id="large-text"] .pwa-published-progress', status);
+      await expect.element(card.getByRole("button", { name: common.cancel, exact: true })).toBeEnabled();
+      await expect.element(card.getByRole("link")).not.toBeInTheDocument();
+    }, async () => {
+      if (stage === "reconnecting") {
+        if (layout === "mobile") await captureScene("mobile-file-transfer-reconnecting");
+        else await captureScene("desktop-file-transfer-reconnecting");
+      } else if (layout === "mobile") await captureScene("mobile-file-transfer-verifying");
+      else await captureScene("desktop-file-transfer-verifying");
+      const { common, files } = getMessages();
+      const card = page.getByRole("article", { name: largeText.file_name, exact: true });
+      await card.getByRole("button", { name: common.cancel, exact: true }).click();
+      await expect.element(card.getByRole("button", { name: files.download, exact: true })).toBeEnabled();
+    });
+  }
+}
 scene("mobile", "reference-wait", referenceOptions("我把要点写在了[最新验收指南](docs/checklist.md)里。", "metadata"), async () => {
   await click(".pwa-file-reference");
   await visible(".pwa-reference-wait button", getMessages().common.cancel);

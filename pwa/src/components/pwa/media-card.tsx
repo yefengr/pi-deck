@@ -5,7 +5,7 @@ import type { AttachmentPreview, PublishedFileDescriptor } from "@pi-air/protoco
 import type { FileSourceDescriptor } from "@/lib/pwa/file-source";
 import { useI18n } from "@/lib/i18n";
 import { singleMediaLayout, specialRatio } from "@/lib/pwa/media-layout";
-import { MediaDownload, mediaBusy, mediaInfo, useMediaScope } from "./media-delivery";
+import { MediaDownload, TemporaryFileRelease, fileDownloadError, fileDownloadPending, mediaBusy, mediaInfo, useFileDownloadStatus, useMediaScope } from "./media-delivery";
 import { canOpenMedia, MediaThumbnail, PublishedName, publishedFileError, publishedFileSize, transferPercent, type CardMediaInfo } from "./media-thumbnail";
 import type { PublishedFilesView, PublishedFileViewState } from "./published-files-context";
 import { useReaderTrigger } from "./reader-layout";
@@ -26,6 +26,7 @@ export function MediaCard({ file, info, files, state, canFetch, onRead, timeline
   const trigger = useReaderTrigger();
   const nameId = useId();
   const scope = useMediaScope();
+  const downloadStatus = useFileDownloadStatus();
   const { root, width, viewportHeight } = useMediaSize();
   const id = file.publication_id;
   const token = files?.scopeToken;
@@ -37,17 +38,19 @@ export function MediaCard({ file, info, files, state, canFetch, onRead, timeline
   const layout = singleMediaLayout(ratio, width, viewportHeight);
   const compact = !files || info.manual || layout.compact;
   const progress = transferPercent(state?.receivedBytes ?? 0, size);
-  const transferring = !!files && (scope.pending(id) || files.activeKey === id && files.activeIntent === "auto" && (state?.phase === "opening" || state?.phase === "reading"));
-  const downloadError = files && !ready ? scope.error(id) : undefined;
+  const pending = !!files && fileDownloadPending(files, id, state, scope);
+  const auto = !!files && files.activeKey === id && files.activeIntent === "auto" && (state?.phase === "opening" || state?.phase === "reading");
+  const transferring = pending || auto;
+  const downloadError = files ? fileDownloadError(files, id, state, scope) : undefined;
   const readError = compact && state?.phase === "error" && state.error !== "cancelled" ? state.error ?? "io_error" : undefined;
   const error = downloadError ?? readError;
   const busy = !!files && mediaBusy(files, id);
-  const progressText = `${t.files.fetchProgress} ${format.number(progress)}%`;
+  const progressText = downloadStatus(state, size, pending) ?? (auto ? `${t.files.fetchProgress} ${format.number(progress)}%` : undefined);
   const errorText = error && publishedFileError(error, t.files);
   const note = info.kind === "video" ? t.files.video : info.manual ? t.files.largeImage
     : specialRatio(ratio) ? (ratio < 1 ? t.files.longImage : t.files.panorama) : undefined;
   const evicted = available && !ready && (!state || state.phase === "idle") && scope.attempted(id) && !info.manual;
-  const feedback = !available ? t.files.offline : busy && compact ? t.files.mediaBusy : evicted && compact ? t.files.reopenMedia : undefined;
+  const feedback = !available && !pending ? t.files.offline : busy && compact ? t.files.mediaBusy : evicted && compact ? t.files.reopenMedia : undefined;
   const Icon = info.kind === "video" ? Film : ImageIcon;
   useMediaGeometry(root, `${compact}:${layout.width}:${layout.height}:${name}:${note}:${transferring}:${errorText}:${feedback}`);
 
@@ -68,8 +71,9 @@ export function MediaCard({ file, info, files, state, canFetch, onRead, timeline
     {compact ? files || info.kind === "video" && file.poster ? thumbnail : <Icon size={20} aria-hidden="true" /> : null}
     <span className="pwa-published-info">
       <PublishedName name={name} id={nameId} />
-      {transferring ? <span className="pwa-published-meta pwa-published-progress" aria-hidden="true">
-        <span className="pwa-published-progress-track"><span style={{ width: `${progress}%` }} /></span><span>{progressText}</span>
+      {progressText && !errorText ? <span className="pwa-published-meta pwa-published-progress" aria-hidden="true">
+        {transferring && !state?.stage && <span className="pwa-published-progress-track"><span style={{ width: `${progress}%` }} /></span>}
+        <span className={transferring ? "pwa-published-slot" : undefined} title={progressText}>{progressText}</span>
       </span> : errorText ? <span className="pwa-published-error" aria-hidden="true">{errorText}</span>
         : <span className="pwa-published-meta">{publishedFileSize(size, format.number)}{compact && note ? <> · <span>{note}</span></> : null}</span>}
       {feedback ? <span className="pwa-published-meta">{feedback}</span> : null}
@@ -85,8 +89,9 @@ export function MediaCard({ file, info, files, state, canFetch, onRead, timeline
           : <div className="pwa-published-row">{row}</div>}
         {available || transferring ? <MediaDownload file={file} /> : null}
       </div>
-      {transferring ? <span className="pwa-sr-only" role="status">{progressText}</span>
-        : errorText ? <span className="pwa-sr-only" role="alert">{errorText}</span> : null}
+      {errorText ? <span className="pwa-sr-only" role="alert">{errorText}</span>
+        : progressText ? <span className="pwa-sr-only" role="status">{progressText}</span> : null}
+      {files && <TemporaryFileRelease files={files} id={id} />}
     </div>
   </article>;
 }

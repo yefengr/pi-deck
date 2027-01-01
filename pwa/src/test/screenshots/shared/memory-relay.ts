@@ -2,7 +2,8 @@ import {
   CONTROL_VERSION, decodeControlRequest, decodePairRequest, encodeControlEvent, encodeControlResponse, encodePairOk, matchesSessionResourceResponse,
   type ControlRequest, type ControlResponse, type SessionResourceEvent,
 } from "@pi-air/protocol/control";
-import { canonicalBase64Bytes, parseOuter, type DeviceState, type OwnerRoute, type RouteToOwner } from "@pi-air/protocol/outer";
+import type { FileCallbacks } from "@/lib/pi-air/file-route";
+import { decodeFileFrame, encodeFileFrame, type FileFrame, canonicalBase64Bytes, parseOuter, type DeviceState, type OwnerRoute, type RouteToOwner } from "@pi-air/protocol/outer";
 import { decodeClientFrameV2, encodeServerFrameV2, type ServerFrame } from "@pi-air/protocol/session";
 import { publicKeyToRelayId } from "@/lib/pi-air/crypto";
 import { encodeBase64 } from "@/lib/pi-air/encoding";
@@ -105,7 +106,7 @@ export class MemoryRelayClient {
     },
   }) : null;
   private readonly listeners: { [K in Event]: Set<RelayClientEventMap[K]> } = {
-    state: new Set(), authenticated: new Set(), route: new Set(), control: new Set(), routeAck: new Set(), error: new Set(), close: new Set(),
+    state: new Set(), authenticated: new Set(), route: new Set(), file: new Set(), fileInvalid: new Set(), control: new Set(), routeAck: new Set(), error: new Set(), close: new Set(),
   };
 
   constructor({ relayUrl, identity }: RelayClientOptions) {
@@ -160,6 +161,28 @@ export class MemoryRelayClient {
       if (frame.type === "resolve_pairing_code") this.resolvePairing(frame);
       else for (const deviceId of frame.device_ids) this.emitControl(this.deviceState(deviceId));
     });
+    return true;
+  }
+
+  sendFile(input: FileFrame<"ownerToRelay">, callbacks: FileCallbacks, valid: () => boolean): boolean {
+    const { route, header } = decodeFileFrame("ownerToRelay", encodeFileFrame("ownerToRelay", input));
+    const device = this.findDevice(route.device_id);
+    if (route.op !== "read" || header.type !== "read" || !device || route.target.control_runtime_id !== device.controlId
+      || header.slot_id !== device.slot.slot_id || !valid()) return false;
+    count(audit.sessionResource.requests, header.type);
+    callbacks.sent();
+    callbacks.admitted("accepted");
+    void this.sessionReplies(device).readBlock(header).then(({ bytes, sha256 }) => {
+      if (!valid() || callbacks.signal.aborted) return;
+      const packet = encodeFileFrame("relayToOwner", {
+        route: { ...route, op: "data", target_owner_id: this.ownerId, delivery_id: crypto.randomUUID(), route_id: crypto.randomUUID() },
+        header: { type: "data", protocol_version: CONTROL_VERSION, target_channel_id: header.channel_id, in_reply_to: header.id,
+          slot_id: header.slot_id, session_id: header.session_id, transfer_id: header.transfer_id, offset: header.offset, length: header.length, sha256 },
+        bytes,
+      });
+      count(audit.sessionResource.responses, "data");
+      this.emit("file", decodeFileFrame("relayToOwner", packet));
+    }).catch(error => this.reportFixtureError(error));
     return true;
   }
 
@@ -261,7 +284,7 @@ export class MemoryRelayClient {
     const device = this.findDevice(device_id);
     if (!device || this.disconnected.has(device_id)) return { type: "device_state", device_id, online: false };
     return { type: "device_state", device_id, online: true, control_runtime_id: device.controlId,
-      control_version: CONTROL_VERSION, session_version: 2, host_build: 0, endpoints: this.scenario === "01-onboarding" ? [] : [device === primary ? this.primaryEndpoint() : device.endpoint] };
+      control_version: CONTROL_VERSION, session_version: 3, host_build: 0, endpoints: this.scenario === "01-onboarding" ? [] : [device === primary ? this.primaryEndpoint() : device.endpoint] };
   }
 
   private resolvePairing(frame: Extract<ControlOutbound, { type: "resolve_pairing_code" }>): void {
@@ -272,7 +295,7 @@ export class MemoryRelayClient {
     const attempt = this.pairAttempts.get(frame.request_id) ?? crypto.randomUUID();
     this.pairAttempts.set(frame.request_id, attempt);
     this.emitControl({ type: "pairing_target", in_reply_to: frame.request_id, device_id: primary.deviceId,
-      control_runtime_id: primary.controlId, pair_attempt_id: attempt, control_version: CONTROL_VERSION, session_version: 2 });
+      control_runtime_id: primary.controlId, pair_attempt_id: attempt, control_version: CONTROL_VERSION, session_version: 3 });
   }
 
   private replyPairing(route: OwnerRoute): boolean {

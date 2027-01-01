@@ -10,7 +10,7 @@ const scope: TimelineScope = { deviceId: "device", endpointId: "slot", runtimeIn
   channelId: "channel", selfSenderRef: "self" };
 const config = { expectedModel: model, overrides: { model, thinkingLevel: "high" as const } };
 const binding = { groupId: "group", stale: false };
-const reply = { protocol_version: 2 as const, in_reply_to: "request", target_channel_id: "channel" };
+const reply = { protocol_version: 3 as const, in_reply_to: "request", target_channel_id: "channel" };
 
 function modelsList(overrides: Partial<LaunchConfigReply> = {}): LaunchConfigReply {
   return { ...reply, type: "models_list", models: [{ ...current, available_thinking_levels: available }], truncated: false,
@@ -37,7 +37,7 @@ describe("launch configuration readback", () => {
   });
 
   test("creates only a scoped readback request", () => {
-    expect(launchConfigFrame(scope, "request")).toEqual({ protocol_version: 2, type: "list_models", id: "request",
+    expect(launchConfigFrame(scope, "request")).toEqual({ protocol_version: 3, type: "list_models", id: "request",
       channel_id: scope.channelId, session_id: scope.sessionId, leaf_id: scope.leafId });
   });
 
