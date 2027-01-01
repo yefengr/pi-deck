@@ -78,6 +78,7 @@ async function world(t, retry = false) {
     const [result] = (await page()).items;
     assert.partialDeepStrictEqual(result, { project_id, slot_id: slot.slot_id, session_id: slot.session_id, revision: 1, unread: true });
     assert.equal(Object.hasOwn(result, 'preview'), false);
+    assert.equal(Object.hasOwn(result, 'notification'), false);
     return result;
   };
   const saved = () => f.state().slots.find(candidate => candidate.slot_id === slot.slot_id);

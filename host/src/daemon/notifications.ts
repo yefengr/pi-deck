@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { notificationPayloadSchema, type CompletionRecord, type ControlRequest, type PageActivityResult } from '@pi-air/protocol/control';
-import { notificationText } from '../notification-text.js';
+import { isNotification, notificationText } from '../notification-text.js';
 import { CompletionLedger, type Completion, type CompletionTarget } from './completion-ledger.js';
 import { NotificationBindings, notificationSubject, type Destination } from './notification-bindings.js';
 import { AirError, type Store } from './store.js';
@@ -133,19 +133,27 @@ export class Notifications {
     if (this.closed || !this.current(target)) return;
     const record = this.ledger.complete(target, result);
     if (!record || cancelled || !this.site || this.activity.active() || (result.kind === 'run' && result.status === 'interrupted')) return;
+    const success = result.kind === 'run' && result.status === 'complete';
+    let title: string, detail: string;
+    if (success) {
+      const { notification } = result;
+      if (!isNotification(notification)) return;
+      ({ title, message: detail } = notification);
+    } else {
+      title = `${notificationText(sessionName,110) ?? 'Pi Air 会话'} · 执行异常`;
+      detail = result.kind === 'fault' ? (result.reason === 'blocked' ? '会话执行意外中断' : '未能启动本轮执行') :
+        '本轮执行未能完成';
+    }
     const { deviceId, projects } = this.store.state;
     const project = notificationText(projects.find(p => p.project_id === target.project_id)?.name, 64) ?? '项目';
-    const success = result.kind === 'run' && result.status === 'complete';
-    const title = `${notificationText(sessionName,110) ?? 'Pi Air 会话'} · ${success ? '已完成' : '执行异常'}`;
-    const detail = result.kind === 'fault' ? (result.reason === 'blocked' ? '会话执行意外中断' : '未能启动本轮执行') :
-      success ? notificationText(result.preview,500) : '本轮执行未能完成';
     const source = `${this.computer} / ${project}`;
     for (const dest of this.bindings.destinations()) {
       if (this.jobs.size >= MAX_JOBS) break;
       const data = { v:1, device_id:deviceId, project_id:target.project_id, slot_id:target.slot_id, session_id:target.session_id,
         pairing_id:dest.pairing, binding_id:dest.subscription.id, result_id:record.result_id, title };
-      const payload = notificationPayloadSchema.safeParse({ ...data, body:detail ? `${source}\n${detail}` : source });
-      const safe = payload.success ? payload : notificationPayloadSchema.safeParse({ ...data, body:source });
+      const payload = notificationPayloadSchema.safeParse({ ...data, body:`${source}\n${detail}` });
+      // 正常通知必须保留完整文案；仅异常可退回安全的来源提示。
+      const safe = !payload.success && !success ? notificationPayloadSchema.safeParse({ ...data, body:source }) : payload;
       if (safe.success) this.jobs.add({target:dest,record,payload:JSON.stringify(safe.data),cancel:new AbortController(),attempts:0});
     }
     queueMicrotask(() => this.dispatch());

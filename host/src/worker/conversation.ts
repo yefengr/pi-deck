@@ -288,6 +288,7 @@ export class WorkerConversation {
         break;
       }
       case 'message_start': {
+        if (event.message.role === 'user') this.completion.userStarted(this.timeline.currentGroupId);
         const started = this.timeline.onMessageStart(event.message, manager, this.session.retryAttempt);
         const attempt = this.attempt;
         if (event.message.role === 'user' && started) {
@@ -306,6 +307,7 @@ export class WorkerConversation {
       case 'message_update': this.timeline.onMessageUpdate(event, manager); break;
       case 'message_end': this.timeline.onMessageEnd(event.message, manager); break;
       case 'turn_end':
+        this.completion.turnEnded(this.timeline.currentGroupId, event.message, event.toolResults);
         this.timeline.onTurnEnd(manager);
         this.flushTitle();
         break;
@@ -361,6 +363,8 @@ export class WorkerConversation {
         this.compaction('running', event.reason);
         break;
       case 'compaction_end': {
+        // 溢出续跑会另开时间线组，旧组的结束标记可能已发布。
+        if (event.reason === 'overflow' && event.result && !event.aborted && event.willRetry === true) this.completion.retry();
         if (event.result) {
           const entry = [...manager.getBranch()].reverse().find((item) => item.type === 'compaction');
           if (entry) this.timeline.publishSessionEntry(entry, manager);

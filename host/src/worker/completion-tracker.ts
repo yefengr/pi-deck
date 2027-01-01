@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { TimelineEvent } from '@pi-air/protocol/session';
-import { MAX_NOTIFICATION_PREVIEW, type CompletionBatch } from '../daemon/supervisor-ipc.js';
-import { notificationText } from '../notification-text.js';
+import type { CompletionBatch } from '../daemon/supervisor-ipc.js';
+import { isNotification, type Notification } from '../notification-text.js';
+import { turnNotification } from './notify-tool.js';
 
 type RunEnd = Extract<TimelineEvent, { kind: 'run_end' }>;
 type Candidate = NonNullable<CompletionBatch['candidate']>;
@@ -15,6 +16,7 @@ type State = {
   groupId?: string;
   marker?: string;
   candidate?: Candidate;
+  notification?: Notification;
 };
 
 // 每个 Worker 一个 IPC 流，工作区切换重建 Conversation 时也不回退。
@@ -22,23 +24,17 @@ let sequence = 0;
 
 function candidate(end: RunEnd, published: readonly TimelineEvent[]): Candidate | undefined {
   let empty = true;
-  let final: Extract<TimelineEvent, { kind: 'assistant' }> | undefined;
   for (const event of published) {
     if (event.event_id === end.event_id) break;
     if (!('group_id' in event) || event.group_id !== end.group_id) continue;
     if (event.kind === 'assistant') {
       if (event.blocks.some(block => block.type === 'thinking' || block.text.trim())) empty = false;
-      final = event;
     } else if (event.kind === 'tool' || event.kind === 'provider_error') {
       empty = false;
-      final = undefined;
     }
   }
   if (end.status === 'interrupted' && empty) return;
-  const preview = end.status === 'complete' && final?.status === 'complete'
-    ? notificationText(final.blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n'), MAX_NOTIFICATION_PREVIEW)
-    : undefined;
-  return { kind: 'run', resultId: end.event_id, groupId: end.group_id, status: end.status, empty, ...(preview && { preview }) };
+  return { kind: 'run', resultId: end.event_id, groupId: end.group_id, status: end.status, empty };
 }
 
 /** 只保留本批末项的证据。预约、队列、插队、SDK 调用和 run 归原调度器所有。 */
@@ -73,7 +69,19 @@ export class CompletionTracker {
     state.active = true;
     state.retrying = false;
     state.cancelled ||= cancelled;
+    if (state.cancelled) state.notification = undefined;
     this.changed();
+  }
+
+  userStarted(groupId: string | null): void {
+    const state = this.state;
+    if (state?.active && groupId && state.groupId === groupId) state.notification = undefined;
+  }
+
+  turnEnded(groupId: string | null, ...turn: Parameters<typeof turnNotification>): void {
+    const state = this.state;
+    if (!state?.active || state.cancelled || state.uncertain || !groupId || groupId !== state.groupId) return;
+    state.notification = turnNotification(...turn) ?? state.notification;
   }
 
   retry(): void {
@@ -85,6 +93,7 @@ export class CompletionTracker {
   cancel(): void {
     if (!this.state?.active) return;
     this.state.cancelled = true;
+    this.state.notification = undefined;
     this.changed();
   }
 
@@ -98,6 +107,7 @@ export class CompletionTracker {
     const state = this.state;
     if (!state) return;
     state.uncertain = true;
+    state.notification = undefined;
     state.candidate = undefined;
     if (!state.groupId) state.active = false;
     this.changed();
@@ -155,7 +165,12 @@ export class CompletionTracker {
 
   private emit(state: State, phase: CompletionBatch['phase'], pending: boolean, retainedResultIds?: string[]): void {
     if (this.frozen) return;
-    const { batchId, executionId, cancelled, candidate } = state;
+    const { batchId, executionId, cancelled, notification } = state;
+    // 结算与正式发布都可能先到，旧组发布后也可能压缩续跑；申请随执行释放，不在发布时消费。
+    let candidate = state.candidate;
+    if (candidate?.kind === 'run' && candidate.status === 'complete' && notification && isNotification(notification)) {
+      candidate = { ...candidate, notification };
+    }
     this.send({ type: 'completion_batch', seq: ++sequence, sessionId: this.sessionId, batchId, executionId,
       phase, pending, cancelled, ...(candidate && { candidate }), ...(retainedResultIds && { retainedResultIds }) });
   }

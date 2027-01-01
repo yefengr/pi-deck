@@ -37,11 +37,14 @@ async function wire(t, { configured = false } = {}) {
   return {
     f, target, table, stop, start, get store() { return store; }, get link() { return link; },
     async owner(who) { const client = await Client.connect(f.server.port, 'owner', who); clients.add(client); return client; },
-    complete(resultId = randomUUID()) {
-      // 直接提交 Host 已确认的结果，只走账本和广播，避免此配对夹具调用任何外部推送。
-      notificationsFor(store).ledger.complete(target, { kind: 'run', status: 'complete', empty: false,
-        resultId, groupId: randomUUID(), preview: '不应从 Control 泄露的合成正文' });
-      return resultId;
+    complete(notification) {
+      const result = { kind: 'run', status: 'complete', empty: false, resultId: randomUUID(), groupId: randomUUID(),
+        ...(notification && { notification }) };
+      const service = notificationsFor(store);
+      // 已配置推送的配对夹具只走账本，避免调用任何外部推送。
+      if (configured) service.ledger.complete(target, result);
+      else service.complete(target, result);
+      return result.resultId;
     },
   };
 }
@@ -133,16 +136,17 @@ test('真实 Control 广播覆盖来源窗口、同 Owner 另一窗口及另一�
   assert.equal(unsubscribed.configured, false);
   assert.deepEqual(await binding(w, quiet, gen, put(unsubscribed, 'unconfigured')), { error: 'notification_unconfigured' });
   const broadcast = revision => Promise.all([writer, sibling, peer].map(client => notice(client, gen, revision)));
-  const first = w.complete();
+  const first = w.complete({ title: '不应从 Control 泄露的标题', message: '凭据不应从 Control 泄露' });
   await broadcast(1);
   const [old] = (await list(writer)).items;
-  assert.equal(old.result_id, first);
+  assert.deepEqual(old, { ...w.target, revision: 1, kind: 'run', group_id: old.group_id, status: 'complete',
+    empty: false, result_id: first, unread: true, completed_at: old.completed_at });
   const second = w.complete();
   await broadcast(2);
   const [current] = (await list(peer, { slot_ids: [w.target.slot_id] })).items;
   assert.equal(current.result_id, second);
   assert.equal(current.unread, true);
-  assert.equal('preview' in current, false);
+  assert.equal('notification' in current, false);
   const seen = (owner, { slot_id, session_id, result_id, revision }) => ask(w, owner, gen, 'completion_read', {
     slot_id, session_id, result_id, revision,
   });
