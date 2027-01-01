@@ -47,11 +47,6 @@ async function fixture(t, { bytes = Buffer.from('abcdef'), resolve = sourcePath 
   return { makeReader, prototype };
 }
 
-async function until(test) {
-  for (let i = 0; i < 100 && !test(); i++) await setImmediate();
-  assert.ok(test());
-}
-
 test('单句柄接受四个在办的显式位置，串行实际读，排队期间不空闲回收', async t => {
   const { makeReader, prototype } = await fixture(t);
   const reader = makeReader({ idleMs: 20 });
@@ -113,7 +108,8 @@ test('显式关闭立即拦住在办和排队读，内核读结束前不归还�
   const fd = readFile.mock.calls[0].this;
   assert.notEqual(fd.fd, -1);
   blocked.resolve();
-  await until(() => reader.resourceCount === 0);
+  // 内核读和关闭由文件系统异步完成，事件循环次数不能作为等待期限。
+  await t.waitFor(() => assert.equal(reader.resourceCount, 0));
   assert.equal(fd.fd, -1);
   assert.equal(reads, 1);
   assert.equal((await request(other, { ...publication, id: 'ninth' })).type, 'file_opened');
@@ -208,6 +204,6 @@ test('独立 90 秒摘要超时不等内核读结束，且不再读后续块', a
   assert.equal(reader.current(opened.transfer_id, scope), false);
   assert.equal(reader.resourceCount, 1);
   blocked.resolve();
-  await until(() => reader.resourceCount === 0);
+  await t.waitFor(() => assert.equal(reader.resourceCount, 0));
   assert.equal(calls, 1);
 });
