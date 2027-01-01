@@ -16,7 +16,6 @@ W30 日常试用持续进行，其余事项按表内顺序推进，具体开工�
 | 编号 | 事项 | 优先级 | 状态 | 范围与方案 |
 | --- | --- | --- | --- | --- |
 | W30 | Pi Air 品牌重构与独立运行环境 | P1 | 进行中 | [Mac 从 RC.2 升级到 RC.5](plans/completed/20261228-air-release-channels.md#八生产发布与真机验收)已验证原配对与会话保留、与 Pi Deck 独立运行。继续[真机与日常试用](plans/active/20261226-pi-air-migration.md#试用交接)，稳定后另行确认正式发布。在 W28、W24 前完成 |
-| M8 | Preview 发布提速与测试稳定性 | P1 | 进行中 | 承接 [M7 耗时目标](plans/completed/20261228-air-release-channels.md#发布耗时与重跑)。已实现提交至独立回执计时与失败留证、普通业务 Quick、累计取证与同树去重、[精确晋升](DEPLOYMENT.md#正式版精确晋升)及中断冒烟实例的核验回收。macOS arm64 真实 Host E2E 三组对照共 390/390 通过，按文件双 worker 中位耗时由 19 分 09 秒降至 10 分 07 秒。待在实际 Preview 中核对首轮成功率、重复验证次数和发布总耗时 |
 | W46 | 会话交付的音频基础试听 | P2 | 待开始 | [方案](plans/active/20261226-audio-preview.md)：仅对 Agent 交付的 MP3、WAV（PCM）、M4A（AAC）提供原生控件按需试听，独立成卡并可直接下载。Host、协议和 PWA 配套验证 |
 | W47 | 文件传输二进制化与大文件提速 | P2 | 待开始 | 针对文件分块与 Control 封包的双层 Base64、24 KiB 分块和逐块等待回包的开销，评估在现有 WebSocket 上用二进制帧传输文件数据、调整分块大小与有限并发。保留授权、路由隔离、流量控制和完整性校验；对比大文件传输字节数、端到端耗时与浏览器 CPU 占用。不作为正式发布的前置条件 |
 | W28 | 使用 Stitch 全局优化界面与布局 | P2 | 待开始 | 将桌面端与移动端的脱敏界面截图上传至 Stitch，评审并落实布局比例、视觉层级和控件反馈的改进，保持整体风格轻盈克制 |
@@ -58,6 +57,7 @@ W30 日常试用持续进行，其余事项按表内顺序推进，具体开工�
 | M5 | CI 并行化与本机 macOS PR 门禁 | 已完成 | `pnpm verify:macos:pr` / `pnpm verify:macos` |
 | M6 | 个人发版提速与合并前门禁 | 已完成 | [方案与验收记录](plans/completed/20261218-release-simplification.md)：E2E 并行、必需汇总检查、最新基线与无绕过门禁、本机按需验证；移除合入后重复 Verify 与 `reuse` |
 | M7 | 多版本发布与部署机制重构 | 已完成 | [实施方案与验收记录](plans/completed/20261228-air-release-channels.md#八生产发布与真机验收)：双渠道、组件按需构建、兼容 Relay 选路和 GitHub 双架构离线包分发。已验证 Preview 首次切站、增量发布及 Mac 独立升级；耗时与稳定性由 M8 跟进 |
+| M8 | Preview 发布提速与测试稳定性 | 已完成 | [#142](https://github.com/yefengr/pi-deck/pull/142) 已交付发布计时与失败留证、普通业务 Quick、累计验证与同树复用、[精确晋升](DEPLOYMENT.md#正式版精确晋升)及中断冒烟实例回收。macOS arm64 真实 Host E2E 三组对照 390/390 通过，双 worker 中位耗时从 19 分 09 秒降至 10 分 07 秒（缩短 47.2%）。**效果待观察**：[RC.10](https://github.com/yefengr/pi-deck/releases/tag/air-v1.0.0-rc.10) 走 Full 并新封装 Host，首次发布成功，最终提交至回执 64 分 41 秒。后续 3～5 次正常发布分 Quick/Full、Host 复用/新封装记录首轮成功率、重复验证次数和总耗时，重点看普通业务能否达到 [M7 耗时目标](plans/completed/20261228-air-release-channels.md#发布耗时与重跑) |
 
 ## 已交付的 Pi 能力与宿主接入
 
