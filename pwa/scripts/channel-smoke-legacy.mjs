@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { expect } from "playwright/test";
 import { RELEASE_SHELL_MESSAGE } from "../src/release/resource-paths.ts";
-import { SETTINGS, PREVIEW, clickConfirm, downloadGroup, expectDownloads, expectSelection, openPage, withOffline } from "./channel-smoke-browser.mjs";
+import { SETTINGS, PREVIEW, clickConfirm, closeEveryPage, downloadGroup, expectDownloads, expectSelection, openPage, withOffline } from "./channel-smoke-browser.mjs";
 import { FIRST_PREVIEW, LEGACY_ASSET, LEGACY_ASSET_TEXT } from "./channel-smoke-site.mjs";
 import { expectCaches, expectPairing, seedLegacy, storageSnapshot } from "./channel-smoke-storage.mjs";
 
@@ -26,6 +26,9 @@ async function seedOldPage(context, site) {
 
 async function oldAndWaiting(context, site) {
   const { oldTab, pair, relayUrl } = await seedOldPage(context, site);
+  // 注册前打开真正的应用窗口；/fixture 不属于应用，不应参与核窗。
+  const uncontrolled = await openPage(context, site.origin + SETTINGS);
+  await expect(uncontrolled.locator("#rc2-marker")).toBeVisible();
   await oldTab.evaluate(async () => {
     await navigator.serviceWorker.register("/sw.js", { scope: "/app" });
     await navigator.serviceWorker.ready;
@@ -43,7 +46,7 @@ async function oldAndWaiting(context, site) {
   await expect(continueButton(page)).toBeVisible();
   await expect.poll(() => page.evaluate(async () => (await navigator.serviceWorker.getRegistration("/app"))?.waiting?.state)).toBe("installed");
   await legacyUntouched(page, pair, relayUrl);
-  return { oldTab, page, pair, relayUrl };
+  return { oldTab, uncontrolled, page, pair, relayUrl };
 }
 
 export async function legacyOffline(context, site) {
@@ -58,24 +61,15 @@ export async function legacyOffline(context, site) {
     assert.equal(asset, LEGACY_ASSET_TEXT);
     await legacyUntouched(page, pair, relayUrl);
   });
-
-}
-
-export async function legacyMigration(context, site) {
-  const { oldTab, page, pair, relayUrl } = await oldAndWaiting(context, site);
-  // 模拟旧更新按钮的既有消息：只交接壳，不代表同意迁移。
-  // 等浏览器交接控制权后才发新协议探针；持续唤醒旧 Worker 会妨碍它空闲退出。
-  await oldTab.evaluate(async () => {
-    const container = navigator.serviceWorker;
-    const waiting = (await container.getRegistration("/app"))?.waiting;
-    if (waiting?.state !== "installed") throw new Error("未收到等待切换的新版壳");
-    await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error("旧窗口未收到 controllerchange")), 35_000);
-      container.addEventListener("controllerchange", () => { clearTimeout(timeout); resolve(); }, { once: true });
-      waiting.postMessage({ type: "SKIP_WAITING" });
-    });
+  // 关闭所有旧窗口后浏览器可自然交接壳，但不代表用户已同意迁移。
+  await closeEveryPage(context);
+  const reopened = await openPage(context, `${site.origin}/fixture`);
+  await reopened.waitForFunction(async () => {
+    const registration = await navigator.serviceWorker.getRegistration("/app");
+    return !registration?.waiting && registration?.active?.state === "activated";
   });
-  await expect.poll(() => page.evaluate(type => new Promise(resolve => {
+  await reopened.goto(site.origin + SETTINGS, { waitUntil: "commit" });
+  await expect.poll(() => reopened.evaluate(type => new Promise(resolve => {
     if (!navigator.serviceWorker.controller) return resolve(false);
     const channel = new MessageChannel();
     const finish = value => { clearTimeout(timeout); channel.port1.close(); resolve(value); };
@@ -83,24 +77,30 @@ export async function legacyMigration(context, site) {
     channel.port1.onmessage = ({ data }) => finish(data === true);
     navigator.serviceWorker.controller.postMessage({ type }, [channel.port2]);
   }), RELEASE_SHELL_MESSAGE), { timeout: 12_000 }).toBe(true);
-  await page.reload({ waitUntil: "commit" });
-  await expect(migrateButton(page)).toBeVisible();
-  await expectDownloads(downloadGroup(page, FIRST_PREVIEW), site, 1, "preview", FIRST_PREVIEW);
+  await expect(migrateButton(reopened)).toBeVisible();
   site.state.legacyAssetMissing = true;
-  const frozen = await page.evaluate(async path => (await fetch(path)).text(), LEGACY_ASSET);
+  const frozen = await reopened.evaluate(async path => (await fetch(path)).text(), LEGACY_ASSET);
   assert.equal(frozen, LEGACY_ASSET_TEXT, "新 Worker 接管后应继续支持 RC.2 旧资产");
-  await legacyUntouched(page, pair, relayUrl);
+  await legacyUntouched(reopened, pair, relayUrl);
+}
 
+export async function legacyMigration(context, site) {
+  const { oldTab, uncontrolled, page, pair, relayUrl } = await oldAndWaiting(context, site);
+  await expectDownloads(downloadGroup(page, FIRST_PREVIEW), site, 1, "preview", FIRST_PREVIEW);
+  // 旧按钮的裸消息不得交接壳；多窗时连用户明确确认也不能激活或迁移。
+  await oldTab.evaluate(async () => {
+    const registration = await navigator.serviceWorker.getRegistration("/app");
+    registration.waiting.postMessage({ type: "SKIP_WAITING" });
+  });
   const migrateBlocked = async () => {
     await clickConfirm(migrateButton(page), true);
-    await expect(page.getByText("请关闭其他 Pi Air 页面，再重试切换。", { exact: true })).toBeVisible();
+    await expect(page.getByText("无法安全切换。请关闭其他 Pi Air 页面后重试，或等任务结束后重新打开应用。", { exact: true })).toBeVisible();
+    assert.equal(await page.evaluate(async () => (await navigator.serviceWorker.getRegistration("/app"))?.waiting?.state), "installed");
     await legacyUntouched(page, pair, relayUrl);
   };
   await migrateBlocked();
-  // 仅受控窗口不足以验收迁移；未受控的同源页面也必须阻断。
-  const uncontrolled = await openPage(context, `${site.origin}/fixture`);
-  assert.equal(await uncontrolled.evaluate(() => navigator.serviceWorker.controller), null);
   await oldTab.close();
+  assert.equal(await uncontrolled.evaluate(() => navigator.serviceWorker.controller), null);
   await migrateBlocked();
   await uncontrolled.close();
 

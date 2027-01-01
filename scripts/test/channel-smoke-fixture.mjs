@@ -36,6 +36,7 @@ function binary(arch) {
 }
 
 export function buildFixture({ dir, proofDir }, format = 'current', change) {
+  const data = format === 'current' ? 2 : 1;
   const files = {};
   const payloads = {};
   const download = { host, channel: 'stable', version, sha };
@@ -51,7 +52,8 @@ export function buildFixture({ dir, proofDir }, format = 'current', change) {
     const app = names.sort().map(name => {
       const executable = name === NODE || /\/search\/(?:rg\/rg|fd\/fd)$/u.test(name);
       const path = join(cwd, 'app', name);
-      const bytes = name === 'host/package.json' ? JSON.stringify({ name: '@yefengr/pi-air', piAirBuild: host }) :
+      const bytes = name === 'host/package.json' ? JSON.stringify({ name: '@yefengr/pi-air', piAirBuild: host,
+        piAirDataFormat: format === 'current' ? data : undefined }) :
         executable || name.endsWith('.node') ? binary(arch) : name === 'host/empty' ? '' : name;
       put(path, bytes, executable ? 0o700 : 0o600);
       return [name, executable, fileSummary(path).sha256];
@@ -61,21 +63,21 @@ export function buildFixture({ dir, proofDir }, format = 'current', change) {
       put(file, `not executable: ${name}`, name === 'install.command' ? 0o700 : 0o600);
       return [name, fileSummary(file).sha256];
     });
-    const core = { schema: 1, site: SITE, build: host, data: 1, arch };
+    const core = { schema: 1, site: SITE, build: host, data, arch };
     const members = ['app/files.json', ...names.map(name => `app/${name}`), ...installer.map(([name]) => name)];
     if (arch === alternate) change?.({ core, cwd, members, app, installer, binary });
     put(join(cwd, 'app/files.json'), JSON.stringify({ core, app, installer }));
     execFileSync('/usr/bin/zip', ['-q', '-X', '-y', '-MM', '-6', coreZip, '-@'], { cwd, env: { PATH: SYSTEM_PATH, LC_ALL: 'C' },
       input: `${members.sort().join('\n')}\n` });
     payloads[arch] = fileSummary(coreZip);
-    download[arch] = wrapMacCore({ source: coreZip, expected: payloads[arch], build: host, arch, channel: 'stable', version, output });
+    download[arch] = wrapMacCore({ source: coreZip, expected: payloads[arch], build: host, data, arch, channel: 'stable', version, output });
     files[arch] = output;
   }
   const pair = { outer: 9, control: 11, session: 13, input: digest };
   const current = { sha, version, host, pwa: 3, relay: 5 };
   const catalog = { schema: 1, generation: 17, channels: { stable: [current], preview: [{ ...current, version: '1.2.0-rc.5' }] },
     builds: { pwa: [{ ...pair, id: 3, cache: 1, indexSha256: digest }],
-      host: [{ ...pair, id: host, data: 1, payloads }], relay: [{ id: 5, input: digest, outer: 9, imageSha256: digest }] },
+      host: [{ ...pair, id: host, data, payloads }], relay: [{ id: 5, input: digest, outer: 9, imageSha256: digest }] },
     downloads: [download, { ...download, channel: 'preview', version: '1.2.0-rc.5' }] };
   return { proofDir, catalog, files, download, payloads };
 }
