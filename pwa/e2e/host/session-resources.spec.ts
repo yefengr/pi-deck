@@ -1,7 +1,7 @@
-import { expect, test } from "playwright/test";
+import { expect } from "playwright/test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { inner, observeWire, pairPage, prepareContext, resourceFrame, startEmptyLiveSession, startWorld } from "./fixture";
+import { inner, observeWire, pairPage, prepareContext, resourceFrame, startEmptyLiveSession, startWorld, test } from "./fixture";
 
 test("真实 PWA 上传并下载原件；扩展弹窗取消后会话仍可发送", async ({ browser }) => {
   const world = await startWorld();

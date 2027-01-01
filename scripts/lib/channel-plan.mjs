@@ -20,8 +20,7 @@ function next(n) {
   return n + 1;
 }
 
-function target(version) {
-  const { major, minor, patch } = parseProductVersion(version);
+function target({ major, minor, patch }) {
   return `${major}.${minor}.${patch}`;
 }
 
@@ -53,23 +52,34 @@ function latestVersion(record, exposed) {
   return record;
 }
 
-// 从历史预发晋升只去掉后缀，不为已用过的正式版本偷换目标号。
-export function nextVersion({ preview = RC_BASE, stable, channel, bump, promote }) {
+export function stableWater(state, floor) {
+  const latest = state?.catalog.channels.stable[0]?.version;
+  return latestVersion(latestVersion(latest, state?.versionWater?.stable), floor?.versionWater.stable);
+}
+
+export function nextVersion(options) {
+  const { preview = RC_BASE, stable, channel, bump, promote } = options;
   check(CHANNELS.includes(channel), '渠道无效');
-  const latest = stable && compareProductVersions(stable, preview) > 0 ? stable : preview;
-  const { major, minor, patch, rc } = parseProductVersion(latest);
-  if (promote !== undefined) {
-    check(channel === 'stable' && !bump && parseProductVersion(promote).rc !== undefined, '只能从指定预发版本晋升正式版');
-    const version = target(promote);
-    check(!stable || compareProductVersions(version, stable) > 0, '不能重用或倒退正式版本号');
-    return version;
+  if (channel === 'stable') {
+    check(exactKeys(options, ['channel', 'promote'], ['preview', 'stable']), '只能从指定预发版本晋升正式版');
+    const source = parseProductVersion(promote);
+    check(source.rc !== undefined, '只能从指定预发版本晋升正式版');
+    const version = target(source);
+    if (stable === undefined) return version;
+    const water = parseProductVersion(stable);
+    check(water.rc === undefined, '正式版本水位无效');
+    // 这里只计算条件目标。实际改号必须由操作者确认，预演不能确认或占号。
+    return compareProductVersions(version, stable) > 0 ? version : `${water.major}.${water.minor}.${next(water.patch)}`;
   }
+  check(promote === undefined, 'Preview 不接受晋升来源');
   check(bump === undefined || bump === 'major' || bump === 'minor', '只支持明确提升 major 或 minor');
+  const latest = stable && compareProductVersions(stable, preview) > 0 ? stable : preview;
+  const parsed = parseProductVersion(latest);
+  const { major, minor, patch, rc } = parsed;
   let version;
   if (bump === 'major') version = `${next(major)}.0.0`;
   else if (bump === 'minor') version = `${major}.${next(minor)}.0`;
-  else version = rc === undefined ? `${major}.${minor}.${next(patch)}` : target(latest);
-  if (channel === 'stable') return version;
+  else version = rc === undefined ? `${major}.${minor}.${next(patch)}` : target(parsed);
   return `${version}-rc.${rc !== undefined && !bump ? next(rc) : 1}`;
 }
 
@@ -111,39 +121,58 @@ function readBase(state) {
   return { catalog, highWater, digest: state.digest };
 }
 
-/** 只得出候选；不得用目录代替实物校验，或把预演结果当审批。 */
-export function planChannel({ state, floor, channel = 'preview', inputs, force, sha, bump, promote, sourceRecord }) {
-  validateChannelFloor(floor);
-  const { catalog, highWater: baseHighWater, digest } = readBase(state);
-  const highWater = mapComponents(name => Math.max(baseHighWater[name], floor?.highWater[name] ?? 0));
-  check(CHANNELS.includes(channel) && (force === undefined || COMPONENTS.includes(force)), '未知渠道或组件');
-  check(isHash(sha, 40) && COMPONENTS.every(name => isHash(inputs?.[name], 64)), '来源或构建输入摘要无效');
-  const channels = catalog?.channels ?? { preview: [], stable: [] };
-  const current = channels[channel][0];
-  if (promote !== undefined) {
-    const record = channels.preview.find(row => row.version === promote) ?? sourceRecord;
-    check(record?.version === promote && record.sha === sha, '找不到匹配的预发来源记录');
-  }
-  const version = nextVersion({
-    preview: latestVersion(latestVersion(channels.preview[0]?.version, state?.versionWater?.preview) ?? RC_BASE, floor?.versionWater.preview),
-    stable: latestVersion(latestVersion(channels.stable[0]?.version, state?.versionWater?.stable), floor?.versionWater.stable),
-    channel, bump, promote,
+function promotionComponents(catalog, promote, sha) {
+  const record = catalog?.channels.preview.find(row => row.version === promote);
+  check(record && record.sha === sha, '当前 Preview 窗口内找不到匹配的来源');
+  const current = catalog.channels.stable[0];
+  return mapComponents(name => {
+    const { id, input } = catalog.builds[name].find(build => build.id === record[name]);
+    return { action: current?.[name] === id ? 'keep' : 'reuse', id, input };
   });
-  const components = mapComponents(name => {
+}
+
+function previewComponents(catalog, inputs, force, highWater) {
+  check(force === undefined || COMPONENTS.includes(force), '未知组件');
+  const current = catalog?.channels.preview[0];
+  return mapComponents(name => {
     const input = inputs[name];
     const matches = (catalog?.builds[name] ?? []).filter(build => build.input === input);
-    // 优先保留该渠道自己正在用的构建；另一个渠道强制重建不能造成这里的空发。
+    // 优先保留该渠道自己正在用的构建；目录里有相同输入的其他构建不能造成空发。
     const previous = matches.find(build => build.id === current?.[name]);
     const reuse = previous ?? matches.sort((a, b) => b.id - a.id)[0];
     if (name === force || !reuse) return { action: 'build', id: next(highWater[name]), input };
     return { action: previous ? 'keep' : 'reuse', id: reuse.id, input };
   });
-  const changed = COMPONENTS.some(name => components[name].action !== 'keep');
-  if (!changed) return { changed: false, channel, sha, baseDigest: digest };
+}
+
+/** 只得出候选；不得用目录代替实物校验，或把预演结果当审批。 */
+export function planChannel(options) {
+  const { state, floor, channel = 'preview', inputs, force, sha, bump, promote } = options;
+  check(CHANNELS.includes(channel), '渠道无效');
+  validateChannelFloor(floor);
+  const { catalog, highWater: baseHighWater, digest } = readBase(state);
+  const highWater = mapComponents(name => Math.max(baseHighWater[name], floor?.highWater[name] ?? 0));
+  const stable = stableWater(state, floor);
+  const unchanged = { changed: false, channel, sha, baseDigest: digest };
+  let components, version;
+  if (channel === 'stable') {
+    check(exactKeys(options, ['state', 'channel', 'sha', 'promote'], ['floor']), '晋升只接受当前 Preview 来源和发布基线');
+    components = promotionComponents(catalog, promote, sha);
+    if (COMPONENTS.every(name => components[name].action === 'keep')) return unchanged;
+    version = nextVersion({ channel, stable, promote });
+  } else {
+    check(isHash(sha, 40) && COMPONENTS.every(name => isHash(inputs?.[name], 64)), '来源或构建输入摘要无效');
+    version = nextVersion({
+      preview: latestVersion(latestVersion(catalog?.channels.preview[0]?.version, state?.versionWater?.preview) ?? RC_BASE, floor?.versionWater.preview),
+      stable, channel, bump, promote,
+    });
+    components = previewComponents(catalog, inputs, force, highWater);
+    if (COMPONENTS.every(name => components[name].action === 'keep')) return unchanged;
+  }
   const host = components.host.id;
   const wrapHost = !catalog?.downloads.some(file => file.host === host && file.channel === channel);
   return {
-    changed, channel, sha, version, mode: channel === 'preview' ? 'fast' : 'standard',
+    changed: true, channel, sha, version, mode: channel === 'preview' ? 'fast' : 'promote',
     baseDigest: digest, generation: next(Math.max(catalog?.generation ?? 0, floor?.generation ?? 0)), highWater, components, wrapHost,
   };
 }

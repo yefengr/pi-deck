@@ -71,6 +71,7 @@ export function dockerAdapter({ exec, probes = createChannelProbes() } = {}) {
   async function checkNetwork(root, net, builds, siteImage, trial) {
     if (!net) return;
     const containers = [];
+    const services = new Set();
     for (const [id, { Name: name }] of Object.entries(net.Containers ?? {})) {
       const relay = /^pi-air-channels-air-relay-([1-9][0-9]*)$/.exec(name);
       let service, image;
@@ -87,8 +88,41 @@ export function dockerAdapter({ exec, probes = createChannelProbes() } = {}) {
       const aliases = instance.NetworkSettings.Networks[net.Name].Aliases;
       requireDocker(aliases.every(alias => alias === service || alias === name || alias === id.slice(0, 12)), '站点网络别名不符合受管路由');
       containers.push(instance);
+      services.add(service);
     }
     verifyNetworkMembers(net, containers);
+    return services;
+  }
+
+  async function checkInstalled(root, net, relays, siteImage, legacyHtmlSha256) {
+    const { runtime, nginx } = paths(root);
+    await directory(runtime);
+    await directory(nginx);
+    const legacy = await readPredecessor(runtime, legacyHtmlSha256);
+    await engine.legacy('pwa', 'exited', legacy.pwa);
+    await engine.legacy('relay', 'running', legacy.relay);
+    const site = await owned(root, SITE_SERVICE, siteImage, net, true);
+    requireDocker(site, '正式站点未按受管镜像运行');
+    const services = await checkNetwork(root, net, relays, siteImage, false);
+    return { legacy, services };
+  }
+
+  async function preflightPromotion({ root, catalog, siteImage, legacyHtmlSha256 }) {
+    requireDocker(typeof siteImage === 'string' && IMAGE_ID.test(siteImage) &&
+      typeof legacyHtmlSha256 === 'string' && SHA256.test(legacyHtmlSha256), '站点镜像或前序摘要不明确');
+    await directory(root);
+    requireDocker(!await engine.container(`${PROJECT}-${TRIAL_SERVICE}`), '存在未对账的临时网站容器');
+    const relays = relayUnion(null, catalog);
+    const { services } = await checkInstalled(root, await engine.network(root), relays, siteImage, legacyHtmlSha256);
+    await engine.checkImage(siteImage);
+    for (const [id, build] of relays) {
+      const image = `sha256:${build.imageSha256}`;
+      await readPin(relayPin(root, id), image);
+      await engine.checkImage(image);
+      // checkNetwork 已以 owned(..., true) 验证所有当前网络成员；缺成员也不能进入晋升。
+      requireDocker(services.has(relayService(id)), '保留 Relay 未在本站受管网络运行');
+    }
+    await probes.relays(LOCAL(SITE_PORT), [...relays.values()]);
   }
 
   async function newService(root, service, image, { allowCreate = true } = {}) {
@@ -152,7 +186,7 @@ export function dockerAdapter({ exec, probes = createChannelProbes() } = {}) {
   async function preflight(ctx) {
     authorize(ctx);
     const { root, stage, previous, catalog, initialize, evidence } = ctx;
-    const { runtime, nginx } = paths(root);
+    const { runtime } = paths(root);
     await directory(root);
     await directory(stage);
     requireDocker(stage.startsWith(root + sep),
@@ -174,14 +208,7 @@ export function dockerAdapter({ exec, probes = createChannelProbes() } = {}) {
       legacy = { pwa, relay, sha256: evidence.legacyHtmlSha256 };
       copied = await copyLegacy(stage, pwa, legacy.sha256, html);
     } else {
-      await directory(runtime);
-      await directory(nginx);
-      legacy = await readPredecessor(runtime, evidence.legacyHtmlSha256);
-      await engine.legacy('pwa', 'exited', legacy.pwa);
-      await engine.legacy('relay', 'running', legacy.relay);
-      const site = await owned(root, SITE_SERVICE, evidence.siteImage, net, true);
-      requireDocker(site, '正式站点未按受管镜像运行');
-      await checkNetwork(root, net, relays, evidence.siteImage, false);
+      ({ legacy } = await checkInstalled(root, net, relays, evidence.siteImage, evidence.legacyHtmlSha256));
       for (const build of relays.values()) await owned(root, relayService(build.id), `sha256:${build.imageSha256}`, net);
     }
     candidate = { root, stage, generation: catalog.generation, legacy, copied, relays, takeoverAttempt: false };
@@ -307,5 +334,5 @@ export function dockerAdapter({ exec, probes = createChannelProbes() } = {}) {
     }
   }
 
-  return { preflight, prepare, probe, confirm, rollback, collect };
+  return { preflightPromotion, preflight, prepare, probe, confirm, rollback, collect };
 }

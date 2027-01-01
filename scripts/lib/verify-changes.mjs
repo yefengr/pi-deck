@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { isOrdinaryPath, isQuickCompanionDocument, registeredScenes, sceneIndexPath } from './verify-ordinary.mjs';
 
 const markdownPath = /^(?:[^/\\\p{Cc}]+\/)*[^/\\\p{Cc}]+\.md$/iu;
 const fixturePath = /(?:^|\/)fixtures?\//i;
@@ -28,30 +29,54 @@ function git(cwd, ...args) {
   return new TextDecoder('utf-8', { fatal: true }).decode(output);
 }
 
-function classifyDiff(diff) {
+export function classifyDiff(diff, sceneIndex = '') {
+  if (typeof diff !== 'string' || typeof sceneIndex !== 'string') return 'full';
   // --no-renames 将改名拆成删除和新增，确保两端的路径和模式都受检查。
   const fields = diff.split('\0');
   if (fields.pop() !== '' || !fields.length || fields.length % 2) return 'full';
 
-  let result = 'docs';
+  const scenes = registeredScenes(sceneIndex);
+  let ordinary = false;
+  let incompatibleDoc = false;
   for (let i = 0; i < fields.length; i += 2) {
     const entry = rawEntry.exec(fields[i]);
     const path = fields[i + 1];
     if (!entry || !path) return 'full';
     const [, modes, status] = entry;
     // 测试输入和 CI 文件即使是 Markdown 也不能当作文档。
-    if (isMarkdownDocument(path) && modes === docModes[status]) continue;
-    result = 'code';
+    if (isMarkdownDocument(path) && modes === docModes[status]) {
+      incompatibleDoc ||= !isQuickCompanionDocument(path);
+      continue;
+    }
+    // 普通表只放行已核实的修改；删文件（含既有测试）、新增或改名不作豁免。
+    if (status !== 'M' || modes !== docModes.M || !(isOrdinaryPath(path) || scenes.has(path))) return 'full';
+    ordinary = true;
   }
-  return result;
+  if (!ordinary) return 'docs';
+  return incompatibleDoc ? 'full' : 'quick';
 }
 
-function classifyRange(cwd, base, sha) {
-  return classifyDiff(git(cwd, 'diff', '--raw', '--no-abbrev', '--no-renames', '-z',
-    '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', '--no-relative', base, sha, '--'));
+function readSceneIndex(cwd, base) {
+  const entry = git(cwd, 'ls-tree', '-z', '--full-tree', base, '--', sceneIndexPath);
+  const index = /^100644 blob ([0-9a-f]{40})\t/.exec(entry);
+  // 基线未登记索引或索引不是普通文件，不放行任何复拍。
+  return index ? git(cwd, 'cat-file', 'blob', index[1]) : '';
 }
 
-export function classifyCheckout({ sha, base, head }, cwd = process.cwd()) {
+export function classifyRange(cwd, base, sha) {
+  if (!isCommit(base) || !isCommit(sha)) return 'full';
+  try {
+    const diff = git(cwd, 'diff', '--raw', '--no-abbrev', '--no-renames', '-z',
+      '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', '--no-relative',
+      `${base}^{commit}`, `${sha}^{commit}`, '--');
+    return classifyDiff(diff, readSceneIndex(cwd, base));
+  } catch {
+    return 'full';
+  }
+}
+
+export function classifyCheckout(event, cwd = process.cwd()) {
+  const { sha, base, head } = event ?? {};
   const expected = head === undefined ? [sha, base] : [sha, base, head];
   if (!expected.every(isCommit)) return 'full';
 

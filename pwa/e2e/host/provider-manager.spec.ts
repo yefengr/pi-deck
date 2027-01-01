@@ -1,7 +1,7 @@
-import { expect, test, type Page } from 'playwright/test';
+import { expect, type Page } from 'playwright/test';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { composer, firstMessageSend, reply, firstMessageInput, inner, observeWire, pairPage, prepareContext, startWorld } from './fixture';
+import { composer, firstMessageSend, reply, firstMessageInput, inner, observeWire, pairPage, prepareContext, startWorld, test } from './fixture';
 for (const width of [1280, 390])
   test(`首次供应商管理与草稿保留 ${width}`, async ({ browser }) => {
     const world = await startWorld();

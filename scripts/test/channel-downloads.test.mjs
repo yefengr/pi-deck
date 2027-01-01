@@ -7,12 +7,13 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import { downloadUrl } from '../../packages/protocol/dist/release/index.js';
-import { prepareDownloads, verifyDownloads } from '../lib/channel-downloads.mjs';
+import { prepareDownloads, verifyDownloads, verifyLegacyLinks } from '../lib/channel-downloads.mjs';
 import { wrapMacCore } from '../lib/channel-mac-bundle.mjs';
 import { fileSummary, SITE } from '../lib/channel-mac-format.mjs';
 import { assembleChannel, catalogDigest, planChannel } from '../lib/channel-plan.mjs';
 
 const repo = 'yefengr/pi-air';
+const legacyRepo = 'yefengr/pi-deck';
 const arches = ['arm64', 'x64'];
 const first = 'a'.repeat(40);
 const next = 'b'.repeat(40);
@@ -59,9 +60,20 @@ function fixture(t, modern = true) {
 
 function follow(f, { download }, channel, from = f.options) {
   const state = assembleChannel(from, f.plan, { builds: f.builds, download });
-  const options = { state, inputs, channel, sha: channel === 'preview' ? next : first,
-    ...(channel === 'preview' ? { force: 'pwa' } : { promote: '1.0.0-rc.3' }) };
+  const options = { state, channel, sha: channel === 'preview' ? next : first,
+    ...(channel === 'preview' ? { inputs, force: 'pwa' } : { promote: '1.0.0-rc.3' }) };
   return { ...f.args, options, state, plan: planChannel(options), builds: {} };
+}
+
+// 下载校验用真实 ZIP；晋升计划与跨渠道下载另有用例，不在这里重走。
+function stableFixture(f) {
+  const plan = { changed: true, version: '1.0.0', channel: 'stable', sha: first, wrapHost: true,
+    components: { host: { action: 'reuse', id: 1 } } };
+  const { channel, version, sha } = plan;
+  const files = pair(arch => join(f.scratch, `stable-${arch}.zip`));
+  const payloads = pair(arch => wrapMacCore({ source: f.samples[arch], expected: f.builds.host.payloads[arch],
+    channel, version, arch, build: 1, output: files[arch] }));
+  return { plan, files, download: { host: 1, channel, version, sha, ...payloads } };
 }
 
 function isolatedOutputs({ scratch }) {
@@ -214,30 +226,33 @@ test('外层摘要即使相符也拒绝新版显示文件缺失、承载版本�
   }
 });
 
-test('仅 Preview 复用发 Range，两个请求都收口；新包装和 Stable 复用做完整校验', async t => {
+test('新包装始终、Stable 复用默认核验整包，仅复用可选 Range，两个请求都收口', async t => {
   const f = fixture(t);
   const source = await f.prepare(withoutNetwork());
-  const [preview, stable] = ['preview', 'stable'].map(channel => follow(f, source, channel));
-  const promoted = await prepareDownloads({ ...stable, verifySource: async () => {} }, {
-    fetch: async url => new Response(readFileSync(url.endsWith('-arm64.zip') ? source.files.arm64 : source.files.x64)),
-  });
+  const preview = follow(f, source, 'preview');
+  const promoted = stableFixture(f);
+  const reused = { ...promoted.plan, version: '1.0.1', sha: next, wrapHost: false };
   const scenarios = [
-    [f.plan, source, false], [preview.plan, source, true], [stable.plan, promoted, false],
-    [{ ...stable.plan, version: '1.0.1', sha: next, wrapHost: false }, promoted, false],
+    [f.plan, source, false], [preview.plan, source, true], [promoted.plan, promoted, false], [reused, promoted, false],
+    [reused, promoted, true, true], [preview.plan, source, false, false],
   ];
-  for (const [plan, { download, files }, range] of scenarios) {
+  for (const [plan, { download, files }, useRange, range] of scenarios) {
     const calls = [];
-    await verifyDownloads({ repo, plan, download }, { fetch: async (url, options) => {
+    const steps = [];
+    const step = async (name, task) => { steps.push(name); return task(); };
+    await verifyDownloads({ repo, plan, download, range, step }, { fetch: async (url, options) => {
       const arch = arches.find(item => downloadUrl(repo, download, item) === url);
       calls.push(arch);
-      assert.equal(options.headers.range, range ? 'bytes=0-3' : undefined);
+      assert.equal(options.headers.range, useRange ? 'bytes=0-3' : undefined);
       const body = readFileSync(files[arch]);
-      return range ? new Response(body.subarray(0, 4), { status: 206, headers: { 'Content-Range': `bytes 0-3/${body.length}` } }) :
+      return useRange ? new Response(body.subarray(0, 4), { status: 206, headers: { 'Content-Range': `bytes 0-3/${body.length}` } }) :
         new Response(body);
     } });
     assert.deepEqual(calls.sort(), arches);
+    assert.deepEqual(steps.sort(), arches.map(arch => `download-${arch}`));
   }
-  await assert.rejects(verifyDownloads({ repo, plan: stable.plan, download: source.download }, withoutNetwork()), /与计划渠道或构建不符/u);
+  await assert.rejects(verifyDownloads({ repo, plan: promoted.plan, download: promoted.download, range: true }, withoutNetwork()), /必须核验完整/u);
+  await assert.rejects(verifyDownloads({ repo, plan: promoted.plan, download: source.download }, withoutNetwork()), /与计划渠道或构建不符/u);
 
   const x64InFlight = Promise.withResolvers();
   let done = false;
@@ -251,4 +266,37 @@ test('仅 Preview 复用发 Range，两个请求都收口；新包装和 Stable 
   x64InFlight.resolve();
   await assert.rejects(result, /未返回/u);
   assert.equal(done, true);
+});
+
+test('旧链模式保留 Preview 旧文件名双架构 Range，首次 Stable 封装按正式路径核验整包', async t => {
+  const f = fixture(t);
+  const preview = await f.prepare(withoutNetwork());
+  const { plan, download, files } = stableFixture(f);
+  const old = `https://github.com/${legacyRepo}/releases/download/`;
+  const previewCalls = [];
+  const steps = [];
+  const step = async (name, task) => { steps.push(name); return task(); };
+  await verifyLegacyLinks({ repo, download: preview.download, step }, { fetch: async (url, { headers }) => {
+    const arch = arches.find(item => url === `${old}air-v1.0.0-rc.3/pi-air-host-1-preview-darwin-${item}.zip`);
+    assert.ok(arch);
+    previewCalls.push(arch);
+    assert.equal(headers.range, 'bytes=0-3');
+    const body = readFileSync(preview.files[arch]);
+    return new Response(body.subarray(0, 4), { status: 206, headers: { 'Content-Range': `bytes 0-3/${body.length}` } });
+  } });
+  assert.deepEqual(previewCalls.sort(), arches);
+
+  assert.deepEqual(steps.sort(), arches.map(arch => `download-legacy-${arch}`));
+  steps.length = 0;
+  const stableCalls = [];
+  await verifyDownloads({ repo, plan, download, legacyLink: true, step }, { fetch: async (url, { headers }) => {
+    const arch = arches.find(item => url === `${old}air-v1.0.0/pi-air-host-1.0.0-darwin-${item}.zip`);
+    assert.ok(arch);
+    stableCalls.push(arch);
+    assert.equal(headers.range, undefined);
+    return new Response(readFileSync(files[arch]));
+  } });
+  assert.deepEqual(stableCalls.sort(), arches);
+  assert.deepEqual(steps.sort(), arches.map(arch => `download-legacy-${arch}`));
+  await assert.rejects(verifyLegacyLinks({ repo: legacyRepo, download }, withoutNetwork()), /仅改名后的仓库/u);
 });

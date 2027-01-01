@@ -5,7 +5,7 @@ import {
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileSummary } from './channel-mac-format.mjs';
-import { PUSH_SCRIPT, ROOT_ICONS, SHELL_FILES } from './channel-docker-files.mjs';
+import { checkLegacyReferences, PUSH_SCRIPT, ROOT_ICONS, SHELL_FILES } from './channel-docker-files.mjs';
 
 const INDEX_LIMIT = 1024 * 1024;
 const FILE_LIMIT = 32 * INDEX_LIMIT;
@@ -153,11 +153,15 @@ export function shellProof(summaries) {
   return sha256(JSON.stringify(summaries));
 }
 
-export function checkLegacy(web, dev, required = false) {
+export function checkLegacy(web, dev, required = false, html) {
+  const entries = new Set();
   for (const name of ['assets', 'startup']) {
     const path = join(web, name);
-    if (required || info(path)) walk(path, (rel, dir) => resource(`${name}/${rel}`, dir), dev);
+    if (!(required || info(path))) continue;
+    const files = walk(path, (rel, dir) => resource(`${name}/${rel}`, dir), dev);
+    if (html !== undefined) for (const file of files.keys()) entries.add(`${name}/${file}`);
   }
+  if (html !== undefined) checkLegacyReferences(html, entries);
 }
 
 function requireModes(path, files, dirMode, fileMode) {

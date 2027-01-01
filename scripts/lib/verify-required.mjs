@@ -15,7 +15,8 @@ export function verificationPassed(needsJson, context) {
 
   const { event, attempt } = context;
   const businessIs = result => needs.core?.result === result && needs.browser?.result === result;
-  const { mode, source_sha: sourceSha, source_proof: proof } = needs.plan.outputs ?? {};
+  const { mode, quick_checks: quick, source_sha: sourceSha, source_proof: proof } = needs.plan.outputs ?? {};
+  if (quick !== (mode === 'quick' ? 'success' : 'skipped')) return false;
   if (source) {
     // 矩阵的聚合结果不足以确认每组都跑了同一来源、同一轮次。
     return mode === 'full' && businessIs('success') && sourceSha === source.sourceSha && proof === source.proof &&
@@ -24,8 +25,8 @@ export function verificationPassed(needsJson, context) {
   if (sourceSha || proof) return false;
   switch (mode) {
     case 'full': return businessIs('success');
-    case 'docs': return event === 'pull_request' && businessIs('skipped');
-    case 'fast': return event === 'pull_request' && attempt === '1' && businessIs('skipped');
+    case 'docs':
+    case 'quick': return event === 'pull_request' && attempt === '1' && businessIs('skipped');
     default: return false;
   }
 }

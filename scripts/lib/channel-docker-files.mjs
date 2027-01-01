@@ -117,6 +117,12 @@ export async function frozenHtml(path, digest) {
   return inner;
 }
 
+export function checkLegacyReferences(html, entries) {
+  const references = [...html.matchAll(/\b(?:src|href)=["']\/(assets|startup)\/([^"']+)["']/gi)];
+  requireDocker(references.some(([, dir]) => dir === 'assets') && references.some(([, dir]) => dir === 'startup') &&
+    references.every(([, dir, file]) => entries.has(`${dir}/${file}`)), '旧版入口引用的静态资产不完整');
+}
+
 export async function legacyAssets(root, html) {
   const files = [];
   let total = 0;
@@ -141,10 +147,7 @@ export async function legacyAssets(root, html) {
   }
   await walk(join(root, 'assets'), 0);
   await walk(join(root, 'startup'), 0);
-  const entries = new Set(files.map(file => file.path));
-  const references = [...html.matchAll(/\b(?:src|href)=["']\/(assets|startup)\/([^"']+)["']/gi)];
-  requireDocker(references.some(([, dir]) => dir === 'assets') && references.some(([, dir]) => dir === 'startup') &&
-    references.every(([, dir, file]) => entries.has(`${dir}/${file}`)), '旧版入口引用的静态资产不完整');
+  checkLegacyReferences(html, new Set(files.map(file => file.path)));
   return files;
 }
 

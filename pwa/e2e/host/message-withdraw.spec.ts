@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
-import { expect, test, type Page } from "playwright/test";
+import { expect, type Page } from "playwright/test";
 import {
   composer, desktopNavigation, inner, observeWire, pairPage, prepareContext, resourceFrame, selectSession,
-  sessionRows, startLiveSession, startWorld, type Wire,
+  sessionRows, startLiveSession, startWorld, test, type Wire,
 } from "./fixture";
 
 type ObservedWire = { sent: Wire[]; received: Wire[] };

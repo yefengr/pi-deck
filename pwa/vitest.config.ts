@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { playwright } from "@vitest/browser-playwright";
+import { searchForWorkspaceRoot } from "vite";
 import { defineConfig } from "vitest/config";
 import { BaseSequencer, type TestSpecification } from "vitest/node";
 
@@ -35,6 +37,11 @@ class PointerSafeBrowserSequencer extends BaseSequencer {
   }
 }
 
+// 自动失败截图也受 Vite 文件系统限制，仅追加当前步骤的截图目录。
+const screenshotDirectory = process.env.PI_AIR_VITEST_SCREENSHOTS;
+if (screenshotDirectory !== undefined && !isAbsolute(screenshotDirectory)) {
+  throw new Error("PI_AIR_VITEST_SCREENSHOTS must be absolute");
+}
 // 本机并行门禁启动多个独立 Vitest 进程，不能同时改写同一份 Vite 预构建缓存。
 const lane = process.env.PI_AIR_VITEST_LANE;
 if (lane && !["app", "layout", "remaining", "core"].includes(lane)) {
@@ -42,6 +49,7 @@ if (lane && !["app", "layout", "remaining", "core"].includes(lane)) {
 }
 
 export default defineConfig({
+  server: screenshotDirectory ? { fs: { allow: [searchForWorkspaceRoot(src), screenshotDirectory] } } : undefined,
   cacheDir: lane ? `node_modules/.vite-verify-${lane}` : undefined,
   plugins: [react()],
   optimizeDeps: { include: ["@mantine/hooks"] },
@@ -88,7 +96,7 @@ export default defineConfig({
                 browser: "chromium",
                 viewport: { width: 1280, height: 900 },
                 screenshotFailures: true,
-                screenshotDirectory: "./.vitest/screenshots",
+                screenshotDirectory: screenshotDirectory ?? "./.vitest/screenshots",
               },
             ],
           },

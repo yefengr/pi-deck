@@ -1,8 +1,8 @@
 import { fillLocalHistory, leaveAndExpectReclaim } from "./history-pressure";
-import { expect, test, type Page } from "playwright/test";
+import { expect, type Page } from "playwright/test";
 import {
   composer, desktopNavigation, initFixtureRepository, inner, observeWire, pairPage, prepareContext, reply, selectSession, sessionRows,
-  startLiveSession, startWorld, stopFixtureSlot,
+  startLiveSession, startWorld, stopFixtureSlot, test,
 } from "./fixture";
 
 const worktree = "air-search";

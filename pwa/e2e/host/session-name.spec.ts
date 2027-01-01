@@ -1,5 +1,5 @@
-import { expect, test } from "playwright/test";
-import { composer, desktopNavigation, firstMessageInput, inner, observeWire, pairPage, prepareContext, reply, sessionRows, startLiveSession, startWorld, stopFixtureSlot } from "./fixture";
+import { expect } from "playwright/test";
+import { composer, desktopNavigation, firstMessageInput, inner, observeWire, pairPage, prepareContext, reply, sessionRows, startLiveSession, startWorld, stopFixtureSlot, test } from "./fixture";
 
 const DESKTOP = { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" as const };
 

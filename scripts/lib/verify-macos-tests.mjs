@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 
 const pwa = (script, env) => ({ command: 'pnpm', args: ['--filter', 'pwa', script], env });
-const lanes = {
+export const macLanes = {
   app: [pwa('test:component:workspace:app')],
   layout: [pwa('test:component:workspace:layout')],
   remaining: [
@@ -22,7 +22,7 @@ const lanes = {
 // 每个命令独占进程组，中断时连同 pnpm 启动的测试进程一起通知。
 const groups = new Set();
 let interrupted = false;
-for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+if (import.meta.main) for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   process.on(signal, () => {
     interrupted = true;
     process.exitCode = 1;
@@ -70,4 +70,4 @@ async function runLane(lane, steps) {
 }
 
 // 失败只停止本组；其余组仍须收完退出状态，不能提前返回给打包步骤。
-await Promise.all(Object.entries(lanes).map(([lane, steps]) => runLane(lane, steps)));
+if (import.meta.main) await Promise.all(Object.entries(macLanes).map(([lane, steps]) => runLane(lane, steps)));

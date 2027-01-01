@@ -6,7 +6,7 @@
 
 ## 多版本发布预演
 
-`pnpm release:plan` 只在本机构建共享解析器、读取本地 `origin/main` 的提交树和给定的 JSON，输出候选，不读取部署凭据、不推送、不分配正式编号。它不使用未提交的代码，也不代替来源、审批或线上产物核验。
+`pnpm release:plan` 只在本机构建共享解析器、读取给定的 JSON（Preview 另读本地 `origin/main` 的提交树），输出候选，不读取部署凭据、不推送、不分配正式编号。它不使用未提交的代码，也不代替来源、审批或线上产物核验。
 
 ```sh
 # 已有站点：使用核对过的私有状态和分发水位。以下三个构建标识仅供演示，不是发布证明。
@@ -15,15 +15,18 @@ printf '%s\n' '{"pwa":"vite-demo","relay":"linux-demo","host":"mac-demo"}' > .pi
 pnpm release:plan --state "$STATE_JSON" --floor "$FLOOR_JSON" --parameters .pi/tmp/m7-demo/inputs.json
 ```
 
-将 `STATE_JSON` 指向含 `catalog`、按组件记录的编号上界 `highWater` 和规范目录摘要 `digest` 的私有状态文件。`FLOOR_JSON` 指向最近已结算分发记录的 `floor` 对象文件，含 `generation`、`highWater` 和 `versionWater`。遗漏水位可能低估已用编号。`--bootstrap-rc2` 只用于从旧站起算，不适用于已接管站点。正式发布自动读取远端水位。`--parameters` 是三组件各自的构建上下文标识，覆盖工具链、架构、运行时及注入配置，不能含密钥。默认 Preview；正式版加 `--channel stable`，可再用 `--promote 1.0.0-rc.3` 选择目录中已记录的历史来源。`--bump minor|major` 与历史晋升互斥，`--force pwa|relay|host` 明确重建指定组件。输出 `keep` 是保持本渠道构建，`reuse` 是复用保留的其他构建，`build` 是需要新构建，`wrapHost` 表示还需制作该渠道的外层包。`changed: false` 时不创建产品版本。
+将 `STATE_JSON` 指向含 `catalog`、按组件记录的编号上界 `highWater` 和规范目录摘要 `digest` 的私有状态文件。`FLOOR_JSON` 指向最近已结算分发记录的 `floor` 对象文件，含 `generation`、`highWater` 和 `versionWater`。遗漏水位可能低估已用编号。`--bootstrap-rc2` 只用于从旧站起算，不适用于已接管站点。正式发布自动读取远端水位。`--parameters` 是三组件各自的构建上下文标识，覆盖工具链、架构、运行时及注入配置，不能含密钥。默认 Preview，可用 `--bump minor|major` 或 `--force pwa|relay|host` 明确升版或重建。正式版预演用 `pnpm release:plan --state "$STATE_JSON" --floor "$FLOOR_JSON" --channel stable --promote "$PREVIEW_VERSION"`，只按窗口内的产品版本取原三构建及条件号，不带构建参数、初始化或升版开关。预演不判断是否已晋升，不代表有发布资格。输出 `keep` 是保持本渠道构建，`reuse` 是复用保留的其他构建，`build` 是需要新构建，`wrapHost` 表示还需制作该渠道的外层包。`changed: false` 时不创建产品版本。
 
 ## 渠道发布与回执
 
 **现有站点默认增量发布 Preview，不传 `--initialize`。** 先核对当前渠道目录、独立回执、分发水位及未结预约，不能按上次验收记录预填编号。合并、发布、打 Tag、公开分发、升级本机 Host 的授权相互独立。本入口不提交、合并、上传 npm 或修改本机 Host。`publish` 会实际在公开源码仓库发布 `air-v<产品版本>` 标签和 Release，并启动站点部署，必须同时具备两项明确授权。
 
-- `pnpm release:channel verify --sha <提交> --base <该渠道上次已发布的提交>`：在独立检出按累计变化做开发期验证。首次基线为 RC.2 合入 SHA `d81c75a6c8862fe669f1743c696a8cdbc56ac005`。预备锁定的 Node、pnpm、Playwright Chromium 和可用的 OpenSSL 3。私有证明写入 `.pi/tmp/channel-proof/`，绑定源码树、依赖锁、基线、环境、命令、结果与日志摘要。允许同树的 PR head 和实际合入提交复用。失败或改变任一输入须重验。`--stable` 使用完整 `verify:macos`，不能用 Preview 证据替代。
-- 发布操作在独立 Mac 终端的干净、已验证 `main` 检出执行。原仓 `yefengr/pi-deck` 仅可 Preview。每个新产品建一条 Pre-release；后续同仓改名为 `yefengr/pi-air` 后才可显式 `--stable` 创建正式 Release。两者均绑定选定合入 SHA，不抢占仓库 Latest，不启用 `host-v*` 或 npm 自动化。改名时更新 `pwa/src/release/repository.ts`，核实旧名可重定向到同仓实际附件，确认 `PI_AIR_HOST_PUBLISH_ENABLED` 仍关闭；保留历史 Preview 晋升，旧 PWA 和壳可能仍显示原仓名。普通 PR 不转轻量模式；仅同仓维护者的 `release/fast-<head>` 代码 PR 首轮允许轻门禁。完整 Verify 也可作为 Preview 的 CI 证据。
-- 为指定历史 Preview 补验时，在可信 `main` 手动触发 Verify，填入完整 `source_sha`，核实 `Verify source <sha>` 的来源检出、workflow SHA、所有作业、run ID 和 attempt。发布时用 `--stable --promote <已成功的预发代次>`，`--sha`、PR 和 head 仍指历史发布来源；`--main` 指当前可信控制端。拒绝目标渠道源码倒退和已曝光正式版本号覆盖。直接发布时 `--sha` 必须等于 `--main`。
+- `pnpm release:channel verify --sha <已审 PR head 或实际合入 SHA> --base <上次成功 Preview SHA>`：从已同步 `origin/main` 且与 GitHub 主干一致的干净 Mac 控制检出运行。首次基线是 RC.2 合入 SHA `d81c75a6c8862fe669f1743c696a8cdbc56ac005`。先备好锁定的 Node、Corepack、pnpm、Playwright Chromium、OpenSSL 3 和 `gh` 只读查询权限。候选另行检出，使用隔离 HOME，不带部署配置和登录资料；浏览器只探测预装版本。验证规则、调度或工作区命令变化时，先做开发验证，合入后在新控制端取证，不用旧规则放行新规则。
+- **本机看累计，GitHub 看单个 PR。** 按[本地验证](../README.md#本地验证)逐个核对所含 PR 的最新 head、风险、专项结果、用时和人工升级。确认最终组合未改变原场景才可复用独立专项；缺失、相互影响或再次修改的部分在最终树补测，不能拼接不同树的证明。累计差异也命中 Quick 时，`scoped` 跑冻结安装、构建和 PWA Node 测试（核实样式、主题、叠层及截图清单等守卫），不替代浏览器交互和复拍；其他范围按累计影响选择套件。前序 Full、末次 Quick 时，保留前序风险的覆盖，不另要求主干重跑 CI。
+- **一次完整取证**：需完整 macOS 时给 `verify` 加 `--full-macos`，完整通过后可兼作开发验收，专项仍需单独核实。遇到路径看不出的风险或前序人工升级，必须这样取证并在 `publish` 加 `--require-full-macos` 断言；核实不了就停。普通发布直接读取该树的实际档位。`verify` 只为 Preview 取证，不接受 `--stable`。
+- **证据与失败现场**：`.pi/tmp/channel-proof/` 按树、累计基线、锁文件、环境、最低范围和规则指纹定位，`scoped` 与 `full-macos` 共用同一条当前记录。仅同树且执行 SHA 为已核实 PR head 或实际 squash 才可复用。已有有效完整记录时拒绝静默降档；开始重验即撤销旧成功。每次独立目录保留逐步日志、原始报告、Vitest 自动失败截图和 Playwright 失败截图与 trace，零重试；显式指定路径的组件成功截图仍属开发输出。临时检出清理后查看对应 attempt，勿公开原始日志。残锁、归属变化或写入不明时，先核实全部进程退出、隔离旧记录和锁再重验，不夺锁、不沿用旧证明。
+- 发布操作在独立 Mac 终端的干净、已验证 `main` 检出执行。原仓 `yefengr/pi-deck` 仅可 Preview。每个新产品建一条 Pre-release；后续同仓改名为 `yefengr/pi-air` 后才可显式 `--stable` 创建正式 Release。两者均绑定选定合入 SHA，不抢占仓库 Latest，不启用 `host-v*` 或 npm 自动化。改名时更新 `pwa/src/release/repository.ts`，核实旧名可重定向到同仓实际附件，确认 `PI_AIR_HOST_PUBLISH_ENABLED` 仍关闭；保留历史 Preview 晋升，旧 PWA 和壳可能仍显示原仓名。Preview 接受同轮完整 Verify，或复算 PR 范围后核实同仓维护者首轮 Quick 的 `Run quick checks`、链接及汇总均成功；只看两个成功作业或旧分支名均无效。切换前核实未结预约、最新基线、无绕过和 GitHub Actions 的必需检查；门禁自身改动须经 Full。
+- Preview 的 `--sha` 必须等于 `--main`。未来正式版只做[精确晋升](#正式版精确晋升)，不通过补跑历史 CI 取得资格。
 
 授权上线前须准备：
 
@@ -39,9 +42,13 @@ pnpm release:channel publish --authorize --authorize-github --repo "$REPO" --mai
 pnpm release:channel receipt --generation "$GENERATION"
 ```
 
-`unchanged` 不分配版本。普通文档不单独触发构建，但随包的 `host/README.md`、`host/docs/` 和安装说明属于 Host 输入，合入后计入下次发布的累计差异。纯文档 PR 的 `docs` 检查可用于合并，不能单独作为发布门禁。
+`unchanged` 不分配版本。普通文档不单独触发构建，但随包的 `host/README.md`、`host/docs/` 和安装说明属于 Host 输入，合入后计入下次发布的累计差异。纯文档 PR 的 `docs` 检查可用于合并，不能单独作为发布门禁。末次确为首轮 docs 且累计有待发输入时，核实该 PR 的差异、链接与汇总成功，再复用或**获准后**手动运行当前 `main` 的完整 Verify，留空 `source_sha`。`--run/--attempt` 仍绑定 PR；另加 `--main-run <运行 ID> --main-attempt <轮次>` 绑定合并后最新主干同轮八项成功，不能用于补救失败代码 PR。若 PR 已通过 Full，直接使用 PR 轮次。
 
-站点只接收 PWA、Relay、站点镜像及下载元数据，不保存或代理 ZIP。控制端在同一渠道复用已有 Host 时，先校验原 Release、Tag、附件大小、摘要及匿名访问，再在新版正文中直接引用；仅新封装上传 `pi-air-host-<承载版本>-darwin-<arm64|x64>.zip` 两份，Tag 为 `air-v<承载版本>`。以 `(host, channel)` 对应的 `ReleaseDownload.version` 为准。Preview `1.0.0-rc.3` 至 `1.0.0-rc.9` 的历史附件保留 `pi-air-host-<构建号>-preview-darwin-<架构>.zip`。首次上线新命名前须核对是否新增旧名发布或未结预约，发现差异先停止核实。跨渠道从已验包移除渠道清单、新版另移除外层 `host-release.json`，逐字节核对核心后再封装；无法核实时停止，确需重建才另行明确 `--force host` 和 `--runtime`。目录淘汰不删除 GitHub 资产。
+**计时只用于分析。** 同一控制目录下 `verify`、`publish`、续办及独立 `receipt` 在 `.pi/tmp/channel-timing/` 保留本地记录。`node scripts/lib/channel-timing.mjs report [--sha <发布 SHA>]` 按 Quick/Full 和 Host 复用/封装分组；总墙钟从最终 PR head 提交到首次独立查到匹配 job、代次、版本、SHA 和 GitHub 身份的成功回执。普通 3 分钟、复杂尽量 5 分钟是目标而非超时。并行段不累加，保留失败、续办、两架构上传、匿名下载、对账与未知空档，不能只看最后一个 `github` 或 `timings`。缺少起止依据时不报达标。计时写入失败仅警告。`stable` 单列从本目录首次带目标号和双授权的晋升命令至匹配独立回执的墙钟，按首次封装或复用分组；不含命令前的讨论，缺原续办记录不报总墙钟。
+
+获知各轮 CI 或人工等待起止时，按实际 UTC 时间补录：`node scripts/lib/channel-timing.mjs add --sha <发布 SHA> --kind ci --start <开始 UTC> --end <结束 UTC> --run <运行 ID> --attempt <轮次> --status success`（失败用 `failed`，取消用 `cancelled`）；人工等待改用 `--kind human` 并省略最后三个 CI 字段。时间示例 `2027-01-01T00:00:00Z`。未知空档不推定为人工等待，补录不能用作验证证明。
+
+站点只接收 PWA、Relay、站点镜像及下载元数据，不保存或代理 ZIP。控制端在同一渠道复用已有 Host 时，先校验原 Release、Tag、附件大小、摘要及匿名访问，再在新版正文中直接引用；仅新封装上传 `pi-air-host-<承载版本>-darwin-<arm64|x64>.zip` 两份，Tag 为 `air-v<承载版本>`。以 `(host, channel)` 对应的 `ReleaseDownload.version` 为准。Preview `1.0.0-rc.3` 至 `1.0.0-rc.9` 的历史附件保留 `pi-air-host-<构建号>-preview-darwin-<架构>.zip`。首次上线新命名前须核对是否新增旧名发布或未结预约，发现差异先停止核实。跨渠道从已验包移除渠道清单、新版另移除外层 `host-release.json`，逐字节核对核心后再封装；无法核实时停止，确需重建只能另发 Preview 并重新试用。目录淘汰不删除 GitHub 资产。
 
 **中断时先查回执，不直接重发。** GitHub 已公开不代表站点已上线。保存 job ID、generation、版本、渠道、SHA 和 GitHub 标识。按原代次查询，只有 `status: success` 且各项一致才算上线；`cleanup: pending` 需核对回收。
 
@@ -51,7 +58,28 @@ pnpm release:channel receipt --generation "$GENERATION"
 
 成功后对照回执和公开目录核实产品版本、来源 SHA、三组件构建号及实际承载下载的 Tag。验活 `/app`、`/app/settings`、`/sw.js`、版本资源、Relay 健康检查和 WebSocket 握手，核对设置页两条匿名下载链接、建议文件名和实际下载摘要，与 GitHub Release 正文逐项对照。仅 Host 变化时，确认站点与 Relay 容器未重建或重启。各机升级后再用 `~/.pi-air/bin/pi-air status` 核对 `host_build` 和 `relay_online`。
 
-开发期可在临时库和假远端运行 `node --test scripts/test/channel-*.test.mjs`；`node scripts/test/channel-nginx-smoke.mjs` 使用本地 Docker 缓存镜像和隔离网络。生产构建的 SW 与无 SW 场景见 [PWA 验收](../pwa/README.md#多版本模式)。本地成功不等同于真实 GitHub 门禁、生产回执或系统授权。
+### 正式版精确晋升
+
+**原仓仍只发 Preview。** 下列正式发布步骤仅限未来已授权改名的同仓 `yefengr/pi-air`。切换前结清旧预约，核对仓库数字 ID `1480185402`、旧链接、PR、Git 对象和 Release ID；不修改历史证据。查候选也须有远端读取授权：在同步的干净主干运行 `pnpm release:channel candidates`，SSH 临时控制目录只用于读取，不占号、不建发布预约。
+
+1. 用户按试用满意的**产品版本**选择。仅显示现役目录保留的最多五条 Preview，逐条关联成功代次、SHA 和原 PWA、Relay、Host 构建，不按目录当前代次猜测。`reserved` 先对账，`unverified` 先补齐事实。`already-promoted` 只显示原正式号和代次，不再发布；即使后续有新版，重复查询也不要求目标号。新晋升须是当前主干祖先且不早于上一成功 Stable 的来源；三个构建均未变则 `unchanged`。
+2. 首选去除 `-rc.N` 的正式号。若不高于最新正式号、已曝光或已结算水位中的最高值，只建议该最高值的下一补丁号。**改号时先说明原因、原版及三构建，取得用户对来源和新号的明确确认。** 目标变化或同名 Tag、Release 冲突时停止，不自行改号。核对原成功回执和完整发布记录后，将选定版本换算为 `--promote` 的成功代次，不要求用户猜代次。
+3. 已取得公开分发和部署授权后，在登录图形桌面的独立 Mac 终端执行以下命令。`--main` 是当前可信控制端，`--sha` 和正式 Tag 仍指所选 Preview 的原合入提交。只重验原 PR、树、Tag、Release 和实物，不运行历史构建或全量验证。不能指定新 PR、CI、`--runtime`、`--force`、`--bump` 或 `--initialize`。
+
+```sh
+pnpm release:channel publish --stable --promote "$PREVIEW_GENERATION" --target "$CONFIRMED_VERSION" \
+  --repo yefengr/pi-air --main "$MAIN_SHA" --sha "$PREVIEW_SHA" --legacy "$LEGACY_HTML" \
+  --authorize --authorize-github
+pnpm release:channel receipt --generation "$STABLE_GENERATION"
+```
+
+4. 先核查现役壳、保留资源、RC.2、全部在用 Relay、网络、镜像及回退空间。控制端核对原 PWA 字节，在隔离浏览器回放首开、已有选择、设置切换和迁移入口，检查两种架构的链接及建议文件名。若实际使用旧仓前缀，另核对旧链；文件名不匹配则拒绝晋升，不替换所选构建。预约后、公开前重核完整预约意图、来源、目录及必要实物，续办同样重新取证。
+5. 首次封装核对两架构的原核心和正式 ZIP，仅对本机架构的实际待发包运行隔离安装及本地选路，另一架构只验离线内容。已发布正式包复用首次承载版本，必须找回当时安装证明，并在上传预约前完整匿名核验两件；同轮承载 Release、附件 ID 和摘要都不变才用 Range 复查。
+6. **安装冒烟中断**：保留同一 Mac 与控制检出的 `.pi/tmp/channel-proof/smoke.json`、互斥文件及系统短临时目录中的测试副本。下次获准执行首次封装冒烟时，先持互斥核对旧记录、用户、路径、目录身份、应用摘要和测试 plist，只通过已验证副本停止、卸载该 `com.pi-air.host.test-<UUID>`，确认未安装、未加载、plist 和服务锁不存在且 `launchctl print` 确认测试任务不存在，再删副本、摘标并创建新实例。命令退出不明、残锁、被替换或缺失的副本、卸载失败均停下人工核账，不抢锁、不手动清空标记、不操作日常 Host。查询、Preview 和复用正式包不会触发回收。
+
+只有未成功事务可执行失败恢复。**成功后不由发布方撤回、下架或强制降级**；修复应发新 Preview，重新试用后晋升。用户仍可自行选回本渠道保留版本。正常窗口淘汰不改既有 GitHub 资产。
+
+开发期可在临时库和假远端运行 `node --test scripts/test/channel-*.test.mjs`；独立执行 `node --test scripts/test/channel-replay-browser-smoke.mjs` 验证无外联的真实 PWA 回放；`node scripts/test/channel-nginx-smoke.mjs` 使用本地 Docker 缓存镜像和隔离网络。生产构建的 SW 与无 SW 场景见 [PWA 验收](../pwa/README.md#多版本模式)。本地成功不等同于真实 GitHub 门禁、生产回执或系统授权。
 
 ### Agent 运行环境切换
 
@@ -314,7 +342,7 @@ pnpm release:standard --pwa --host              # 同一份产物先预发，验
 
 - 用 `-m` 只提交暂存区，工作树不能有未暂存的已跟踪变更，不自动收进未跟踪文件。无组件参数仅发 PWA；`--pwa`、`--relay`、`--host` 可组合。脚本对直接源文件、清单和协议变更做基本范围检查；运行前仍要人工核定依赖、兼容性、版本号和所有受影响电脑。私有协议变化须显式选择 Host 和 PWA，不能混跑。同一窗口暂停操作并保留未发送的本地附件，完成后刷新客户端。
 - 需要 Git、登录 GitHub 的 `gh`、上文工具和已准备的构建缓存。首次从 `deploy.env.example` 创建 `0600` 的 `deploy.air.production.env`，将示例中的预发目录和 URL 全部替换为生产目标。Standard 另需独立的 `deploy.air.staging.env`。所需环境均必须填写公网地址并保留至少两个镜像版本；首次部署选择 `--pwa --relay`。脚本用包版本和合入 SHA 生成所选服务的标签，不修改本机配置。版本以实际容器为准。
-- **Fast**：只对同库所有者本人发起、分支为 `release/fast-<完整 head SHA>` 的首次代码 PR 使用[轻量检查](../README.md#本地验证)。不跑全量回归、容器冒烟、预发、真机或静态资源逐文件比对。风险是业务缺陷可能直接上线；相关功能在开发阶段测。只对所选端并行构建，服务端先装载并校验镜像，确认 `main` 未变才切换，检查实际运行镜像、容器健康、所选公网 HTTPS 和 PWA 默认 Relay。
+- **Fast**：旧脚本仍设 180 秒等候上限，但分支名不再减免 [PR 检查](../README.md#本地验证)，超时停止合并。以下仅指旧脚本自身的部署步骤。不跑全量回归、容器冒烟、预发、真机或静态资源逐文件比对。风险是业务缺陷可能直接上线；相关功能在开发阶段测。只对所选端并行构建，服务端先装载并校验镜像，确认 `main` 未变才切换，检查实际运行镜像、容器健康、所选公网 HTTPS 和 PWA 默认 Relay。
 - **Standard**：`release/standard-<完整 head SHA>` 保留常规检查，Mac 独立终端执行。`--staging-only` 表示仅到预发验收结束，不切生产、不升级本机；若包含 Host 升版，启用自动发包后，合入即触发 npm 公开发布，不等待预发验收。只想在新版本确认前暂缓生产时，保持同一次流程，在 iPhone 提示时确认，勿将终止的任务视为已晋升。
 - **共同门禁**：从 `origin` 核对当前基线，等待本轮 Actions `Verify required` 成功，按 PR head 锁定 squash 合并，核对合入 SHA、父提交和代码树。本机使用同源正式 tarball，不等待独立的 npm 工作流。npm 公开状态和 GitHub Release 单独确认。发布完成记录合入 SHA、组件版本、镜像 ID、包摘要、健康结果与耗时。失败时先核实 PR、远端 `.env`、容器和本机状态，不盲目重复提交或部署。
 - **计时**：从命令开始（含 `-m` 提交、推送、排队、CI、合并、构建及切换）到检查完成，扣除 iPhone 交互时间。若提交另行完成，验收还要计入先前的提交时间。Fast 目标 180 秒、Standard 目标 25 分钟；慢网络、冷缓存和 CI 排队都计时。超时如实报告，不中途杀掉切换进程。

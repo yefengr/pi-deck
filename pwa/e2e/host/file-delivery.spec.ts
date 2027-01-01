@@ -1,9 +1,9 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "playwright/test";
+import { expect } from "playwright/test";
 import {
   composer, desktopNavigation, observeWire, pairPage, prepareContext, resourceFrame, selectSession,
-  sendMessage, sessionRows, startWorld, stopFixtureSlot, submitFirstMessage,
+  sendMessage, sessionRows, startWorld, stopFixtureSlot, submitFirstMessage, test,
 } from "./fixture";
 
 test("同轮真实发布、原件下载、续聊和停止后的历史回查", async ({ browser }) => {

@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
-import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from "playwright/test";
+import { expect, type Browser, type BrowserContext, type Locator, type Page } from "playwright/test";
 import {
   composer, desktopNavigation, inner, observeWire, pairPage, prepareContext, reply,
-  resourceFrame, selectSession, sendMessage, sessionRows, startWorld, stopFixtureSlot, submitFirstMessage, type World,
+  resourceFrame, selectSession, sendMessage, sessionRows, startWorld, stopFixtureSlot, submitFirstMessage, test, type World,
 } from "./fixture";
 
 const DESKTOP = { width: 1440, height: 900 };

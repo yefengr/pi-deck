@@ -81,6 +81,16 @@ test('Verify YAML 保留作业名称并为每组历史检出执行 HEAD 与轮�
   assert.deepEqual(workflow.permissions, { contents: 'read' });
   const { plan, core, browser, required } = workflow.jobs;
   assert.equal(plan.name, 'Verify plan');
+  assert.equal(plan['timeout-minutes'], 10);
+  assert.equal(plan.outputs.quick_checks, '${{ steps.quick.outcome }}');
+  const quick = plan.steps.filter(step => step.name === 'Run quick checks');
+  assert.equal(quick.length, 1);
+  assert.equal(quick[0].id, 'quick');
+  assert.equal(quick[0].run, 'node scripts/lib/verify-quick.mjs');
+  assert.equal(quick[0].env.PR_BASE, '${{ github.event.pull_request.base.sha }}');
+  assert.deepEqual(plan.steps.filter(step => step.if === "steps.plan.outputs.mode == 'quick'")
+    .map(step => step.run ?? step.with.cache), ['corepack enable', 'pnpm', quick[0].run]);
+  for (const job of [core, browser]) assert.match(job.if, /needs.plan.outputs.mode != 'quick'/);
   assert.equal(required.name, 'Verify required');
   assert.equal(core.name, 'Core (ubuntu-24.04)');
   assert.equal(browser.name, 'Browser (ubuntu-24.04, ${{ matrix.suite }})');
@@ -131,7 +141,7 @@ test('Verify required CLI 在可信控制检出上结算历史来源，并记录
   const { cwd, env, git, sourceSha, workflowSha } = fixture(t);
   const proof = `${sourceSha}:${workflowSha}:1234:2`;
   const needs = {
-    plan: { result: 'success', outputs: { mode: 'full', source_sha: sourceSha, source_proof: proof } },
+    plan: { result: 'success', outputs: { mode: 'full', quick_checks: 'skipped', source_sha: sourceSha, source_proof: proof } },
     core: { result: 'success', outputs: { source_proof: proof } },
     browser: { result: 'success', outputs: { 'e2e-preview': proof, 'e2e-host': proof, app: proof, layout: proof, remaining: proof } },
   };

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { channelArguments, distributeCandidate, releasePlan } from '../channel-release.mjs';
+import { execute } from '../lib/verify-runner.mjs';
 import { currentController } from '../lib/channel-gate.mjs';
 import { launchActivation } from '../lib/channel-remote.mjs';
 import { proofScope, readProof, recordProof } from '../lib/channel-proof.mjs';
@@ -24,13 +25,31 @@ const params = ['publish', '--sha', sha, '--base', base, '--main', sha, '--head'
 test('手工发布默认 Preview，拒绝原仓 Stable、隐式生产、非规范代次和重复开关', () => {
   const publish = [...params, '--repo', 'yefengr/pi-deck', '--authorize', '--authorize-github'];
   assert.equal(channelArguments(publish).channel, 'preview');
+  const verify = ['verify', '--sha', sha, '--base', base];
+  assert.equal(channelArguments(verify).profile, 'scoped');
+  assert.equal(channelArguments([...verify, '--full-macos']).profile, 'full-macos');
+  assert.throws(() => channelArguments([...verify, '--full-macos', '--stable']));
+  assert.throws(() => channelArguments([...publish, '--main-run', '42']));
+  assert.throws(() => channelArguments([...publish, '--main-attempt', '1']));
+  const supplement = channelArguments([...publish, '--main-run', '501', '--main-attempt', '2', '--require-full-macos']);
+  assert.equal(supplement['main-run'], '501');
+  assert.equal(supplement['require-full-macos'], true);
   for (const extra of [['--stable'], ['--authorize'], ['--promote', '1'], ['--force', 'pwa', '--initialize']]) {
     assert.throws(() => channelArguments([...publish, ...extra]));
   }
   assert.throws(() => channelArguments(publish.slice(0, -1)));
   assert.throws(() => channelArguments(['receipt', '--generation', '0']));
   assert.throws(() => channelArguments(publish.filter(arg => arg !== '--authorize')));
-  const future = [...params, '--repo', 'yefengr/pi-air', '--authorize', '--authorize-github', '--stable', '--promote', '3'];
+  assert.deepEqual(channelArguments(['candidates']), { action: 'candidates' });
+  assert.throws(() => channelArguments([...verify, '--stable']));
+  assert.throws(() => channelArguments([...publish, '--target', '1.0.0']));
+  const future = ['publish', '--sha', head, '--main', sha, '--legacy', 'legacy.html', '--repo', 'yefengr/pi-air',
+    '--authorize', '--authorize-github', '--stable', '--promote', '3'];
+  assert.throws(() => channelArguments(future.slice(0, -2), 'yefengr/pi-air'));
+  for (const extra of [['--runtime', '/tmp'], ['--bump', 'minor'], ['--force', 'pwa'], ['--initialize'], ['--pr', '1']]) {
+    assert.throws(() => channelArguments([...future, ...extra], 'yefengr/pi-air'));
+  }
+  assert.equal(channelArguments([...future, '--target', '1.0.0'], 'yefengr/pi-air').target, '1.0.0');
   assert.throws(() => channelArguments(future));
   assert.equal(channelArguments(future, 'yefengr/pi-air').promoteGeneration, 3);
   const job = `job-${randomUUID()}`;
@@ -51,7 +70,8 @@ test('弃发不依赖旧发布门禁，但控制端 HEAD 必须是当前真实 m
   const repo = 'yefengr/pi-deck';
   const url = `https://github.com/${repo}.git`;
   const run = ref => async (cmd, args) => {
-    if (cmd === 'gh') return JSON.stringify({ ref: 'refs/heads/main', object: { type: 'commit', sha: ref } });
+    if (cmd === 'gh') return JSON.stringify(args.at(-1) === `repos/${repo}` ? { full_name: repo, id: 1480185402, fork: false } :
+      { ref: 'refs/heads/main', object: { type: 'commit', sha: ref } });
     if (args.includes('config')) return `remote.origin.url\n${url}\0`;
     return args.includes('rev-parse') ? sha : url;
   };
@@ -137,18 +157,33 @@ test('按累计范围核验真实日志；重验失败、篡改、更换树和�
   assert.throws(() => readProof('', { commands: [] }));
   assert.deepEqual(proofScope(['host/src/daemon/relay.ts'], 'fast'), ['host', 'integration']);
   assert.equal(proofScope(['packages/protocol/src/outer/schema.ts'], 'fast').length, 6);
-  assert.deepEqual(proofScope([], 'standard'), ['standard']);
+  assert.throws(() => proofScope([], 'standard'), /只有 Preview/);
   const root = scratch(t);
-  const binding = { tree: sha, scope: ['host'], environment: ['darwin'], commands: [['pnpm', '--filter', 'host', 'test']] };
-  const executeStep = async (_, { fd }) => writeFileSync(fd, 'ℹ pass 10\n');
-  const proof = await recordProof({ root, binding, executeStep });
-  assert.equal(readProof(root, binding).status, 'passed');
-  for (const extra of [{ tree: head }, { environment: ['linux'] }]) assert.throws(() => readProof(root, { ...binding, ...extra }));
-  writeFileSync(join(root, `${proof.attempt}-0.log`), 'ℹ pass 2\n');
-  assert.throws(() => readProof(root, binding));
-  await recordProof({ root, binding, executeStep });
-  await assert.rejects(recordProof({ root, binding, executeStep: async (_, { fd }) => writeFileSync(fd, 'ℹ pass 0\n') }));
-  assert.throws(() => readProof(root, binding));
+  const binding = { schema: 2, tree: sha, mode: 'fast', requiredScope: ['host'], environment: ['darwin'] };
+  const gate = { sha, head, tree: sha };
+  const cwd = join(root, 'checkout');
+  mkdirSync(join(cwd, 'host/test'), { recursive: true });
+  writeFileSync(join(cwd, 'host/test/sample.test.mjs'), "import test from 'node:test'; test('pass', () => {});");
+  const prepare = () => ({ cwd, env: { PATH: process.env.PATH, HOME: cwd }, check() {} });
+  const executeStep = async (command, options) => {
+    if (command[0] === 'node') return execute(command, options);
+    writeFileSync(options.fd, 'fixture build');
+  };
+  const input = { root, binding, sha: head, profile: 'scoped', prepare, executeStep };
+  const proof = await recordProof(input);
+  assert.deepEqual(readProof(root, binding, gate), proof);
+  assert.throws(() => readProof(root, binding, gate, true));
+  assert.throws(() => readProof(root, binding, { ...gate, head: base }));
+  for (const extra of [{ tree: head }, { environment: ['linux'] }, { lock: base }, { rulesHash: sha }, { base }]) {
+    assert.throws(() => readProof(root, { ...binding, ...extra }, gate));
+  }
+  writeFileSync(join(root, proof.attempt, 'host/step.log'), 'ℹ pass 2\n');
+  assert.throws(() => readProof(root, binding, gate));
+  await recordProof(input);
+  await assert.rejects(recordProof({ ...input, prepare: () => { throw new Error('检出失败'); } }), /检出失败/);
+  assert.throws(() => readProof(root, binding, gate));
+  await assert.rejects(recordProof({ ...input, executeStep: async (_, { fd }) => writeFileSync(fd, 'ℹ pass 10\n') }));
+  assert.throws(() => readProof(root, binding, gate));
 });
 
 test('控制端白名单脱离源码可在空站读取状态，不将缺失目录或非法前序视为空站', t => {

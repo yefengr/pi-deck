@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { previewEvidence } from './channel-evidence-fixture.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -43,8 +44,7 @@ function candidate(root, resume, changes) {
     host: { ...build('host'), ...peer, data: 1, payloads: pair('payloads') },
   };
   const download = { host: builds.host.id, channel: plan.channel, sha: plan.sha, version: plan.version, ...pair('download') };
-  const gate = { repo: 'yefengr/pi-deck', sha: plan.sha, channel: plan.channel };
-  const evidence = { authorized: true, githubAuthorized: true, gate, siteImage: hash('site') };
+  const evidence = { authorized: true, githubAuthorized: true, ...previewEvidence(plan.sha), siteImage: hash('site') };
   return { root, stage, job, resume, options, plan, artifacts: { builds, download }, evidence, initialize: true };
 }
 

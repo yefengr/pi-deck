@@ -1,10 +1,10 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, type Page } from "playwright/test";
+import { expect, type Page } from "playwright/test";
 import type { CompletionPage, CompletionRecord, SlotSummary } from "@pi-air/protocol/control";
 import { parseTimelineEventV2 } from "@pi-air/protocol/session";
 import { desktopNavigation, firstMessageInput, inner, observeWire, pairPage, prepareContext, reply,
-  selectSession, sessionRows, startWorld, submitFirstMessage, type Wire } from "./fixture";
+  selectSession, sessionRows, startWorld, submitFirstMessage, test, type Wire } from "./fixture";
 
 const DESKTOP = { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" as const };
 const PROMPT = "fixture-hold 跨端完成提醒";

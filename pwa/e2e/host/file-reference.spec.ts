@@ -1,7 +1,7 @@
 import { copyFileSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, type Locator, type Page } from "playwright/test";
-import { composer, inner, observeWire, pairPage, prepareContext, resourceFrame, startWorld, submitFirstMessage } from "./fixture";
+import { expect, type Locator, type Page } from "playwright/test";
+import { composer, inner, observeWire, pairPage, prepareContext, resourceFrame, startWorld, submitFirstMessage, test } from "./fixture";
 
 const WIDE = { width: 1440, height: 900 };
 const NARROW = { width: 960, height: 900 };

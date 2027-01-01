@@ -1,16 +1,16 @@
-import { test, expect } from "playwright/test";
+import { expect } from "playwright/test";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
   composer, desktopNavigation, finishPairing, firstMessageInput, firstMessageSend, inner, observeWire, pairPage,
   prepareContext, reply, seedReadOnlyHistory, selectSession, sendMessage, sessionRows, startLiveSession, startWorld, stopFixtureSlot, submitFirstMessage,
-  type Wire,
+  test, type Wire,
 } from "./fixture";
 
 const LOST_DRAFT = "真实本机正式消息";
 
-test("真实生产 PWA：零 Worker 配对、启动丢回包重连只查询、正式会话、双标签、按需恢复、撤销", async ({ browser }) => {
+test("真实生产 PWA：零 Worker 配对、启动丢回包重连只查询、正式会话、双标签、按需恢复、撤销", async ({ browser }, testInfo) => {
   const world = await startWorld();
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block" });
   try {
@@ -207,7 +207,7 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包重连只查询、�
     });
     expect(counts.devices).toBe(1); expect(counts.sessions).toBeGreaterThan(0); expect(counts.events).toBeGreaterThan(0);
     expect(errors).toEqual([]);
-    await page.screenshot({ path: "test-results/host/desktop.png", fullPage: true });
+    await page.screenshot({ path: testInfo.outputPath("desktop.png"), fullPage: true });
     const helloBeforeHistory = sent("session_hello").length;
     const localOnly = await seedReadOnlyHistory(page, world.device, first.slot_id);
     await page.reload();
@@ -216,7 +216,7 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包重连只查询、�
     await expect(page.getByPlaceholder("无法发送消息")).toBeDisabled();
     expect(sent("session_hello")).toHaveLength(helloBeforeHistory);
     expect(sent("resume_slot")).toHaveLength(2);
-    await page.screenshot({ path: "test-results/host/history.png", fullPage: true });
+    await page.screenshot({ path: testInfo.outputPath("history.png"), fullPage: true });
   } finally { await context.close(); await world.cleanup(); }
 });
 
@@ -400,7 +400,7 @@ test("真实 Host：冷启动首条直接在途，停机保留对话，普通发
   } finally { await context.close(); await world.cleanup(); }
 });
 
-test("项目和槽位分页、unknown 禁止恢复、移动 Drawer 与配对焦点/Escape", async ({ browser }) => {
+test("项目和槽位分页、unknown 禁止恢复、移动 Drawer 与配对焦点/Escape", async ({ browser }, testInfo) => {
   const world = await startWorld();
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: "block" });
   try {
@@ -455,7 +455,7 @@ test("项目和槽位分页、unknown 禁止恢复、移动 Drawer 与配对焦�
     expect(wire.sent.filter((frame) => inner(frame)?.type === "stop_slot")).toHaveLength(0);
     expect(wire.sent.filter((frame) => inner(frame)?.type === "resume_slot")).toHaveLength(0);
     expect(wire.sent.filter((frame) => inner(frame)?.type === "start_slot")).toHaveLength(0);
-    await page.screenshot({ path: "test-results/host/mobile.png", fullPage: true });
+    await page.screenshot({ path: testInfo.outputPath("mobile.png"), fullPage: true });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   } finally { await context.close(); await world.cleanup(); }
 });

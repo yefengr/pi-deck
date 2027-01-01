@@ -74,7 +74,7 @@ async function fixture(t, push = false) {
   });
   server.on('upgrade', (req, socket) => {
     hits.push(`upgrade:${req.url}`);
-    assert.equal(req.url, '/relay/1/');
+    assert.match(req.url, /^\/relay\/[12]\/$/u);
     if (bad.upgrade === 'redirect') {
       socket.end('HTTP/1.1 302 Found\r\nLocation: /must-not-follow\r\nContent-Length: 0\r\n\r\n');
       return;
@@ -110,6 +110,23 @@ test('回环验证壳、目录、PWA 与旧版资源、Relay 握手和路由退�
     '/assets/old.js', '/relay/1/health', 'upgrade:/relay/1/', '/relay/2/health',
     '/air-push.js', '/app/_push', '/app/_push/', '/app/_push/probe/settings']) assert.ok(f.hits.includes(path), path);
   assert.ok(!f.hits.some(path => path.startsWith('/downloads/')));
+});
+
+test('晋升只对保留 Relay 做回环健康及握手；非目标异常也失败', async t => {
+  const f = await fixture(t);
+  const builds = [{ id: 1 }, { id: 2 }];
+  const probe = () => f.probes.relays(f.origin, builds);
+  f.responses.set('/relay/2/health', { ...f.responses.get('/relay/1/health'), bytes: 'NO' });
+  await assert.rejects(probe(), /Relay 健康响应不合法/);
+  assert.ok(!f.hits.includes('upgrade:/relay/2/'));
+
+  f.responses.set('/relay/2/health', f.responses.get('/relay/1/health'));
+  f.bad.upgrade = 'bad-key';
+  await assert.rejects(probe(), /WebSocket 握手不匹配/);
+  f.bad.upgrade = 'ok';
+  f.hits.length = 0;
+  await probe();
+  assert.deepEqual(f.hits.sort(), ['/relay/1/health', '/relay/2/health', 'upgrade:/relay/1/', 'upgrade:/relay/2/']);
 });
 
 test('切换前按仍生效的旧壳验活；旧脚本地址和专用路径不能回落到页面', async t => {

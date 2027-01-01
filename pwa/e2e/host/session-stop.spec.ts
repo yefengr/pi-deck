@@ -1,7 +1,7 @@
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "playwright/test";
-import { composer, desktopNavigation, inner, observeWire, pairPage, prepareContext, selectSession, sessionRows, startWorld, submitFirstMessage } from "./fixture";
+import { expect } from "playwright/test";
+import { composer, desktopNavigation, inner, observeWire, pairPage, prepareContext, selectSession, sessionRows, startWorld, submitFirstMessage, test } from "./fixture";
 
 // 只模拟扩展的退出时机；握手、授权、主轮中断与后台状态均通过真实 Worker。
 const extension = `import { existsSync, writeFileSync } from 'node:fs';

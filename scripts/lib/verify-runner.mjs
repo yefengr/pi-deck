@@ -1,0 +1,78 @@
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { closeSync, lstatSync, mkdirSync, openSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readReport } from './verify-reports.mjs';
+import { guards } from './verify-steps.mjs';
+
+const reporter = fileURLToPath(new URL('./verify-node-reporter.mjs', import.meta.url));
+export const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+
+export function own(path, directory = false) {
+  const stat = lstatSync(path);
+  if (stat.uid !== process.getuid() || !(directory ? stat.isDirectory() : stat.isFile() && stat.nlink === 1) ||
+      (directory && (stat.mode & 0o077))) throw new Error('验证证据目录或文件权限不符');
+  return stat;
+}
+
+export function invocation(step, dir) {
+  const report = join(dir, 'report.json');
+  const output = join(dir, 'output');
+  const env = { ...step.env };
+  if (step.kind === 'playwright') env.PLAYWRIGHT_JSON_OUTPUT_FILE = report;
+  if (step.kind === 'vitest') env.PI_AIR_VITEST_SCREENSHOTS = output;
+  const command = step.command.map(arg => {
+    if (arg === '--output=output') return `--output=${output}`;
+    if (arg === '--outputFile.json=report.json') return `--outputFile.json=${report}`;
+    if (arg === '--test-reporter=./scripts/lib/verify-node-reporter.mjs') return `--test-reporter=${reporter}`;
+    if (arg === '--test-reporter-destination=report.json') return `--test-reporter-destination=${report}`;
+    return arg;
+  });
+  return { command, cwd: step.cwd, env };
+}
+
+export function inspectStep(step, dir) {
+  own(dir, true);
+  const hash = name => {
+    const file = join(dir, name);
+    own(file);
+    return digest(readFileSync(file));
+  };
+  const result = { log: hash('step.log') };
+  if (step.kind && step.kind !== 'probe') {
+    result.report = hash('report.json');
+    result.tests = readReport(step.kind, join(dir, 'report.json'), step.id === 'unit' ? guards : []);
+  }
+  return result;
+}
+
+export function execute([file, ...args], { cwd, env, fd }) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(file, args, { cwd, env, stdio: ['ignore', fd, fd] });
+    let failed = false;
+    child.on('error', () => { failed = true; });
+    child.once('close', code => !failed && code === 0 ? resolve() : reject(new Error('命令未正常通过')));
+  });
+}
+
+export async function runStep(step, { cwd, env, attemptDir, executeStep = execute, mark = () => {} }) {
+  const dir = join(attemptDir, step.id);
+  mkdirSync(dir, { mode: 0o700 });
+  const action = invocation(step, dir);
+  const start = Date.now();
+  let ok = false;
+  try {
+    const fd = openSync(join(dir, 'step.log'), 'wx', 0o600);
+    try {
+      await executeStep(action.command, { cwd: join(cwd, action.cwd), env: { ...env, ...action.env }, fd });
+    } finally { closeSync(fd); }
+    const summary = inspectStep(step, dir);
+    ok = true;
+    return { ...summary, action, ms: Date.now() - start };
+  } catch {
+    throw new Error(`验证步骤 ${step.id} 失败或报告无效，请查看本机私有现场`);
+  } finally {
+    mark('step', { name: step.id, start, ms: Date.now() - start, ok });
+  }
+}

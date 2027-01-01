@@ -1,7 +1,7 @@
-import { expect, test } from "playwright/test";
+import { expect } from "playwright/test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { desktopNavigation, inner, observeWire, pairPage, prepareContext, selectSession, sessionRows, startEmptyLiveSession, startWorld } from "./fixture";
+import { desktopNavigation, inner, observeWire, pairPage, prepareContext, selectSession, sessionRows, startEmptyLiveSession, startWorld, test } from "./fixture";
 
 const SKILL_NAME = "air-a1-browser";
 const SKILL_BODY = "Only the native model input should contain this skill body.";

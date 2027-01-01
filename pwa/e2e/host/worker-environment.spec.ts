@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { chromium, expect, test } from 'playwright/test';
-import { inner, observeWire, pairPage, prepareContext, reply, startWorld, submitFirstMessage } from './fixture';
+import { chromium, expect } from 'playwright/test';
+import { inner, observeWire, pairPage, prepareContext, reply, startWorld, submitFirstMessage, test } from './fixture';
 
 test('真实 Host：登录失败不投递，修复后手动重试，扩展可通过登录 PATH 操作本地页面', async ({ page, context }) => {
   const world = await startWorld();

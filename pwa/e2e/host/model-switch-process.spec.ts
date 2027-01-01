@@ -1,8 +1,8 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "playwright/test";
+import { expect } from "playwright/test";
 import { parseTimelineEventV2, parseTimelinePartialV2 } from "@pi-air/protocol/session";
-import { composer, inner, observeWire, pairPage, prepareContext, startLiveSession, startWorld } from "./fixture";
+import { composer, inner, observeWire, pairPage, prepareContext, startLiveSession, startWorld, test } from "./fixture";
 
 const WAKE_MARKER = "fixture-model-switch-notification";
 const FIRST_PATH = "first.txt";
