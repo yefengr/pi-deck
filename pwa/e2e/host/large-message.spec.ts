@@ -63,7 +63,8 @@ for (const maximum of [false, true]) test(`W47 实时与停机重组：20 份 32
     await stopFixtureSlot(world, slot);
     for (const rtt of [50, 150]) {
       // 一次请求只对应一片，在回程加完整 RTT。每档都是新配对、空 IndexedDB。
-      const reader = await browser.newContext();
+      // 矮窗口覆盖正文已占满首屏、必须上翻才会读到上一页附件元数据的情况。
+      const reader = await browser.newContext(maximum && rtt === 50 ? { viewport: { width: 1280, height: 425 } } : {});
       try {
         await prepareContext(reader, world);
         const history = await reader.newPage();
@@ -88,12 +89,22 @@ for (const maximum of [false, true]) test(`W47 实时与停机重组：20 份 32
         await pairPage(history, world, observed);
         await selectSession(sessionRows(desktopNavigation(history), 'stopped'));
         const retry = history.getByRole('button', { name: '重试', exact: true });
+        const list = history.locator('.pwa-message-list');
+        let scrolled = false;
         lastProgress = Date.now();
         // 两个大事件逐片往返，允许多轮主动续读；无新片时不能靠反复重试耗完总时限。
         await expect.poll(async () => {
           const count = await history.locator('.pwa-user-row img.pwa-attachment-thumb').count();
           if (count === 20) return count;
           if (Date.now() - lastProgress > 18_000) throw new Error(`停机历史无进展：${JSON.stringify({ rtt, retries, parts: [...parts.values()] })}`);
+          if (maximum && !scrolled && completed.size === 1 && parts.size === 1) {
+            scrolled = await list.evaluate(el => {
+              if (el.scrollTop <= 0 || !el.querySelector('.pwa-user-row')) return false;
+              el.dispatchEvent(new WheelEvent('wheel', { deltaY: -500 }));
+              el.scrollTop = 0;
+              return true;
+            });
+          }
           if (await retry.isVisible()) { await retry.click(); retries++; }
           return count;
         }, { timeout: 150_000, intervals: [150, 250] }).toBe(20);
@@ -108,7 +119,7 @@ for (const maximum of [false, true]) test(`W47 实时与停机重组：20 份 32
         expect([...parts.values()].filter(indices => new Set(indices).size > 10).length).toBeGreaterThanOrEqual(maximum ? 2 : 1);
         expect(observed.sent.map(inner).some(frame => ['resume_slot', 'session_hello'].includes(String(frame?.type)))).toBe(false);
         expect((await world.cli('status')).active_workers).toBe(0);
-        console.info({ maximum, rtt, retries, snapshots: snapshots.size, fragments: [...parts.values()].map(indices => indices.length) });
+        console.info({ maximum, rtt, scrolled, retries, snapshots: snapshots.size, fragments: [...parts.values()].map(indices => indices.length) });
       } finally { await reader.close(); }
     }
   } finally { await live.close(); await world.cleanup(); }
