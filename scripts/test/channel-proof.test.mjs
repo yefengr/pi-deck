@@ -45,6 +45,9 @@ const path = (root, suffix) => join(root, readdirSync(root).find(name => name.en
 test('累计范围不取末次 PR：高风险混入不能命中 Quick，随包手册、站点壳和验证规则进入对应验证', () => {
   const ordinary = 'pwa/src/lib/pwa/media-layout.ts';
   assert.deepEqual(proofScope([ordinary], 'fast', 'quick'), ['quick']);
+  for (const file of ['host/macos/PiAirHost.swift', 'host/macos/Info.plist', 'scripts/lib/channel-mac-native.mjs', 'pwa/public/app-icon-512.png']) {
+    assert.deepEqual(proofScope([file], 'fast', 'full'), scopes);
+  }
   assert.deepEqual(proofScope(['packages/protocol/src/index.ts', ordinary], 'fast', 'full'), scopes);
   assert.deepEqual(proofScope(['scripts/lib/verify-ordinary.mjs', ordinary], 'fast', 'full'), scopes);
   for (const manual of ['scripts/channel-install.md', 'scripts/air-mac-install.md']) {

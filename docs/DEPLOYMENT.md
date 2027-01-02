@@ -107,6 +107,10 @@ pnpm release:channel receipt --generation "$STABLE_GENERATION"
 
 ### 多版本 Mac 离线包隔离验收
 
+- **构建与签名**：可信 Mac 需 Xcode 命令行工具。两种架构均以官方 Node 的 macOS 13.5 下限为目标。仅对自有 Swift 后台入口做 ad-hoc hardened runtime 签名，不重签 Node、不公证、不移除隔离属性。图标来自 PWA 完整应用图标。`Info.plist` 的 `PiAirNativeInput` 绑定目标、Swift 工具链、SDK、原生源码、资源、编译和签名规则。每个架构在独立目录复编并比较签后成员与 CDHash；与上个可信同架构原件核对成员路径、模式、摘要、ID 和 CDHash。无可信前件则记录新基线；同指纹却不同字节时停发排查，不从未登记缓存补件。首次切换或入口变化须重新做权限验收。
+- **布局**：`files.json.core.launcher` 仅新应用包含 `mac-app-v1`，且只配数据格式 2。旧五字段索引仍可能是直启格式 2。七字段清单、目录与协议不新增字段。新安装源只接受新布局。停服仍用已安装版本的 CLI；`setup` 在最终位置核验应用、登记回查再写正式 plist。恢复旧原生包须回到原位置再登记，不启动备份。`starting` 以后只向前，核实已加载则等 socket 并验活，不重启、不迁移。无事务同包可修复登记，不改变启停。既有旧直启安装器可能不认识新 plist；无原件验证过的同格式配套回退路径不得发布，保留数据向前修复。
+- **验收界限**：以下双架构原件还原和冒烟不登记正式 ID。同源原生变体只用临时目录与独立作业检查入口和环境；M8 继续按隔离标签直启 Node。正式分发前在 Apple 芯片和原生 Intel 隔离机上分别完成[真机矩阵](plans/active/20261230-mac-host-installation.md#五实施顺序与通过条件)：浏览器下载与 Gatekeeper、后台项登录/禁用、首次允许/拒绝和撤销、无关 Node 和终端反例、整包升级留存和同格式回退。不得用 Rosetta、签名或预授权替代。
+
 在已登录图形会话的 Mac 上，使用冻结安装的工作区。`--runtime` 指向控制端的实际目录（例如 `/private/tmp/air-runtime`，不用 `/tmp` 别名），归档均使用独立的普通文件，不解压、不链接。按下表准备同一目录下的两份 Node 归档；单架构冒烟只需要相应一列。
 
 | 上游 | Apple 芯片 | Intel |
@@ -120,6 +124,8 @@ pnpm release:channel receipt --generation "$STABLE_GENERATION"
 ```sh
 pnpm --filter @yefengr/pi-air prepack
 pnpm --filter @pi-air/relay build
+node scripts/test/channel-mac-identity.mjs "$NODE_ARCHIVES"
+node scripts/test/channel-mac-native-smoke.mjs
 node scripts/test/channel-mac-smoke.mjs arm64 "$NODE_ARCHIVES/arm64.tar.xz"
 node scripts/test/channel-mac-smoke.mjs x64 "$NODE_ARCHIVES/x64.tar.xz"
 ```

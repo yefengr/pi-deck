@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { CLI, NODE, cliScript, fileSummary } from '../lib/channel-mac-format.mjs';
+import { EXECUTABLE } from '../lib/channel-mac-launcher.mjs';
+import { CLI, NODE, INSTALL_FILES, cliScript, fileSummary } from '../lib/channel-mac-format.mjs';
 
 export const LABEL = 'com.pi-air.host';
 export const PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
@@ -66,9 +67,11 @@ ${args.map(arg => `    <string>${xml(arg)}</string>`).join('\n')}
 export async function managedIndex(app, build, data, channel, extra = []) {
   const core = { schema: 1, site: 'https://air.yefengr.cn', build, data, arch: process.arch };
   await put(join(app, 'host/package.json'), { name: PACKAGE, piAirBuild: build, ...(data === 2 ? { piAirDataFormat: 2 } : {}) });
-  const rows = [NODE, CLI, 'host/package.json'].map(key => [key, key === NODE, fileSummary(join(app, key)).sha256]);
+  const rows = [NODE, CLI, `host/${WORKER}`, 'host/package.json'].map(key => [key, key === NODE, fileSummary(join(app, key)).sha256]);
   const index = join(app, 'files.json');
-  await put(index, { core, app: [...rows, ...extra], installer: [] });
+  const installer = INSTALL_FILES.filter(name => !name.endsWith('-launcher.mjs') && (data === 2 || !/mac-(search|fetch)/u.test(name)))
+    .map(name => [name, '1'.repeat(64)]);
+  await put(index, { core, app: [...rows, ...extra], installer });
   const manifest = { ...core, channel, files: fileSummary(index).sha256 };
   await put(join(app, 'manifest.json'), manifest);
   return manifest;
@@ -132,7 +135,9 @@ export async function fixture(t, kind = 'new', data = kind === 'new' ? 2 : 1) {
       assert.equal(args[0], 'print');
       if (args[1] === `gui/${ctx.uid}` && f.domain) return 'fixture domain';
       if (args[1] === `gui/${ctx.uid}/${LABEL}` && f.running) {
-        return `${args[1]} = {\r\n\tpath = ${f.jobPath ?? ctx.plist}\r\n\tstate = running\r\n${f.noPid ? '' : `\tpid = ${LIVE_PID}\r\n`}}`;
+        const program = f.program ?? join(app, EXECUTABLE);
+        return `${args[1]} = {\r\n\tpath = ${f.jobPath ?? ctx.plist}\r\n\tstate = running\r\n` +
+          `\tprogram = ${program}\n\targuments = {\n\t\t${program}\n\t}\n${f.noPid ? '' : `\tpid = ${LIVE_PID}\r\n`}}`;
       }
       throw Object.assign(new Error(`${home} secret process error`), { code: f.launchExit });
     }

@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, cp, lstat, mkdir, mkdtemp, readFile, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, lstat, mkdir, mkdtemp, readFile, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { installMac } from '../channel-install.mjs';
 import { CLI, INSTALL_FILES, NODE, NODE_VERSION, SEARCH_LICENSES, SEARCH_TOOLS, SITE, WORKER, fileSummary, indexFiles } from '../lib/channel-mac-format.mjs';
 import { hasTransaction, resumeMac, switchMac } from '../lib/channel-mac-switch.mjs';
+import { APP_MEMBERS, EXECUTABLE, LAUNCHER } from '../lib/channel-mac-launcher.mjs';
 import { inspectTarget } from '../lib/channel-mac-target.mjs';
 import { fixture, LIVE_PID, LSOF, PACKAGE, PATH, managedIndex, plistText, put } from './channel-mac-fixture.mjs';
 
@@ -28,7 +29,8 @@ async function installation(t, kind = 'managed', build = 3, bundleCandidate = fa
     await put(join(dir, name), `fixture ${name}`);
     return [name, fileSummary(join(dir, name)).sha256];
   }));
-  await put(index, { core, app: indexFiles(source), installer });
+  for (const [path, executable] of APP_MEMBERS) await put(join(source, path), path, executable ? 0o700 : 0o600);
+  await put(index, { core: { ...core, launcher: LAUNCHER }, app: indexFiles(source), installer });
   const manifest = { ...core, channel: 'preview', files: fileSummary(index).sha256 };
   await put(join(source, 'manifest.json'), manifest);
   const run = ctx.run;
@@ -39,6 +41,12 @@ async function installation(t, kind = 'managed', build = 3, bundleCandidate = fa
   f.record = async () => JSON.parse(await readFile(f.journal, 'utf8'));
   f.running = kind !== 'new';
   Object.assign(ctx.runtime, { tty: true, uid: ctx.uid, home: () => ctx.home, node: join(source, NODE), version: `v${NODE_VERSION}` });
+  f.registrations = [];
+  ctx.runtime.socketStat = path => {
+    assert.equal(path, join(ctx.root, 'air.sock'));
+    return f.running && !f.socketMissing ? { uid: ctx.uid, isSocket: () => true } : undefined;
+  };
+  ctx.runtime.verifySignature = () => { if (f.badSignature) throw new Error('invalid signature'); };
   ctx.runtime.run = async (file, args, options) => {
     assert.equal(options.env.PATH, PATH);
     if (options.env.HOME === ctx.home) {
@@ -47,6 +55,7 @@ async function installation(t, kind = 'managed', build = 3, bundleCandidate = fa
     }
     const staging = dirname(options.env.HOME);
     assert.ok(staging.startsWith(join(ctx.home, '.pi-air-install-')));
+    if (file === '/usr/bin/codesign') { assert.equal(args.at(-1), join(staging, 'next/app', NODE)); return ''; }
     assert.equal(file, join(staging, 'next/app', NODE));
     if (f.brokenImport && args.includes(f.brokenImport)) throw new Error('import failed');
     if (args.includes('--help')) { events.push('prepared'); return 'pi-air --help'; }
@@ -61,6 +70,12 @@ async function installation(t, kind = 'managed', build = 3, bundleCandidate = fa
   };
   ctx.runtime.sleep = () => {};
   ctx.run = async (file, args) => {
+    if (file === join(app, EXECUTABLE)) {
+      assert.deepEqual(args, ['--register']);
+      f.registrations.push({ running: f.running, events: [...events], build: JSON.parse(await readFile(join(app, 'manifest.json'))).build });
+      await f.onRegistration?.();
+      return '';
+    }
     if (file === '/usr/bin/ditto') {
       assert.deepEqual(args.slice(0, 3), ['--extattr', '--qtn', source]);
       await cp(source, args[3], { recursive: true });
@@ -95,7 +110,7 @@ async function installation(t, kind = 'managed', build = 3, bundleCandidate = fa
       if (f.failSetup === 'before') throw new Error('install');
       f.args = ['/usr/bin/env', '-i', `HOME=${ctx.home}`, `PATH=${PATH}`, file, '--no-warnings', args[1], 'run',
         '--data-dir', ctx.root, '--agent-dir', ctx.agent, ...route];
-      await put(ctx.plist, plistText(ctx, f.args));
+      await put(ctx.plist, plistText(ctx, [join(app, EXECUTABLE)]));
       await f.onRegistered?.();
       if (f.failSetup === 'after') throw new Error('install');
       return '{"installed":true}';
@@ -142,6 +157,113 @@ async function installation(t, kind = 'managed', build = 3, bundleCandidate = fa
   return Object.assign(f, { events, manifest, scratch, source, logs, install, link: join(ctx.home, '.local/bin/pi-air'),
     perform: () => switchMac(ctx, scratch, source, manifest, prior) });
 }
+
+async function nativePrior(t) {
+  const f = await installation(t, 'managed', 39, false, 2);
+  const index = join(f.app, 'files.json');
+  const old = JSON.parse(await readFile(index));
+  const next = JSON.parse(await readFile(join(f.source, 'files.json')));
+  old.core.launcher = LAUNCHER;
+  old.installer = next.installer;
+  for (const [name, executable] of APP_MEMBERS) {
+    await put(join(f.app, name), `old ${name}`, executable ? 0o700 : 0o600);
+    old.app.push([name, executable, fileSummary(join(f.app, name)).sha256]);
+  }
+  await put(index, old);
+  await put(join(f.app, 'manifest.json'), { ...old.core, launcher: undefined, channel: 'stable', files: fileSummary(index).sha256 });
+  await f.writePlist(plistText(f.ctx, [join(f.app, EXECUTABLE)]));
+  return f;
+}
+
+test('原生 2 → 原生 2：旧 plist 与实际 Node 分别取证；只在最终位置登记，重开不启停', async t => {
+  const f = await nativePrior(t);
+  const entry = join(f.app, EXECUTABLE);
+  f.hostCommand = `${entry} --register`;
+  await assert.rejects(f.install(), /LaunchAgent/u);
+  f.hostCommand = entry;
+  await assert.rejects(f.install(), /LaunchAgent/u);
+  f.hostCommand = undefined;
+  f.program = f.node;
+  await assert.rejects(f.install(), /LaunchAgent/u);
+  f.program = entry;
+  await f.writePlist(plistText(f.ctx, f.args));
+  await assert.rejects(f.install());
+  await f.writePlist(plistText(f.ctx, [entry]));
+  assert.deepEqual(f.events, []);
+  await f.install();
+  assert.deepEqual(f.registrations, [{ running: false, events: ['prepared', 'stop'], build: 39 }]);
+  assert.deepEqual(f.migrations, []);
+  const events = [...f.events];
+  f.running = false;
+  await f.install();
+  assert.equal(f.registrations.length, 2);
+  assert.deepEqual(f.events, events);
+  assert.equal(f.running, false);
+});
+
+test('登记冲突：setup 前不迁移，原生旧包复位重登，旧直启不登记', async t => {
+  for (const native of [true, false]) {
+    const f = native ? await nativePrior(t) : await installation(t);
+    const old = await readFile(f.ctx.plist);
+    f.onRegistration = () => { if (f.registrations.length === 1) throw new Error('conflict'); };
+    await assert.rejects(f.install(), /无法登记.*已恢复旧程序入口/u);
+    assert.deepEqual(await readFile(f.ctx.plist), old);
+    assert.deepEqual(f.registrations.map(row => row.build), native ? [39, 38] : [3]);
+    assert.deepEqual(f.events, ['prepared', 'stop']);
+    assert.equal(hasTransaction(f.ctx), false);
+  }
+});
+
+test('原生旧包恢复移动一半：按实际位置核对旧程序，按原位置认领 plist，恢复后才重登', async t => {
+  const f = await nativePrior(t);
+  const original = await readFile(f.ctx.plist);
+  f.failSetup = 'before';
+  f.onRegistration = () => mkdir(f.ctx.serviceLock);
+  await assert.rejects(f.install(), /尚未确认/u);
+  await rm(f.ctx.serviceLock, { recursive: true });
+  f.onRegistration = undefined;
+  assert.equal((await f.record()).phase, 'setup');
+  await rename(f.app, join(f.transaction, 'cancelled-app'));
+  await rename(f.ctx.command, join(f.transaction, 'cancelled-cli'));
+  await rename(join(f.transaction, 'previous-app'), f.app);
+  const plist = join(f.transaction, 'previous.plist');
+  await put(plist, plistText(f.ctx, f.args));
+  await assert.rejects(f.install());
+  assert.equal(existsSync(f.ctx.command), false);
+  assert.deepEqual(f.registrations.map(row => row.build), [39]);
+  await writeFile(plist, original);
+  await assert.rejects(f.install(), /已恢复旧程序入口/u);
+  assert.deepEqual(await readFile(f.ctx.plist), original);
+  assert.deepEqual(f.registrations.map(row => row.build), [39, 38]);
+  assert.equal(f.running, false);
+  assert.equal(hasTransaction(f.ctx), false);
+});
+
+test('候选应用签名异常时不停止原服务，不登记也不写切换事务', async t => {
+  const f = await installation(t);
+  f.badSignature = true;
+  await assert.rejects(f.install(), /未切换程序/u);
+  assert.deepEqual(f.events, []);
+  assert.deepEqual(f.registrations, []);
+  assert.equal(f.running, true);
+  assert.equal(hasTransaction(f.ctx), false);
+});
+
+test('已启动但 socket 未就绪不查离线 status，starting 登记冲突保留，重入仅验活', async t => {
+  const f = await nativePrior(t);
+  f.socketMissing = true;
+  await assert.rejects(f.install(), /尚未确认/u);
+  assert.equal((await f.record()).phase, 'starting');
+  assert.deepEqual(f.events, ['prepared', 'stop', 'install', 'start']);
+  f.socketMissing = false;
+  f.onRegistration = () => { throw new Error('conflict'); };
+  await assert.rejects(f.install(), /无法登记/u);
+  assert.equal((await f.record()).phase, 'starting');
+  f.onRegistration = undefined;
+  await f.install();
+  assert.deepEqual(f.events, ['prepared', 'stop', 'install', 'start', 'health']);
+  assert.deepEqual(f.registrations.map(row => row.running), [false, true, true]);
+});
 
 for (const kind of ['new', 'rc2', 'managed']) {
   test(`${kind} 仅在切换确认后建立快捷命令，同构建保留或补齐链接，不再停启服务`, async t => {

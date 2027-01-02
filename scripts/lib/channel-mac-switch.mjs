@@ -5,10 +5,11 @@ import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { must } from './air-mac.mjs';
 import { CLI, cliScript, NODE, verifyApp } from './channel-mac-format.mjs';
+import { EXECUTABLE, LAUNCHER } from './channel-mac-launcher.mjs';
 import { probeMac } from './channel-mac-probe.mjs';
 import { placeSearch, prepareSearch } from './channel-mac-search.mjs';
 import { assertLiveFormat, assertPreviousData, assertPreviousEntries, assertRecoveryIdle, assertStopped, identity,
-  inspectTarget, installedManifest } from './channel-mac-target.mjs';
+  inspectTarget, installedProgram } from './channel-mac-target.mjs';
 import { HostReleaseError } from './release-host.mjs';
 
 const CHANGED = '安装归属或文件已变化，保留现场，请人工核对';
@@ -101,11 +102,11 @@ async function prepare(ctx, scratch, source, manifest, prior) {
   mkdirSync(join(next, 'bin'), { mode: 0o700 });
   // 保留下载来源及隔离属性；授权由用户通过系统对话框完成。
   await ctx.run('/usr/bin/ditto', ['--extattr', '--qtn', source, app]);
-  verifyApp(app, manifest);
+  verifyApp(app, manifest, false, ctx.runtime);
   chmodSync(app, 0o700);
   for (const file of ['manifest.json', 'files.json']) chmodSync(join(app, file), 0o600);
   privateDir(ctx, app);
-  must(isDeepStrictEqual(installedManifest(ctx, app), manifest), FORMAT);
+  must(isDeepStrictEqual(installedProgram(ctx, app), { manifest, launcher: LAUNCHER }), FORMAT);
   await probeMac(app, manifest.arch, scratch, ctx.runtime);
   const command = join(next, 'bin/pi-air');
   writeFileSync(command, cliScript(ctx.productRoot), { flag: 'wx', mode: 0o700 });
@@ -159,6 +160,7 @@ async function restore(ctx, record) {
   const installed = stat(previous) && ino(ctx.plist);
   if (installed) {
     owned(ctx, record);
+    checkCandidate(ctx, record.manifest);
     const service = await cliAt(ctx, appAt(ctx))('service', 'status');
     must(service.installed === true && service.loaded === false, PENDING);
     await assertRecoveryIdle(ctx, record);
@@ -168,8 +170,8 @@ async function restore(ctx, record) {
   const savedCli = join(dir, 'previous-cli');
   const app = previousApp(ctx, record);
   const command = oldCommand(ctx, record);
-  assertPreviousData(ctx, record, stat(saved) ? saved : app);
-  const target = record.kind === 'managed' ? { kind: 'managed', node: join(app, NODE), entry: join(app, CLI) } :
+  const launcher = assertPreviousData(ctx, record, stat(saved) ? saved : app);
+  const target = record.kind === 'managed' ? { kind: 'managed', launcher, node: join(app, NODE), entry: join(app, CLI) } :
     { kind: 'rc2', node: join(dirname(command), 'node'), entry: join(app, 'dist/packed/cli/main.js') };
   assertPreviousEntries(ctx, record, target, stat(savedCli) ? savedCli : command, stat(previous) ? previous : ctx.plist);
   if (stat(previous)) {
@@ -187,26 +189,52 @@ async function restore(ctx, record) {
     ino(ctx.plist) === record.oldPlist && ino(old.command) === record.oldCli &&
     ino(previousApp(ctx, record)) === record.oldApp, PENDING);
   await assertStopped(ctx, old);
+  if (launcher === LAUNCHER) await register(ctx, old.manifest);
   rmSync(dir, { recursive: true });
+}
+
+function checkCandidate(ctx, manifest) {
+  must(isDeepStrictEqual(installedProgram(ctx, appAt(ctx)), { manifest, launcher: LAUNCHER }), CHANGED);
+}
+
+// 不接受调用方指定应用路径。仅在正式位置运行固定登记动作，不以成功登记代替启动或验活。
+async function register(ctx, manifest) {
+  checkCandidate(ctx, manifest);
+  try { await ctx.run(join(appAt(ctx), EXECUTABLE), ['--register']); }
+  catch { throw new HostReleaseError('无法登记 Pi Air Host。请核对系统拦截及同名应用副本，解决冲突后用原包重试。'); }
+  checkCandidate(ctx, manifest);
 }
 
 async function setup(ctx, record) {
   owned(ctx, record);
   await assertRecoveryIdle(ctx, record);
+  await register(ctx, record.manifest);
+  owned(ctx, record);
+  await assertRecoveryIdle(ctx, record);
   const cli = cliAt(ctx, appAt(ctx));
   must((await cli('service', 'install', '--managed-manifest', join(appAt(ctx), 'manifest.json'))).installed === true,
     '未确认注册常驻服务');
+  const installed = await inspectTarget(ctx);
+  must(!installed.loaded && installed.launcher === LAUNCHER && isDeepStrictEqual(installed.manifest, record.manifest), PENDING);
+  owned(ctx, record);
+  await assertRecoveryIdle(ctx, record);
   save(ctx, record, 'starting');
 }
 
 // 初次启动和同包重入共用一个门禁。已加载时不迁移、不重复启动，先验收。
-async function forward(ctx, record) {
+async function forward(ctx, record, registered = false) {
   owned(ctx, record);
   const current = await inspectTarget(ctx);
-  must(current.kind === 'managed' && isDeepStrictEqual(current.manifest, record.manifest), PENDING);
+  must(current.kind === 'managed' && current.launcher === LAUNCHER && isDeepStrictEqual(current.manifest, record.manifest), PENDING);
   if (record.kind !== 'new' && record.phase === 'starting') {
-    assertPreviousData(ctx, record, join(transaction(ctx), 'previous-app'));
+    const dir = transaction(ctx);
+    const launcher = assertPreviousData(ctx, record, join(dir, 'previous-app'));
+    const app = previousApp(ctx, record);
+    const target = record.kind === 'managed' ? { kind: 'managed', launcher, node: join(app, NODE), entry: join(app, CLI) } :
+      { kind: 'rc2', node: join(dirname(oldCommand(ctx, record)), 'node'), entry: join(app, 'dist/packed/cli/main.js') };
+    assertPreviousEntries(ctx, record, target, join(dir, 'previous-cli'), join(dir, 'previous.plist'));
   }
+  if (!registered) await register(ctx, record.manifest);
   if (current.loaded) {
     ctx.log?.('后台服务已加载，跳过重复启动。');
     return verify(ctx, record);
@@ -237,7 +265,8 @@ async function verify(ctx, record, notices) {
   owned(ctx, record);
   for (let poll = 0; poll < 30; poll++) {
     const job = await cli('service', 'status');
-    if (job.installed && job.loaded && Number.isSafeInteger(job.pid) && job.pid > 1) {
+    const socket = (ctx.runtime.socketStat ?? stat)(join(ctx.root, 'air.sock'));
+    if (job.installed && job.loaded && Number.isSafeInteger(job.pid) && job.pid > 1 && socket?.isSocket() && socket.uid === ctx.uid) {
       const status = await cli('status').catch(() => null);
       if (status?.host_running === true) {
         must(status.host_build === record.manifest.build && status.state_format === 2, PENDING);
@@ -245,7 +274,9 @@ async function verify(ctx, record, notices) {
         const doctor = await cli('doctor');
         must(['identity_ok', 'node_ok', 'node_path_ok', 'sdk_ok', 'sh_ok'].every(key => doctor[key] === true), PENDING);
         const after = await cli('service', 'status');
-        must(after.installed === true && after.loaded === true && after.pid === job.pid, PENDING);
+        const live = await inspectTarget(ctx, { afterStart: true });
+        must(after.installed === true && after.loaded === true && after.pid === job.pid && live.pid === job.pid &&
+          live.launcher === LAUNCHER && isDeepStrictEqual(live.manifest, record.manifest), PENDING);
         owned(ctx, record);
         notices ??= placeSearch(ctx, transaction(ctx), record);
         save(ctx, record, 'done');
@@ -270,6 +301,8 @@ export async function checkSamePackage(ctx, prior) {
     must(isDeepStrictEqual(prior, await inspectTarget(ctx)), CHANGED);
   }
   must(identity(ctx) === original, CHANGED);
+  await register(ctx, prior.manifest);
+  must(identity(ctx) === original && isDeepStrictEqual(prior, await inspectTarget(ctx)), CHANGED);
   return original;
 }
 
@@ -282,12 +315,12 @@ export async function resumeMac(ctx, manifest) {
       return { restored: true };
     }
     owned(ctx, record);
-    verifyApp(appAt(ctx), manifest);
+    verifyApp(appAt(ctx), manifest, false, ctx.runtime);
     await setup(ctx, record);
-  } else {
-    owned(ctx, record);
-    verifyApp(appAt(ctx), manifest);
+    return forward(ctx, record, true);
   }
+  owned(ctx, record);
+  verifyApp(appAt(ctx), manifest, false, ctx.runtime);
   return forward(ctx, record);
 }
 
@@ -313,10 +346,11 @@ export async function switchMac(ctx, scratch, source, manifest, prior) {
     swap(ctx, record);
     save(ctx, record, 'setup');
     await setup(ctx, record);
-  } catch {
-    if (record.phase === 'starting' || record.kind === 'new') throw new HostReleaseError(PENDING);
+  } catch (error) {
+    const reason = error instanceof HostReleaseError ? `${error.message} ` : '';
+    if (record.phase === 'starting' || record.kind === 'new') throw new HostReleaseError(reason + PENDING);
     try { await restore(ctx, record); } catch { throw new HostReleaseError(PENDING); }
-    throw new HostReleaseError('已恢复旧程序入口，本次升级未完成。服务仍停机，核对后可用原 CLI 启动。');
+    throw new HostReleaseError(`${reason}已恢复旧程序入口，本次升级未完成。服务仍停机，核对后可用原 CLI 启动。`);
   }
-  return forward(ctx, record);
+  return forward(ctx, record, true);
 }

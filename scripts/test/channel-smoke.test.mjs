@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileSummary, NODE } from '../lib/channel-mac-format.mjs';
+import { INFO } from '../lib/channel-mac-launcher.mjs';
 import { smokePromotion } from '../lib/channel-smoke.mjs';
 import { alternate, buildFixture, fakeMac, fixture, put, routeHooks } from './channel-smoke-fixture.mjs';
 
-for (const format of ['current', 'rc9', 'rc3']) {
+for (const format of ['native', 'current', 'rc10', 'rc9', 'rc3']) {
   test(`实际双架构 ZIP 与核心还原，${format} 仅本机架构在隔离目录使用候选选路`, async t => {
     const f = fixture(t);
     const input = buildFixture(f, format);
@@ -64,6 +65,20 @@ test('非本机架构也须核对核心、Mach-O、索引、清单、文件权�
     alter(input);
     await assert.rejects(smokePromotion(input, adapter), /双架构/u);
   }
+  assert.deepEqual(adapter.calls, []);
+  assert.equal(existsSync(f.marker), false);
+});
+
+test('M8 还原实物后验签，索引、发布包和核心摘要都匹配也不能运行签名失效的原生包', { skip: process.platform !== 'darwin' && '真实 codesign' }, async t => {
+  const f = fixture(t);
+  const input = buildFixture(f, 'native', ({ cwd, app }) => {
+    const file = join(cwd, 'app', INFO);
+    const text = readFileSync(file, 'utf8');
+    writeFileSync(file, text.replace('</dict>', '<key>FixtureChange</key><true/>\n</dict>'));
+    app.find(([name]) => name === INFO)[2] = fileSummary(file).sha256;
+  });
+  const adapter = fakeMac(f);
+  await assert.rejects(smokePromotion(input, adapter), /双架构/u);
   assert.deepEqual(adapter.calls, []);
   assert.equal(existsSync(f.marker), false);
 });

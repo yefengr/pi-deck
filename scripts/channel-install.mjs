@@ -73,7 +73,7 @@ async function runInstall({ args, runtime, dir, log, step }) {
   const ctx = targetContext(runtime, dir);
   Object.assign(ctx, { log, step });
   const source = join(dir, 'app');
-  const manifest = verifyApp(source, undefined, true);
+  const manifest = verifyApp(source, undefined, true, runtime);
   const arm = (await ctx.run('/usr/sbin/sysctl', ['-in', 'hw.optional.arm64'])).trim();
   must(['0', '1', ''].includes(arm) && manifest.arch === (arm === '1' ? 'arm64' : 'x64'), '请选择匹配这台 Mac 芯片的离线包');
   await withInstallLock(ctx, async () => {
@@ -95,7 +95,7 @@ async function runInstall({ args, runtime, dir, log, step }) {
       log('本次将把 Host 数据格式从 1 单向升级到 2，升级后不能换回格式 1 的旧 Host。请勿用旧登记覆盖现有数据。');
     }
     if (prior?.kind === 'managed' && isDeepStrictEqual(prior.manifest, manifest)) {
-      verifyApp(join(ctx.productRoot, 'app'), manifest);
+      verifyApp(join(ctx.productRoot, 'app'), manifest, false, runtime);
       const original = await checkSamePackage(ctx, prior);
       log(`当前渠道与构建已安装，无需更换程序。后台服务${prior.loaded ? '已加载' : '未加载'}，保持原状。`);
       step(2);

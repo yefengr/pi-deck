@@ -45,6 +45,12 @@ Mac 离线包在 `app/host/licenses/search/` 保留搜索工具许可，不包�
 
 **Host 存储格式。** 渠道 `host.data` 与私有 `state.json.format` 均升至 2，分别用于安装和本机启动门禁，不改变身份文件版本、配对、授权、原生会话或附件 marker。状态检查不自动迁移。升级在停稳、核验身份及独占持锁后，持久记账并备份原登记，再原子写入格式 2；中断时核对本次事务和正式登记的实际字节，不用旧备份覆盖当前数据。渠道从 `starting` 起只向前恢复；非渠道自动换包不迁移。旧 CLI 不能打开新格式，回退仅限同格式、能读当前记录且协议配套的版本。操作见[渠道安装与中断恢复](DEPLOYMENT.md#host-数据格式-2渠道安装与中断恢复)和[非渠道维护](DEPLOYMENT.md#非渠道-host-数据格式维护)。新旧附件仍按正式分支绑定投影；识别为附件但绑定无法验证时只显示不可用，不回传可能含宿主路径的原生正文。
 
+### macOS 渠道服务的应用身份
+
+受管安装沿用唯一的 `gui/<uid>/com.pi-air.host` 作业。新布局的 `ProgramArguments` 仅含 `~/.pi-air/app/runtime/Pi Air Host.app/Contents/MacOS/PiAirHost` 的绝对路径。Swift 入口校验实际账户、自身位置与签名、正式 plist、已加载作业及 PID，再以同 PID `execve` 官方原签 Node，只显式传 HOME 和系统 PATH。Node、清单、固定 CLI、独立 Worker、SDK 和数据均在 `.app` 外。守护、退出期限和进程组归属不变。安装器与 Host 分别比对磁盘模板和运行中的 Node 命令；不靠 label、文件名或父 PID 单独认领服务。
+
+入口另有仅登记动作 `--register`，只在最终路径刷新 Launch Services 并按 ID 回查，不运行 Node。应用登记不等于登录时启动、设备授权或 TCC 文件权限；用户自行决定，安装器不读写 TCC。文件访问的责任主体以实际系统请求为准。手动 CLI、固定 Relay 和 M8 隔离直启不经该入口。构建、历史原件和故障恢复见[部署说明](DEPLOYMENT.md#多版本-mac-离线包隔离验收)。
+
 ### 多版本站点与连接归属
 
 多版本模式使用单一同源入口。站点按代次发布 `/releases/catalog.json`，记录渠道产品版本与各组件构建的对应关系。`@pi-air/protocol/release` 负责目录校验和选路。安装包由公开源码仓库的 GitHub Releases 托管。`downloads` 将 Host 构建和渠道绑定到首次承载两架构 ZIP 的产品版本、源码提交及文件摘要和大小。协议层按受信仓库和承载版本派生文件名、Tag 与直链，不从目录接受任意 URL。新版核心通过 `files.json` 内的安装器模块条目标识，封装时在 ZIP 根目录增加仅供显示的 `host-release.json`，由整包摘要覆盖，不拷入 app，也不参与受管身份与兼容判断。站点不保存安装包、GitHub 凭据或电脑配对信息，不按渠道复制设备注册表。相同 Relay 构建复用同一个实例；不同构建之间不转发。RC.2 的根地址服务在迁移时独立保留，协议不混用。

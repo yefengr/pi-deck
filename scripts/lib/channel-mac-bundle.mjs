@@ -6,7 +6,10 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { must, SYSTEM_PATH } from './air-mac.mjs';
 import { CURRENT_DATA, fileSummary, hasReleaseMetadata, HOST_PACKAGE, indexFiles, INSTALL_FILES, NODE, NODE_VERSION,
-  SEARCH_LICENSES, SITE, validateCore, validateIndex, validateRelease } from './channel-mac-format.mjs';
+  SEARCH_LICENSES, SITE, coreFromIndex, validateRelease } from './channel-mac-format.mjs';
+import { verifyMacArchive } from './channel-mac-archive.mjs';
+import { buildLauncher } from './channel-mac-native.mjs';
+import { APP_MEMBERS, LAUNCHER, verifyLauncher } from './channel-mac-launcher.mjs';
 import { probeMac } from './channel-mac-probe.mjs';
 
 // https://nodejs.org/dist/v24.22.3/SHASUMS256.txt，锁定 .tar.xz，不在安装时下载。
@@ -73,7 +76,10 @@ export async function buildMacCore({ build, arch, runtime, output }) {
       copyFileSync(join(REPO, 'scripts/channel-install-licenses', path.slice('host/licenses/'.length)), dest, constants.COPYFILE_EXCL);
       chmodSync(dest, 0o600);
     }
+    buildLauncher(app, arch, scratch);
     const files = indexFiles(app);
+    const core = { schema: 1, site: SITE, build, data: metadata.piAirDataFormat, arch, launcher: LAUNCHER };
+    verifyLauncher(app, { core, app: files });
     await probeMac(app, arch, scratch);
     const installer = INSTALL_FILES.map(name => {
       const file = join(folder, name);
@@ -81,12 +87,11 @@ export async function buildMacCore({ build, arch, runtime, output }) {
       chmodSync(file, name === 'install.command' ? 0o700 : 0o600);
       return [name, fileSummary(file).sha256];
     });
-    const core = { schema: 1, site: SITE, build, data: metadata.piAirDataFormat, arch };
     const index = join(app, 'files.json');
     writeFileSync(index, JSON.stringify({ core, app: files, installer }), { mode: 0o600, flag: 'wx' });
     const names = [...INSTALL_FILES, 'app/files.json'];
     for (const [name, executable] of files) {
-      chmodSync(join(app, name), executable ? 0o700 : 0o600);
+      if (!APP_MEMBERS.has(name)) chmodSync(join(app, name), executable ? 0o700 : 0o600);
       names.push(`app/${name}`);
     }
     for (const name of names) utimesSync(join(folder, name), STAMP, STAMP);
@@ -111,8 +116,8 @@ export function wrapMacCore({ source, expected, build, data, arch, channel, vers
     const index = JSON.parse(bytes);
     const { core } = index;
     must(core?.build === build && core?.arch === arch && core?.data === data, '目录构建、架构或数据格式与核心不符');
-    const manifest = { ...validateCore({ ...core, files }), channel };
-    validateIndex(index, manifest);
+    const manifest = { ...coreFromIndex(index, files), channel };
+    verifyMacArchive(target, index);
     const release = validateRelease({ version, channel, build, arch }, manifest, version);
     mkdirSync(join(scratch, 'app'), { mode: 0o700 });
     const additions = [['app/manifest.json', manifest]];

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readdirSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { must } from './air-mac.mjs';
+import { APP_MEMBERS, LAUNCHER, verifyLauncher } from './channel-mac-launcher.mjs';
 
 export const SITE = 'https://air.yefengr.cn';
 export const NODE = 'runtime/bin/node';
@@ -17,10 +18,11 @@ export const SEARCH_TOOLS = [
 ];
 export const SEARCH_LICENSES = SEARCH_TOOLS.flatMap(({ name, licenses }) =>
   licenses.map(file => `host/licenses/search/${name}/${file}`));
+const LAUNCHER_MODULE = 'lib/channel-mac-launcher.mjs';
 const SEARCH_MODULE = 'lib/channel-mac-search.mjs';
 export const INSTALL_FILES = [
   'README.md', 'install.command', 'channel-install.mjs', 'lib/air-mac.mjs', 'lib/release-host.mjs',
-  SEARCH_MODULE, 'lib/channel-mac-fetch.mjs',
+  LAUNCHER_MODULE, SEARCH_MODULE, 'lib/channel-mac-fetch.mjs',
   'lib/channel-mac-format.mjs', 'lib/channel-mac-target.mjs', 'lib/channel-mac-probe.mjs', 'lib/channel-mac-switch.mjs',
 ].sort();
 const BAD = '离线包文件、站点、架构或摘要不符。请核对原 ZIP 来源和 SHA-256，重新解压到空目录。';
@@ -81,10 +83,42 @@ export function readManifest(app) {
   });
 }
 
+export function installerFiles(index) {
+  if (index.core.launcher === LAUNCHER) return INSTALL_FILES;
+  return INSTALL_FILES.filter(name => name !== LAUNCHER_MODULE && (hasReleaseMetadata(index) ||
+    ![SEARCH_MODULE, 'lib/channel-mac-fetch.mjs'].includes(name)));
+}
+
+// launcher 只属于索引。七字段清单的摘要已绑定索引，不把新字段扩散到渠道目录或线上协议。
+export function coreFromIndex(index, files) {
+  const { schema, site, build, data, arch } = index?.core ?? {};
+  const core = validateCore({ schema, site, build, data, arch, files });
+  validateIndex(index, core);
+  return core;
+}
+
 export function validateIndex(index, { schema, site, build, data, arch }) {
-  const core = { schema, site, build, data, arch };
-  must(keys(index, 'app,core,installer') && keys(index.core, 'arch,build,data,schema,site') &&
-    Object.entries(core).every(([k, v]) => index.core[k] === v) && Array.isArray(index.app) && Array.isArray(index.installer), BAD);
+  const native = index?.core?.launcher === LAUNCHER;
+  const fields = native ? 'arch,build,data,launcher,schema,site' : 'arch,build,data,schema,site';
+  must(keys(index, 'app,core,installer') && keys(index.core, fields) && (!native || data === CURRENT_DATA) &&
+    Object.entries({ schema, site, build, data, arch }).every(([k, v]) => index.core[k] === v) &&
+    Array.isArray(index.app) && Array.isArray(index.installer) && (data === 1 || hasReleaseMetadata(index)), BAD);
+  const names = installerFiles(index);
+  must(index.installer.length === names.length && index.installer.every((row, i) =>
+    Array.isArray(row) && row.length === 2 && row[0] === names[i] && digest(row[1])), BAD);
+  const seen = new Set();
+  for (const row of index.app) {
+    must(Array.isArray(row) && row.length === 3 && typeof row[0] === 'string' && typeof row[1] === 'boolean' && digest(row[2]), BAD);
+    const [name, executable] = row;
+    const key = name.normalize('NFC').toLowerCase();
+    must(!seen.has(key) && !/[\\:\p{Cc}\p{Cf}]/u.test(name) && name.split('/').every(part => part && part !== '.' && part !== '..'), BAD);
+    seen.add(key);
+    if (!name.startsWith('host/') && name !== NODE && name !== 'runtime/LICENSE') {
+      must(native ? APP_MEMBERS.get(name) === executable : SEARCH_TOOLS.some(tool => name === `runtime/search/${tool.name}/${tool.name}` && executable ||
+        tool.licenses.some(file => name === `runtime/search/${tool.name}/${file}` && !executable)), BAD);
+    }
+  }
+  if (native) must([...APP_MEMBERS.keys()].every(name => seen.has(name.toLowerCase())), BAD);
   return index;
 }
 
@@ -104,7 +138,7 @@ export function verifyPackagedHost(bytes, index) {
   let pkg;
   try { pkg = JSON.parse(bytes); }
   catch { throw new Error(message); }
-  must(pkg?.name === '@yefengr/pi-air' && pkg.piAirBuild === index.core.build && pkg.piAirDataFormat === CURRENT_DATA, message);
+  must(pkg?.name === '@yefengr/pi-air' && pkg.piAirBuild === index.core.build && (pkg.piAirDataFormat === index.core.data || (index.core.data === 1 && pkg.piAirDataFormat === undefined)), message);
 }
 
 // 外层显示信息不参与已安装程序的归属判断；旧核心的安装器不接受多余文件。
@@ -158,13 +192,15 @@ export function indexFiles(app) {
   return files.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
 }
 
-export function verifyApp(app, expected, bundle = false) {
+export function verifyApp(app, expected, bundle = false, runtime) {
   const manifest = readManifest(app);
   must(!expected || Object.entries(expected).every(([k, v]) => manifest[k] === v), BAD);
   if (bundle) must(manifest.data === CURRENT_DATA, '待安装包数据格式不兼容，请使用新版 Pi Air Host 安装包。');
   const index = readVerifiedIndex(app, manifest);
+  if (bundle) must(index.core.launcher === LAUNCHER, '待安装包缺少正式应用入口，请使用新版 Pi Air Host 安装包。');
   must(JSON.stringify(index.app) === JSON.stringify(indexFiles(app)), BAD);
-  if (manifest.data === CURRENT_DATA) {
+  verifyLauncher(app, index, runtime);
+  {
     const pkg = readRegular(join(app, HOST_PACKAGE), (fd, info) => {
       must(info.size <= MAX_PACKAGE_JSON, BAD);
       return readFileSync(fd);

@@ -9,8 +9,9 @@ import test from 'node:test';
 import { downloadUrl } from '../../packages/protocol/dist/release/index.js';
 import { prepareDownloads, verifyDownloads, verifyLegacyLinks } from '../lib/channel-downloads.mjs';
 import { wrapMacCore } from '../lib/channel-mac-bundle.mjs';
-import { fileSummary, SITE } from '../lib/channel-mac-format.mjs';
+import { fileSummary } from '../lib/channel-mac-format.mjs';
 import { assembleChannel, catalogDigest, planChannel } from '../lib/channel-plan.mjs';
+import { writeCoreFixture } from './channel-smoke-fixture.mjs';
 
 const repo = 'yefengr/pi-air';
 const legacyRepo = 'yefengr/pi-deck';
@@ -21,27 +22,22 @@ const digest = 'f'.repeat(64);
 const inputs = { pwa: digest, relay: digest, host: digest };
 const pair = fn => Object.fromEntries(arches.map(arch => [arch, fn(arch)]));
 
-function zipCore(root, arch, { content = 'test-only payload', modern = true, data = 2 } = {}) {
+function zipCore(root, arch, options = {}) {
   const cwd = mkdtempSync(join(root, 'sample-'));
-  mkdirSync(join(cwd, 'app'));
-  const core = { schema: 1, site: SITE, data, build: 1, arch };
-  const installer = modern ? [['lib/channel-mac-search.mjs', digest]] : [];
-  writeFileSync(join(cwd, 'app/files.json'), JSON.stringify({ core, installer, app: [] }));
-  writeFileSync(join(cwd, 'app/bytes'), content);
   const file = join(cwd, 'core.zip');
-  execFileSync('/usr/bin/zip', ['-q', '-X', '-MM', '-6', file, '-@'], { cwd, input: 'app/bytes\napp/files.json\n',
-    env: { HOME: root, PATH: '/usr/bin:/bin:/usr/sbin:/sbin', TZ: 'UTC', LC_ALL: 'C' } });
-  chmodSync(file, 0o600);
-  return file;
+  const { data } = writeCoreFixture(file, arch, { ...options, build: 1 });
+  return { file, data };
 }
 
-function fixture(t, { modern = true, data = 2 } = {}) {
+function fixture(t, { format = 'current' } = {}) {
   const scratch = mkdtempSync(join(realpathSync(tmpdir()), 'channel-downloads-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   const stage = join(scratch, 'stage');
   const coreDir = join(stage, 'cores', '1');
   for (const path of [stage, dirname(coreDir), coreDir]) mkdirSync(path, { mode: 0o700 });
-  const samples = pair(arch => zipCore(scratch, arch, { modern, data }));
+  const cores = pair(arch => zipCore(scratch, arch, { format }));
+  const { data } = cores.arm64;
+  const samples = pair(arch => cores[arch].file);
   const staged = pair(arch => {
     const output = join(coreDir, `${arch}.zip`);
     copyFileSync(samples[arch], output);
@@ -96,7 +92,7 @@ function withoutNetwork() {
 }
 
 test('新建 Host 双架构确定性封装，核心移出 SSH 候选，下载绑定本轮承载版本与 SHA', async t => {
-  const f = fixture(t);
+  const f = fixture(t, { format: 'native' });
   writeFileSync(join(f.stage, 'relay.tar'), 'site payload untouched');
   const { download, files } = await f.prepare(withoutNetwork());
   assert.deepEqual(readdirSync(f.stage), ['relay.tar']);
@@ -129,9 +125,9 @@ test('拒绝额外文件、错构建、链接、非私有目录和错摘要，�
     ['泄露文件权限', f => chmodSync(f.staged.x64, 0o644), /私有普通文件/u],
     ['工作目录在待上传目录内', f => { f.args.scratch = join(f.stage, 'unexpected'); mkdirSync(f.args.scratch, { mode: 0o700 }); }, /不得位于/u],
     ['等长但摘要被篡改', f => {
-      const bytes = readFileSync(f.staged.x64);
+      const bytes = readFileSync(f.staged.arm64);
       bytes[8] ^= 1;
-      writeFileSync(f.staged.x64, bytes);
+      writeFileSync(f.staged.arm64, bytes);
     }, /核心 ZIP 与构建记录不符/u],
   ]) {
     await t.test(name, async inner => {
@@ -145,7 +141,7 @@ test('拒绝额外文件、错构建、链接、非私有目录和错摘要，�
 
 test('同渠道复用不包装、不取包，沿用原承载条目；SSH 候选不得夹带核心', async t => {
   const f = fixture(t);
-  const source = await f.prepare(withoutNetwork());
+  const source = earlierDownload(f);
   const args = follow(f, source, 'preview');
   assert.equal(args.plan.wrapHost, false);
   assert.equal(args.plan.version, '1.0.0-rc.4');
@@ -154,8 +150,10 @@ test('同渠道复用不包装、不取包，沿用原承载条目；SSH 候选�
   await assert.rejects(prepareDownloads(args, withoutNetwork()), /SSH 候选中携带核心/u);
 });
 
-for (const [data, modern] of [[1, false], [1, true], [2, true]]) test(`格式 ${data}${modern ? ' 带显示文件' : ''} 跨渠道校验来源，从精确核心重封`, async t => {
-  const f = fixture(t, { data, modern });
+for (const format of ['rc3', 'rc9', 'rc10', 'current', 'native']) test(`${format} 跨渠道校验来源，从精确核心重封`,
+  async t => {
+  const f = fixture(t, { format });
+  const { data } = f.builds.host;
   const source = earlierDownload(f);
   const args = follow(f, source, 'stable');
   assert.equal(args.plan.components.host.action, 'reuse');
@@ -192,7 +190,7 @@ for (const [data, modern] of [[1, false], [1, true], [2, true]]) test(`格式 ${
 
 test('跨渠道来源拒绝不取包；附件错误或 ZIP 无法恢复原核心则停止并清理', async t => {
   const f = fixture(t);
-  const source = await f.prepare(withoutNetwork());
+  const source = earlierDownload(f);
   const args = follow(f, source, 'stable');
   const before = isolatedOutputs(f);
   const deny = async () => { throw new Error('Tag mismatch'); };
@@ -205,7 +203,7 @@ test('跨渠道来源拒绝不取包；附件错误或 ZIP 无法恢复原核心
   assert.deepEqual(isolatedOutputs(f), before);
 
   // GitHub 外层摘要可以完全相符，但只有精确还原已知核心才允许晋升。
-  const foreign = zipCore(f.scratch, 'x64', { content: 'a different core' });
+  const { file: foreign } = zipCore(f.scratch, 'x64', { content: 'a different core' });
   const wrapped = join(f.scratch, 'foreign.zip');
   const x64 = wrapMacCore({ source: foreign, expected: fileSummary(foreign), channel: 'preview', version: source.download.version, arch: 'x64', build: 1, data: 2, output: wrapped });
   const catalog = { ...args.state.catalog, downloads: [{ ...source.download, x64 }] };
@@ -218,7 +216,7 @@ test('跨渠道来源拒绝不取包；附件错误或 ZIP 无法恢复原核心
 
 test('外层摘要即使相符也拒绝新版显示文件缺失、承载版本错误或链接，禁止跨渠道晋升', async t => {
   const f = fixture(t);
-  const source = await f.prepare(withoutNetwork());
+  const source = earlierDownload(f);
   const args = follow(f, source, 'stable');
   for (const kind of ['missing', 'changed', 'link']) {
     const path = join(f.scratch, `${kind}.zip`);
@@ -240,12 +238,15 @@ test('外层摘要即使相符也拒绝新版显示文件缺失、承载版本�
   }
 });
 
-test('新候选目录不接受格式 1，也不接受目录为 2 但核心仍为 1', async t => {
-  const f = fixture(t, { data: 1 });
+test('新候选拒绝格式 1、目录与核心数据格式冲突及格式 2 旧直启布局', async t => {
+  const f = fixture(t, { format: 'rc10' });
   await assert.rejects(f.prepare(withoutNetwork()), /目录构建的数据格式不受支持/u);
   f.builds.host.data = 2;
   await assert.rejects(f.prepare(withoutNetwork()), /无法封装/u);
   assert.deepEqual(isolatedOutputs(f), []);
+  const old = fixture(t);
+  await assert.rejects(old.prepare(withoutNetwork()), /无法封装/u);
+  assert.deepEqual(isolatedOutputs(old), []);
 });
 
 test('历史目录格式须已知且与 ZIP 内外清单一致，附件摘要相符也不能晋升冲突记录', async t => {
@@ -279,7 +280,7 @@ test('历史目录格式须已知且与 ZIP 内外清单一致，附件摘要相
 
 test('新包装始终、Stable 复用默认核验整包，仅复用可选 Range，两个请求都收口', async t => {
   const f = fixture(t);
-  const source = await f.prepare(withoutNetwork());
+  const source = earlierDownload(f);
   const preview = follow(f, source, 'preview');
   const promoted = stableFixture(f);
   const reused = { ...promoted.plan, version: '1.0.1', sha: next, wrapHost: false };
@@ -321,7 +322,7 @@ test('新包装始终、Stable 复用默认核验整包，仅复用可选 Range�
 
 test('旧链模式保留 Preview 旧文件名双架构 Range，首次 Stable 封装按正式路径核验整包', async t => {
   const f = fixture(t);
-  const preview = await f.prepare(withoutNetwork());
+  const preview = earlierDownload(f);
   const { plan, download, files } = stableFixture(f);
   const old = `https://github.com/${legacyRepo}/releases/download/`;
   const previewCalls = [];
