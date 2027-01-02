@@ -18,14 +18,18 @@ for (const mode of ['resume', 'replaced', 'expired'] as const) test(`W47 下载�
     const page = await context.newPage();
     const downloads: string[] = [];
     page.on('download', item => downloads.push(item.suggestedFilename()));
-    let held = false;
-    let drop = true;
+    const resumeOffset = 2 * FILE_BLOCK_BYTES;
+    let heldTransfer: string | undefined;
     let reconnectAt = 0;
     const wire = await observeWire(page, world, {
       beforeConnect: async () => { if (Date.now() < reconnectAt) await delay(reconnectAt - Date.now()); },
       deliverOutbound(route, send) {
         const frame = resourceFrame(route);
-        if (drop && frame?.type === 'read' && Number(frame.offset) >= 2 * FILE_BLOCK_BYTES) { held = true; return; }
+        if (frame?.type === 'read' && Number(frame.offset) >= resumeOffset) {
+          // 断线时旧代理仍可能收到在途请求，只对新句柄放开后续区间。
+          heldTransfer ??= String(frame.transfer_id);
+          if (frame.transfer_id === heldTransfer) return;
+        }
         send();
       },
     });
@@ -33,16 +37,17 @@ for (const mode of ['resume', 'replaced', 'expired'] as const) test(`W47 下载�
     await submitFirstMessage(page, '下载断线测试');
     const source = page.locator('.pwa-file-reference-item').filter({ hasText: '原件' });
     await source.getByRole('button', { name: '下载', exact: true }).click();
-    await expect.poll(() => held).toBe(true);
-    await expect.poll(() => wire.received.filter(route => route.op === 'data').length).toBe(2);
+    // 代理收到回包不等于页面已校验并消费，等卡片确认连续字节后再断开。
+    await expect(source.getByRole('status')).toContainText(`${resumeOffset.toLocaleString('zh-CN')} /`);
+    expect(wire.received.filter(route => route.op === 'data')).toHaveLength(2);
     const opens = () => wire.sent.map(resourceFrame).filter(frame => frame?.type === 'file_reference_open');
     const first = wire.received.map(resourceFrame).find(frame => frame?.type === 'file_opened')!;
     const reads = () => wire.sent.map(resourceFrame).filter(frame => frame?.type === 'read');
     expect(opens()).toHaveLength(1);
-    expect(reads()).toHaveLength(2);
+    await expect.poll(() => heldTransfer).toBe(first.transfer_id);
+    expect(reads().map(frame => frame?.offset)).toEqual([0, FILE_BLOCK_BYTES]);
     if (mode === 'replaced') writeFileSync(file, randomBytes(content.length));
     reconnectAt = Date.now() + (mode === 'expired' ? 32_000 : 5_000);
-    drop = false;
     const saved = mode === 'resume' ? page.waitForEvent('download', { timeout: 35_000 }) : undefined;
     wire.disconnect();
     if (mode === 'expired') {
@@ -57,8 +62,13 @@ for (const mode of ['resume', 'replaced', 'expired'] as const) test(`W47 下载�
     if (saved) {
       const item = await saved;
       expect(createHash('sha256').update(readFileSync(await item.path())).digest('hex')).toBe(createHash('sha256').update(content).digest('hex'));
-      expect(reads()[2]).toMatchObject({ offset: 2 * FILE_BLOCK_BYTES });
-      expect(reads()[2]?.transfer_id).not.toBe(first.transfer_id);
+      const resumeRequest = opens()[1]!;
+      const resumed = wire.received.map(resourceFrame).find(frame => frame?.type === 'file_opened' && frame.in_reply_to === resumeRequest.id)!;
+      expect(resumed).toMatchObject({ transfer_id: expect.any(String), resume_anchor: first.resume_anchor, file_version: first.file_version });
+      expect(resumed.transfer_id).not.toBe(first.transfer_id);
+      const resumedReads = reads().filter(frame => frame?.transfer_id === resumed.transfer_id);
+      expect(resumedReads[0]).toMatchObject({ offset: resumeOffset });
+      expect(reads()).toHaveLength(2 + resumedReads.length);
       expect(downloads).toEqual(['payload.bin']);
     } else {
       expect(reads()).toHaveLength(2);
