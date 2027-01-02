@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
 import { FileReaderRuntime } from '../dist/worker/files/reader.js';
 import { ResumeAnchors } from '../dist/worker/files/resume-anchors.js';
@@ -128,9 +127,11 @@ test('空闲释放句柄保留锚，重开未读块不延长原 30 分钟保留�
   const { makeReader } = await fixture(t);
   const reader = makeReader({ idleMs: 10 });
   const opened = await request(reader, publication);
+  assert.equal(opened.type, 'file_opened');
   t.mock.timers.tick(10);
-  for (let i = 0; i < 100 && reader.resourceCount; i++) await setImmediate();
-  assert.equal(reader.resourceCount, 0);
+  assert.equal(reader.current(opened.transfer_id, scope), false);
+  // 空闲计时器同步撤销读取权，文件系统实际关闭后才归还句柄额度。
+  await t.waitFor(() => assert.equal(reader.resourceCount, 0));
   t.mock.timers.tick(RETAIN_MS - 1);
   const reopened = await resume(reader, opened, 'nearly-expired');
   assert.equal(reopened.type, 'file_opened');

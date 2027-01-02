@@ -21,8 +21,10 @@ download_from() {
   # 仅切换 Ubuntu 下载地址，保留 Suites、Components、Signed-By 等配置。
   sudo sed -i -E "s|^URIs:.*$|URIs: $1|" "$sources_file" || return 1
   printf 'Ubuntu apt 下载源：%s\n' "$1"
-  # 连接不断但吞吐极低时，APT 的连接超时不会生效。
-  timeout --kill-after=15s "$download_timeout" "${install_deps[@]}"
+  # 让 timeout 和 apt-get 同属提权后的进程组。放在 pnpm 外层只会停掉调用者，
+  # Playwright 经 sudo 启动的 apt-get 可能仍持有索引锁，导致换源立即失败。
+  sudo timeout --kill-after=15s "$download_timeout" "$(command -v node)" \
+    "$PWD/pwa/node_modules/playwright/cli.js" install-deps chromium
 }
 
 # 依赖清单始终由锁定的 Playwright 提供。只给下载限时，避免中断 dpkg 写入。
