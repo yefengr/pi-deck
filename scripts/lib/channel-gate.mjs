@@ -206,6 +206,20 @@ export async function currentController(cwd, repo, execute = run) {
   return main;
 }
 
+// 仅为本机补验确认 head 与 squash 的身份，不签发 CI 结论。publish 仍独立执行完整门禁。
+export async function verifiedMerge({ cwd, repo, sha, pr }, execute = run) {
+  checkCheckout(cwd, repo, 'preview');
+  requireThat(isRawId(pr) && isSha(sha), '需要有效 PR 与合入 SHA');
+  const { git, api } = readers({ cwd, repo }, execute);
+  await parallel([checkOrigin(git, repo), checkMain(api, repo, sha)]);
+  const row = await api(`pulls/${pr}`);
+  const source = { repo, sha, main: sha, pr, head: row?.head?.sha, base: row?.base?.sha };
+  requireThat(validPull(source), 'PR 来源无效');
+  await readPull(api, git, source);
+  const { tree } = await checkTree(api, git, source);
+  return { ...source, tree };
+}
+
 async function verifyPreview(input, { api, git }) {
   const { repo, sha, main, channel, pr, head, base, runId, mainRunId, mainAttempt } = input;
   const [pull, { tree, headAt }, workflow, selected] = await parallel([

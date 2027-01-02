@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { proofBinding, proofScope, readProof, recordProof } from '../lib/channel-proof.mjs';
+import { mergeBinding, proofBinding, proofRoot, proofScope, readProof, recordProof } from '../lib/channel-proof.mjs';
 import { verifyPreviewProof } from '../lib/channel-remote.mjs';
 import { guards, quickSteps, scopes, verificationStages } from '../lib/verify-steps.mjs';
 import { runQuick } from '../lib/verify-quick.mjs';
@@ -15,7 +15,7 @@ const sha = '1'.repeat(40);
 const head = '2'.repeat(40);
 const tree = '3'.repeat(40);
 const gate = { sha, head, tree, mode: 'quick' };
-const binding = { schema: 2, mode: 'fast', tree, requiredScope: ['quick'], base: '4'.repeat(40) };
+const binding = { schema: 3, mode: 'fast', tree, requiredScope: ['quick'], base: '4'.repeat(40) };
 const json = value => JSON.stringify(value);
 const pass = { status: 'passed', failureMessages: [] };
 const vitest = { success: true, snapshot: { failure: false }, numFailedTests: 0, numFailedTestSuites: 0,
@@ -33,6 +33,19 @@ function executeStep(command, { fd, env }) {
   if (env.PI_AIR_VITEST_SCREENSHOTS) writeFileSync(target('--outputFile.json='), json(vitest));
   if (command.includes('--test-reporter=spec')) writeFileSync(target('--test-reporter-destination='), json(node));
 }
+
+// 假 runner 不依赖测试机安装的浏览器；模拟缓存身份，不能读取日用目录。
+test.beforeEach(t => {
+  const saved = process.env.PLAYWRIGHT_BROWSERS_PATH;
+  const cache = mkdtempSync(join(tmpdir(), 'air-proof-browser-'));
+  process.env.PLAYWRIGHT_BROWSERS_PATH = cache;
+  mkdirSync(join(cache, 'chromium-1'));
+  t.after(() => {
+    if (saved === undefined) delete process.env.PLAYWRIGHT_BROWSERS_PATH;
+    else process.env.PLAYWRIGHT_BROWSERS_PATH = saved;
+    rmSync(cache, { recursive: true, force: true });
+  });
+});
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'air-proof-'));
@@ -106,6 +119,100 @@ test('真实 Git 范围：末次 Quick 不抹掉上次发布后的协议变化�
   }
 });
 
+test('普通 Full 在 linked worktree 留下事实，删除工作树后按真正的累计范围在 squash 上复核', async t => {
+  const { root: cwd } = fixture(t);
+  const env = { PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ALLOW_PROTOCOL: '' };
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args],
+    { cwd, env, encoding: 'utf8' }).trim();
+  const write = (file, text) => {
+    mkdirSync(dirname(join(cwd, file)), { recursive: true });
+    writeFileSync(join(cwd, file), text);
+  };
+  const commit = () => {
+    git('add', '-A');
+    git('commit', '-qm', 'fixture');
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-q');
+  const { packageManager } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url)));
+  write('package.json', json({ name: 'sample', packageManager }));
+  for (const name of ['host', 'relay', 'pwa', 'packages/protocol']) write(`${name}/package.json`, json({ name }));
+  write('pnpm-lock.yaml', 'lock');
+  const workflow = '.github/workflows/verify.yml';
+  const yaml = readFileSync(new URL(`../../${workflow}`, import.meta.url), 'utf8');
+  const before = yaml.replace(/      - name: Install FFmpeg[^]*?ffmpeg\n/, '');
+  assert.notEqual(before, yaml);
+  write(workflow, before);
+  const media = 'pwa/src/lib/pwa/media-layout.ts';
+  write(media, 'old');
+  const previous = commit();
+  write('packages/protocol/src/change.ts', 'high risk');
+  const parent = commit();
+  write(workflow, yaml);
+  const linuxHead = commit();
+  const bind = (sha, base = previous) => proofBinding({ cwd, sha, base, mode: 'fast' });
+  git('checkout', '-q', '--detach', parent);
+  const pre = await bind(linuxHead);
+  const linux = { ...fixture(t), binding: pre, sha: linuxHead, profile: 'full-macos' };
+  const linuxProof = await recordProof(linux);
+  const linuxSquash = git('commit-tree', `${linuxHead}^{tree}`, '-p', parent, '-m', 'linux squash');
+  git('checkout', '-q', '--detach', linuxSquash);
+  const post = await bind(linuxSquash);
+  assert.deepEqual(post, pre);
+  assert.deepEqual(readProof(linux.root, post, { sha: linuxSquash, head: linuxHead, tree: post.tree }, true), linuxProof);
+  git('checkout', '-q', '--detach', linuxHead);
+  assert.equal(pre.mainOnly, false);
+  assert.deepEqual(pre.requiredScope, scopes);
+  write(media, 'new');
+  const approved = commit();
+  const squash = git('commit-tree', 'HEAD^{tree}', '-p', linuxHead, '-m', 'squash');
+  assert.notEqual(squash, approved);
+  git('checkout', '-q', '--detach', squash);
+  const linked = join(cwd, 'pr');
+  git('worktree', 'add', '-q', '--detach', linked, approved);
+  const root = await proofRoot(linked);
+  assert.equal(root, await proofRoot(cwd));
+  const facts = await mergeBinding({ cwd: linked, sha: approved });
+  assert.equal(facts.base, null);
+  const source = { sha: squash, head: approved, tree: facts.tree, mode: 'quick' };
+  const input = { ...fixture(t), root, sha: approved, binding: facts, profile: 'full-macos' };
+  const first = await recordProof(input);
+  git('worktree', 'remove', linked);
+  const single = await bind(squash, linuxHead);
+  const cumulative = await bind(squash);
+  assert.deepEqual(single.requiredScope, ['quick']);
+  assert.deepEqual(cumulative.requiredScope, scopes);
+  const actual = readProof(root, cumulative, source, true);
+  assert.equal(actual.attempt, first.attempt);
+  assert.equal(actual.executedSha, approved);
+  assert.notEqual(actual.summary, readProof(root, single, source).summary);
+  verifyPreviewProof(actual, source);
+  assert.throws(() => readProof(root, cumulative, { ...source, head }));
+  assert.throws(() => readProof(root, pre, source));
+  let stats;
+  const checked = await recordProof({ ...input, reuse: true, binding: cumulative, sha: squash, gate: source,
+    prepare: () => assert.fail('命中不应检出'), report: detail => { stats = detail; } });
+  assert.deepEqual(checked, actual);
+  assert.deepEqual(stats.executed, []);
+  assert.equal(stats.reused.length, actual.binding.commands.length);
+  for (const [file, value] of [
+    [workflow, yaml.replace('ffmpeg\n', 'ffmpeg && true\n')],
+    [workflow, yaml.replace("if: matrix.suite == 'e2e-host'", "if: matrix.suite != 'e2e-host'")],
+    [workflow, yaml.replace('timeout-minutes: 40', 'timeout-minutes: 41')],
+    ['scripts/lib/channel-promotion.mjs', 'new validator'],
+    ['scripts/lib/verify-proof-store.mjs', 'new generator'],
+    ['pnpm-workspace.yaml', 'catalog: {}'],
+  ]) {
+    git('checkout', '-q', '--detach', squash);
+    write(file, value);
+    const changed = commit();
+    const target = await bind(changed);
+    assert.equal(target.mainOnly, true, file);
+    git('checkout', '-q', '--detach', squash);
+    await assert.rejects(bind(changed), /验证规则/);
+  }
+});
+
 test('同树不同提交复用一份完整证明；不静默降档，实际重验失败后也不回落', async t => {
   const input = fixture(t);
   const { root } = input;
@@ -127,6 +234,86 @@ test('同树不同提交复用一份完整证明；不静默降档，实际重�
   assert.deepEqual(readProof(root, binding, gate), proof);
   await assert.rejects(recordProof({ ...input, profile: 'full-macos', prepare() { throw new Error('准备失败'); } }));
   assert.throws(() => readProof(root, binding, gate));
+});
+
+test('同树更换累计基线只补缺项；跨 head/squash 补验逐项复核原件和执行身份', async t => {
+  const input = { ...fixture(t), binding: { ...binding, requiredScope: ['host'] } };
+  const { root } = input;
+  const first = await recordProof(input);
+  const needed = { ...binding, base: '5'.repeat(40), requiredScope: ['relay', 'host'] };
+  assert.throws(() => readProof(root, needed, gate));
+  const calls = [];
+  const next = { ...input, sha, binding: needed, reuse: true, mark: (_, { name }) => calls.push(name) };
+  await assert.rejects(recordProof(next), /同树证据/);
+  assert.deepEqual(calls, []);
+  const patched = await recordProof({ ...next, gate });
+  assert.deepEqual(calls, ['install', 'build', 'relay', 'relay-node']);
+  assert.notEqual(first.attempt, patched.attempt);
+  assert.equal(patched.executedSha, sha);
+  verifyPreviewProof(patched, gate);
+  assert.throws(() => readProof(root, needed, { ...gate, head: binding.base }));
+  assert.throws(() => readProof(root, input.binding, gate));
+  calls.length = 0;
+  const fullProof = await recordProof({ ...next, gate, profile: 'full-macos' });
+  verifyPreviewProof(fullProof, gate);
+  assert.deepEqual(readProof(root, needed, gate, true), fullProof);
+  for (const group of ['host', 'relay', 'relay-node']) assert.ok(!calls.includes(group));
+  assert.ok(calls.includes('preview-e2e') && calls.includes('packed'));
+  const nextBase = { ...needed, base: binding.base };
+  const rebound = await recordProof({ ...next, gate, binding: nextBase, prepare: () => assert.fail('完整覆盖无需准备') });
+  assert.equal(rebound.profile, 'full-macos');
+  assert.equal(rebound.executedSha, sha);
+  verifyPreviewProof(rebound, gate);
+  writeFileSync(join(root, first.attempt, 'host/report.json'), '{}');
+  assert.throws(() => readProof(root, nextBase, gate));
+  await assert.rejects(recordProof({ ...next, gate }), /同树证据/);
+});
+
+test('补验不混用 lane；实际失败后不回落旧基线、旧档位，不从半成品恢复', async t => {
+  const input = fixture(t);
+  const { root } = input;
+  await recordProof(input);
+  const expanded = { ...input, binding: { ...binding, base: '5'.repeat(40) }, profile: 'full-macos', reuse: true };
+  await assert.rejects(recordProof({ ...expanded, executeStep(command, opts) {
+    if (command.includes('test:unit')) throw new Error('different lane');
+    executeStep(command, opts);
+  } }), /unit 失败/);
+  assert.throws(() => readProof(root, binding, gate));
+  await assert.rejects(recordProof(input), /完整重验/);
+  await assert.rejects(recordProof(expanded), /同树证据/);
+  const passed = await recordProof({ ...expanded, reuse: false });
+  assert.deepEqual(readProof(root, expanded.binding, gate), passed);
+});
+
+test('规则变化只接受可信主干 Full；环境、原件、链接或旧 schema 失效不可补验', async t => {
+  const input = fixture(t);
+  const { root } = input;
+  const merge = { ...input, profile: 'full-macos', binding: { ...binding, base: null, requiredScope: scopes, mainOnly: false } };
+  await recordProof(merge);
+  const changed = { ...binding, mainOnly: true };
+  assert.throws(() => readProof(root, changed, gate));
+  await assert.rejects(recordProof({ ...input, sha, binding: changed }), /可信主干/);
+  await assert.rejects(recordProof({ ...input, sha, gate, binding: changed, reuse: true }), /同树证据/);
+  const main = { ...input, sha, binding: changed, profile: 'full-macos' };
+  const passed = await recordProof(main);
+  verifyPreviewProof(readProof(root, changed, gate), gate);
+  assert.throws(() => readProof(root, changed, { ...gate, head: sha, sha: head }));
+  for (const extra of [{ environment: ['other'] }, { lock: head }, { rulesHash: head }, { schema: 2 }]) {
+    const invalid = { ...changed, ...extra };
+    assert.throws(() => readProof(root, invalid, gate));
+    await assert.rejects(recordProof({ ...main, binding: invalid, reuse: true }));
+  }
+  if (process.platform === 'darwin') {
+    const changedBrowser = join(process.env.PLAYWRIGHT_BROWSERS_PATH, 'chromium-2');
+    mkdirSync(changedBrowser);
+    assert.throws(() => readProof(root, changed, gate));
+    rmSync(changedBrowser, { recursive: true });
+    assert.deepEqual(readProof(root, changed, gate), passed);
+  }
+  const reporter = join(root, passed.attempt, 'host/reporter.mjs');
+  rmSync(reporter);
+  symlinkSync(new URL('../lib/verify-node-reporter.mjs', import.meta.url), reporter);
+  assert.throws(() => readProof(root, changed, gate));
 });
 
 test('按键互斥，锁或 running 记录易主不覆盖，残锁阻止复用', async t => {

@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { currentController, verifySourceGate } from '../lib/channel-gate.mjs';
+import { currentController, verifiedMerge, verifySourceGate } from '../lib/channel-gate.mjs';
 import { REPO_ID } from '../lib/channel-repository.mjs';
 import { run } from '../lib/release-pr.mjs';
 import { sceneIndexPath } from '../lib/verify-ordinary.mjs';
@@ -166,8 +166,26 @@ function fixture({ kind = 'pr', mode = 'full', oldFast = false, repo = defaultRe
     },
   };
   return { verify: more => verifySourceGate({ ...input, ...more }, deps), controller: () => currentController(cwd, repo, deps.run),
+    merge: () => verifiedMerge({ cwd, repo, sha: source.sha, pr }, deps.run),
     calls, unexpected, latestPath, rawDiff, indexEntry, pull, sourceRecord };
 }
+
+test('补验只核对同仓已合 PR 和 squash 双端同树，不生成 CI 结论', async () => {
+  const good = fixture();
+  assert.deepEqual(await good.merge(), { sha, head, base, main: sha, tree, repo: defaultRepo, pr });
+  assert.equal(good.calls.some(key => key.startsWith('actions/')), false);
+  for (const overrides of [
+    { [prPath]: row => ({ ...row, merged: false }) },
+    { [prPath]: row => ({ ...row, head: { ...row.head, repo: { ...row.head.repo, fork: true } } }) },
+    { [refPath]: row => ({ ...row, object: { type: 'commit', sha: newer } }) },
+    { [`git/commits/${head}`]: row => ({ ...row, tree: { sha: newer } }) },
+    { [`git/commits/${sha}`]: row => ({ ...row, parents: [{ sha: base }, { sha: head }] }) },
+  ]) {
+    const f = fixture({ overrides });
+    await assert.rejects(f.merge());
+    assert.deepEqual(f.unexpected, []);
+  }
+});
 
 async function rejectWith(f, message, input) {
   await assert.rejects(f.verify(input), message);

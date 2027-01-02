@@ -1,17 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { buildCandidate, buildParameters } from './lib/channel-build.mjs';
-import { buildEnv, prepareBuildTools } from './lib/channel-build-process.mjs';
+import { checkout, prepareVerification } from './lib/verify-checkout.mjs';
 import { componentInputs } from './lib/channel-inputs.mjs';
 import { assembleChannel, planChannel, verifyChannelSource } from './lib/channel-plan.mjs';
-import { currentController, verifySourceGate } from './lib/channel-gate.mjs';
+import { currentController, verifiedMerge, verifySourceGate } from './lib/channel-gate.mjs';
 import { RELEASE_REPO } from '../pwa/src/release/repository.ts';
 import { prepareDownloads, verifyDownloads } from './lib/channel-downloads.mjs';
 import { publishGitHub, verifyAttachmentSource } from './lib/channel-github.mjs';
-import { proofBinding, readProof, recordProof } from './lib/channel-proof.mjs';
+import { proofBinding, proofRoot, readProof, recordProof } from './lib/channel-proof.mjs';
 import { startTiming } from './lib/channel-timing.mjs';
 import { listCandidates, promoteCandidate } from './lib/channel-promote-controller.mjs';
 import { channelServer, isJob, targetConfig } from './lib/channel-ssh.mjs';
@@ -26,7 +26,7 @@ const numeric = value => /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Num
 const flags = ['stable', 'initialize', 'authorize', 'authorize-github', 'require-full-macos'];
 const argsByMode = {
   candidates: [],
-  verify: ['sha', 'base', 'full-macos'],
+  verify: ['sha', 'base', 'full-macos', 'reuse', 'pr'],
   receipt: ['generation'],
   abandon: ['job', 'authorize'],
   publish: ['resume', 'sha', 'main', 'base', 'head', 'pr', 'run', 'attempt', 'main-run', 'main-attempt', 'repo', 'legacy', 'runtime', 'force', 'bump', 'promote', 'target', ...flags],
@@ -34,7 +34,7 @@ const argsByMode = {
 
 export function channelArguments([action, ...args], repository = RELEASE_REPO) {
   need(Object.hasOwn(argsByMode, action), '请选择 verify、publish、candidates、receipt 或 abandon');
-  const options = Object.fromEntries(argsByMode[action].map(key => [key, { type: flags.includes(key) || key === 'full-macos' ? 'boolean' : 'string' }]));
+  const options = Object.fromEntries(argsByMode[action].map(key => [key, { type: flags.includes(key) || key === 'full-macos' || key === 'reuse' ? 'boolean' : 'string' }]));
   const { values, tokens } = parseArgs({ args, options, tokens: true });
   need(new Set(tokens.map(t => t.name)).size === tokens.length, '重复参数');
   if (action === 'candidates') return { action };
@@ -49,7 +49,9 @@ export function channelArguments([action, ...args], repository = RELEASE_REPO) {
   const channel = values.stable ? 'stable' : 'preview';
   need(isSha(values.sha) && (values.stable || isSha(values.base)), '须提供完整 sha，Preview 另需 base');
   if (action === 'verify') {
-    return { action, sha: values.sha, base: values.base, mode: 'fast', profile: values['full-macos'] ? 'full-macos' : 'scoped' };
+    need(values.pr === undefined || values.reuse && numeric(values.pr), 'verify 的 --pr 仅用于 --reuse 核对已合入 PR');
+    return { action, sha: values.sha, base: values.base, mode: 'fast', profile: values['full-macos'] ? 'full-macos' : 'scoped',
+      reuse: Boolean(values.reuse), pr: values.pr };
   }
   const supplement = [values['main-run'], values['main-attempt']];
   need(supplement.every(v => v === undefined) || !values.stable && supplement.every(numeric), 'Preview 主干补验须同时绑定运行和轮次');
@@ -68,24 +70,6 @@ export function channelArguments([action, ...args], repository = RELEASE_REPO) {
   }
   need(!values.initialize || channel === 'preview' && !values.bump && !values.force, '首次仅允许默认 Preview');
   return { action, channel, ...values, initialize: Boolean(values.initialize), promoteGeneration: values.promote ? Number(values.promote) : undefined };
-}
-
-async function checkout(scratch, sha, install = true) {
-  const home = join(scratch, 'home');
-  mkdirSync(home, { mode: 0o700 });
-  await prepareBuildTools(home);
-  const cwd = join(scratch, 'source');
-  const env = { ...buildEnv(home), GIT_ALLOW_PROTOCOL: 'file', PATH: `/opt/homebrew/opt/openssl@3/bin:${buildEnv(home).PATH}` };
-  delete env.NODE_ENV;
-  delete env.npm_config_offline;
-  await run('git', ['--no-replace-objects', 'clone', '--quiet', '--local', '--no-hardlinks', '--no-checkout', '.', cwd], { env });
-  await run('git', ['--no-replace-objects', 'checkout', '--detach', '--quiet', sha], { cwd, env });
-  env.GIT_ALLOW_PROTOCOL = '';
-  if (install) {
-    await run('pnpm', ['install', '--frozen-lockfile', '--prefer-offline'], { cwd, env });
-    await run('pnpm', ['--filter', '@pi-air/protocol', 'build'], { cwd, env });
-  }
-  return { home, cwd, env };
 }
 
 async function siteImage({ scratch, platform, stage, main }) {
@@ -182,12 +166,14 @@ async function publish(input, scratch, server, mark) {
   const { options, plan, previous } = releasePlan(input, remote, inputs, cwd);
   if (!plan.changed) return { status: 'unchanged', channel, sha };
   mark('plan', { job: server.job, generation: plan.generation, version: plan.version, sha, channel, wrapHost: plan.wrapHost });
-  const binding = await proofBinding({ cwd, sha, base: previous, mode: plan.mode });
+  const root = await proofRoot(cwd);
+  const bind = () => proofBinding({ cwd, sha, base: previous, mode: plan.mode });
+  const binding = await bind();
   const request = { cwd, repo, sha, main, channel, runId: input.run, attempt, pr, head, base,
     mainRunId: input['main-run'], mainAttempt: input['main-attempt'] };
   const gate = await step('verify', () => verifySourceGate(request));
   mark('gate', gate);
-  const proof = readProof(proofDir, binding, gate, input['require-full-macos']);
+  const proof = readProof(root, binding, gate, input['require-full-macos']);
   console.log(`本机验证：${proof.profile} · ${proof.requiredScope.join('、')} · ${proof.executedSha}`);
   const { home, cwd: source } = await step('install', () => checkout(scratch, sha));
   const stage = join(scratch, 'stage');
@@ -207,7 +193,7 @@ async function publish(input, scratch, server, mark) {
   const spec = { options, plan, builds, download: added, evidence, initialize, promoteGeneration, resume: input.resume };
   const checkLocal = async () => {
     await trustedController(main);
-    need(isDeepStrictEqual(readProof(proofDir, binding, gate, input['require-full-macos']), proof), '上传期间验证证据发生变化');
+    need(isDeepStrictEqual(readProof(root, await bind(), gate, input['require-full-macos']), proof), '上传期间验证证据发生变化');
   };
   const recheck = async () => {
     const [latest] = await parallel([verifySourceGate(request), checkLocal()]);
@@ -225,21 +211,13 @@ async function verify(input, scratch, mark) {
   if (input.mode === 'fast') await run('git', ['--no-replace-objects', 'merge-base', '--is-ancestor', main, input.sha]);
   verifyChannelSource({ cwd: control, sha: input.sha, main: input.sha, previous: input.base });
   const binding = await proofBinding({ cwd: control, ...input });
-  return recordProof({ root: proofDir, binding, sha: input.sha, profile: input.profile, mark, prepare: async () => {
-    const { cwd, env } = await checkout(scratch, input.sha, false);
-    // 仓库外打包冒烟没有 packageManager。只在隔离 HOME 注册已复制的锁定版，禁止 Corepack 联网找默认版本。
-    if (input.profile === 'full-macos') {
-      const version = binding.environment.at(-1);
-      need(/^\d+\.\d+\.\d+$/.test(version), 'pnpm 版本不明');
-      await run('corepack', ['install', '-g', `pnpm@${version}`], { cwd, env });
-    }
-    env.PLAYWRIGHT_BROWSERS_PATH = process.env.PLAYWRIGHT_BROWSERS_PATH || join(homedir(), 'Library/Caches/ms-playwright');
-    const git = (...args) => run('git', ['--no-replace-objects', ...args], { cwd, env });
-    return { cwd, env, check: async () => {
-      need(await git('rev-parse', 'HEAD') === input.sha && !(await git('status', '--porcelain=v1', '--untracked-files=all')),
-        '验证检出或提交变化');
-    } };
-  } });
+  const { sha, profile, reuse, pr } = input;
+  need(!pr || main === sha, '复用合入前 head 请指定当前 main 的合入 SHA');
+  const gate = pr ? await verifiedMerge({ cwd: control, repo: RELEASE_REPO, sha, pr }) : undefined;
+  return recordProof({ root: await proofRoot(control), binding, sha, profile, mark, reuse, gate,
+    prepare: () => prepareVerification({ scratch, sha, profile, binding }),
+    report: ({ reused, executed }) => console.log(`复用 ${reused.length} 步：${reused.join('、') || '无'}；执行 ${executed.length} 步：${executed.join('、') || '无'}`),
+  });
 }
 
 async function operate(input, mark) {
