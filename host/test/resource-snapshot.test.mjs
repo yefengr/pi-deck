@@ -234,10 +234,16 @@ test('真实撤回先作废等待 ACK 的旧详情，保留分支的工具可重
     assert.deepEqual(changes, []);
     const accepted = await w.send('session_message_withdraw', { leaf_id: removed.end.leaf_id, message_id: removed.receipt.message_id });
     assert.partialDeepStrictEqual(accepted, { type: 'action_ok', phase: 'accepted' });
-    await eventually(() => w.frames.find(frame => frame.in_reply_to === accepted.in_reply_to && frame.phase === 'completed'));
+    const completed = await eventually(() => w.frames.find(frame => frame.in_reply_to === accepted.in_reply_to && frame.phase === 'completed'));
     assert.deepEqual(changes, [{ slot_id, session_id, terminalSeen: false }]);
     assert.equal((await request(ping)).error.code, 'stale');
-    assert.notEqual((await w.snapshot()).leafId, removed.end.leaf_id);
+    // 记录 completed 时 Host 还未回推送 ACK；等 Worker 通知本通道换支后才读取新快照。
+    const reset = await eventually(() => w.frames.find(frame => frame.type === 'reset' && frame.reason === 'branch_changed' &&
+      frame.session_id === session_id && frame.target_channel_id === open.channel_id));
+    assert.ok(w.frames.indexOf(reset) > w.frames.indexOf(completed));
+    const snapshot = await w.snapshot();
+    assert.equal(snapshot.leafId, reset.leaf_id);
+    assert.notEqual(snapshot.leafId, removed.end.leaf_id);
     ack.resolve(true);
     const fresh = [];
     assert.equal((await request({ ...open, id: randomUUID() }, async event => { fresh.push(event.frame); return true; })).status, 'ok');
