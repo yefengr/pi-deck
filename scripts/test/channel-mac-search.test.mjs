@@ -274,10 +274,11 @@ test('旧搜索链接要求 files.json 核心格式与已装清单一致，不�
 test('构建预检不再查找或执行搜索工具', async t => {
   const f = fixture(t);
   const calls = [];
-  await probeMac(f.root, process.arch, f.dir, { run(file, args) {
+  await probeMac(f.root, process.arch, f.dir, { verifySignature() {}, run(file, args) {
     calls.push(file);
     return args.includes('--help') ? 'pi-air help' : '';
   } });
+  assert.equal(calls.shift(), '/usr/bin/codesign');
   assert.ok(calls.length && calls.every(file => file === join(f.root, NODE)));
   assert.deepEqual(readdirSync(f.dir), []);
 });

@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { macRuntime, must, SYSTEM_PATH } from './air-mac.mjs';
 import { CLI, NODE, NODE_VERSION, WORKER } from './channel-mac-format.mjs';
+import { verifySignature } from './channel-mac-launcher.mjs';
 import { HostReleaseError } from './release-host.mjs';
 
 // 从调用方所在目录解析，不允许上级目录的依赖补齐缺包。
@@ -31,8 +32,14 @@ export async function probeMac(app, arch, scratch, runtime = macRuntime()) {
   const run = (args, cwd) => runtime.run(node, ['--no-warnings', ...args], {
     cwd, timeout, env: { ...env, PI_AIR_HOME: join(home, 'air'), PI_CODING_AGENT_DIR: join(home, 'agent') },
   });
-  let part = 'Node / Worker';
+  let part = 'Pi Air Host 应用';
   try {
+    (runtime.verifySignature ?? verifySignature)(app, arch);
+    part = '官方 Node 签名';
+    await runtime.run('/usr/bin/codesign', ['--verify', '--strict', '--all-architectures',
+      '-R=anchor apple generic and identifier "node" and certificate leaf[subject.OU] = "HX7739G8FX"', node],
+    { cwd: home, timeout, env });
+    part = 'Node / Worker';
     await run(['--check', join(app, WORKER)], home);
     // TUI 是 SDK 的依赖，只验证其 JavaScript 入口，不调用终端原生助手。
     const args = ['--input-type=module', '--eval', probe, host, arch];

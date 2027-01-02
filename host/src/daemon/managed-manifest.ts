@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ReleaseChannel } from '@pi-air/protocol/release';
+import { MAC_LAUNCHER, verifyNativePackage } from './macos-native-package.js';
 import { currentUid, readPrivateFile, resolveExistingRoot } from './store-files.js';
 import { AirError } from './store-types.js';
 
@@ -23,7 +24,7 @@ type ManagedScope = { root: string; agentDir: string; home: string; isolated: bo
 type StartupPaths = { execPath: string; cliPath: string; managedManifest: string };
 
 // plist 归属只核对固定参数，不因只读查询或 stop 读取包内容。
-export function managedPaths({ root, agentDir, home, isolated }: ManagedScope): StartupPaths {
+export function managedPaths({ root, agentDir, home, isolated }: ManagedScope): StartupPaths & { launcherPath: string } {
   const product = isolated ? dirname(root) : join(home, '.pi-air');
   if (root !== join(product, 'host') || agentDir !== join(product, 'agent')) throw new AirError(INVALID);
   const app = join(product, 'app');
@@ -31,6 +32,7 @@ export function managedPaths({ root, agentDir, home, isolated }: ManagedScope): 
     execPath: join(app, 'runtime', 'bin', 'node'),
     cliPath: join(app, 'host', 'dist', 'packed', 'cli', 'main.js'),
     managedManifest: join(app, 'manifest.json'),
+    launcherPath: join(app, MAC_LAUNCHER),
   };
 }
 
@@ -57,7 +59,7 @@ function assertEntry(path: string, requiredMode: number): void {
       (entry.mode & requiredMode) !== requiredMode || realpathSync.native(path) !== path) throw new AirError(INVALID);
 }
 
-/** 只在显式受管启动/安装时读清单；files.json 完整性由安装器验证。 */
+/** 保持 CLI run 与隔离测试的路径校验；正式服务预检另校验新布局与实物。 */
 export function readManagedManifest(scope: ManagedScope, startup: StartupPaths): ManagedManifest {
   try {
     const exact = managedPaths(scope);
@@ -70,5 +72,14 @@ export function readManagedManifest(scope: ManagedScope, startup: StartupPaths):
     assertEntry(exact.execPath, 0o500);
     assertEntry(exact.cliPath, 0o400);
     return parseManifest(readPrivateFile(app, 'manifest.json', MAX_MANIFEST_BYTES, INVALID, INVALID), scope.isolated);
+  } catch { throw new AirError(INVALID); }
+}
+
+export function readNativeManagedManifest(scope: ManagedScope, startup: StartupPaths): ManagedManifest {
+  if (scope.isolated) throw new AirError(INVALID);
+  const manifest = readManagedManifest(scope, startup);
+  try {
+    verifyNativePackage(dirname(startup.managedManifest), manifest);
+    return manifest;
   } catch { throw new AirError(INVALID); }
 }

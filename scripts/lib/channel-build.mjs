@@ -5,8 +5,9 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { componentInputs } from './channel-inputs.mjs';
-import { CURRENT_DATA, fileSummary, HOST_PACKAGE, isKnownHostData, MAX_PACKAGE_JSON, SITE, validateCore,
-  validateIndex, verifyPackagedHost } from './channel-mac-format.mjs';
+import { readMacArchive, verifyMacArchive } from './channel-mac-archive.mjs';
+import { CURRENT_DATA, fileSummary, isKnownHostData, SITE } from './channel-mac-format.mjs';
+import { LAUNCHER } from './channel-mac-launcher.mjs';
 import { validateChannelFloor } from './channel-plan.mjs';
 import {
   buildEnv, buildRelay, checkSource, jsonResult, prepareBuildTools, requireBuild, runBuildCommand, runner,
@@ -146,18 +147,11 @@ async function macCore({ arch, run, runtimeDir, coreDir, id }) {
     ['--input-type=module', '--eval', MAKE_CORE, '--', String(id), arch, runtime, output]), 'macOS 核心回执无效');
   const actual = fileSummary(output);
   requireBuild(actual.bytes > 0 && isDeepStrictEqual(actual, reported), 'macOS 核心归档回执与产物不符');
-  const bytes = await run(`macOS ${arch} 核心清单读取`, '/usr/bin/unzip', ['-p', output, 'app/files.json'],
-    { maxBuffer: 16 * 1024 * 1024 });
-  let index;
-  try { index = JSON.parse(bytes); }
-  catch { throw new Error('macOS 核心清单无效'); }
-  const core = index?.core;
-  requireBuild(core?.arch === arch && core.build === id, 'macOS 核心架构或编号不符');
+  const { index, core } = readMacArchive(output);
+  requireBuild(core.arch === arch && core.build === id, 'macOS 核心架构或编号不符');
   requireBuild(core.data === CURRENT_DATA, 'macOS 新构建必须使用当前 Host 数据格式');
-  validateIndex(index, validateCore({ ...core, files: hash(bytes) }));
-  const pkg = await run(`macOS ${arch} Host 包声明读取`, '/usr/bin/unzip', ['-p', output, `app/${HOST_PACKAGE}`],
-    { maxBuffer: MAX_PACKAGE_JSON });
-  verifyPackagedHost(pkg, index);
+  requireBuild(index.core.launcher === LAUNCHER, 'macOS 新构建必须使用原生 Host 入口');
+  verifyMacArchive(output, index);
   return [arch, { actual, data: core.data }];
 }
 

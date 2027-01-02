@@ -15,7 +15,9 @@ import { fileURLToPath } from 'node:url';
 import { HOST_EXIT_TIMEOUT_MS } from '../lifecycle-timeouts.js';
 import { assertServiceAirPaths } from './air-paths.js';
 import { SERVICE_PATH, readRelayProxy } from './environment.js';
-import { managedPaths, readManagedManifest } from './managed-manifest.js';
+import { assertNoOrphan, jobTarget, probeJob, readProcessCommand } from './macos-service-job.js';
+import { buildServicePlist, classifyServicePlist, type ServiceRoute, type ServiceTemplate } from './macos-service-plist.js';
+import { managedPaths, readManagedManifest, readNativeManagedManifest } from './managed-manifest.js';
 import { relayUrl } from './relay.js';
 import { AirError, Store } from './store.js';
 import { fsyncDirectory, readPrivateFile, resolveExistingRoot } from './store-files.js';
@@ -31,8 +33,6 @@ const MAX_PATH_CHARS = 1024;
 const MAX_PLIST_BYTES = 64 * 1024;
 const PRIVATE_MODE = 0o600;
 const PRIVATE_DIR_MODE = 0o700;
-const EXIT_TIMEOUT_SECONDS = HOST_EXIT_TIMEOUT_MS / 1_000;
-const PREVIOUS_EXIT_TIMEOUT_SECONDS = 20;
 const BOOTOUT_WAIT_MS = HOST_EXIT_TIMEOUT_MS + 2_000;
 const BOOTOUT_POLL_MS = 50;
 
@@ -46,6 +46,7 @@ export type ServiceDependencies = {
   execPath: string;
   cliPath: string;
   launchctl: LaunchctlAdapter;
+  processCommand: typeof readProcessCommand;
 };
 
 export type ServiceTarget = {
@@ -57,7 +58,6 @@ export type ServiceTarget = {
   deps?: Partial<ServiceDependencies>;
 };
 
-type ServiceRoute = { relay: string; managedManifest?: never } | { relay?: never; managedManifest: string };
 export type ServiceInstallOptions = ServiceTarget & ServiceRoute;
 
 export type ServiceScope = { root: string; agentDir: string; label: string; home: string; isolated: boolean };
@@ -87,6 +87,7 @@ export function defaultServiceDependencies(): ServiceDependencies {
     execPath: process.execPath,
     cliPath: fileURLToPath(new URL('../cli/main.js', import.meta.url)),
     launchctl: { run: runLaunchctl },
+    processCommand: readProcessCommand,
   };
 }
 
@@ -150,10 +151,6 @@ function plistPath(scope: ServiceScope): string {
 
 function logPaths(root: string): { out: string; err: string } {
   return { out: join(root, LOG_DIR, OUT_LOG), err: join(root, LOG_DIR, ERR_LOG) };
-}
-
-function scopeHome(scope: ServiceScope): string {
-  return scope.isolated ? scope.root : scope.home;
 }
 
 function validateExistingDirectory(path: string, uid: number, exactPrivate: boolean, code: string): 'exists' | 'missing' {
@@ -230,92 +227,7 @@ function resolveRegularFile(path: string, executable: boolean): string {
   return canonical;
 }
 
-export function escapeXml(value: string): string {
-  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;').replace(/'/g, '&apos;');
-}
-
-function decodeXml(value: string): string {
-  return value.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'").replace(/&amp;/g, '&');
-}
-
-export function buildServicePlist(input: ServiceRoute & {
-  label: string; execPath: string; cliPath: string; root: string; agentDir: string;
-  home: string; outLog: string; errLog: string;
-}): string {
-  if ((input.managedManifest === undefined) === (input.relay === undefined)) throw new AirError('invalid_command');
-  const routeArgs = input.managedManifest === undefined
-    ? ['--relay', input.relay!] : ['--managed-manifest', input.managedManifest];
-  // launchd 会继承 gui 域环境；env -i 在进入 Node 前清空继承值，不经过 shell。
-  const args = [
-    '/usr/bin/env', '-i', `HOME=${input.home}`, `PATH=${SERVICE_PATH}`,
-    input.execPath, '--no-warnings', input.cliPath, 'run', '--data-dir', input.root,
-    '--agent-dir', input.agentDir, ...routeArgs,
-  ];
-  return [
-    '<?xml version="1.0" encoding="UTF-8"?>',
-    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
-    '<plist version="1.0">',
-    '<dict>',
-    '  <key>Label</key>',
-    `  <string>${escapeXml(input.label)}</string>`,
-    '  <key>ProgramArguments</key>',
-    '  <array>',
-    ...args.map((arg) => `    <string>${escapeXml(arg)}</string>`),
-    '  </array>',
-    '  <key>RunAtLoad</key>',
-    '  <true/>',
-    '  <key>KeepAlive</key>',
-    '  <true/>',
-    '  <key>ThrottleInterval</key>',
-    '  <integer>10</integer>',
-    '  <key>ExitTimeOut</key>',
-    `  <integer>${EXIT_TIMEOUT_SECONDS}</integer>`,
-    '  <key>Umask</key>',
-    '  <integer>63</integer>',
-    '  <key>StandardOutPath</key>',
-    `  <string>${escapeXml(input.outLog)}</string>`,
-    '  <key>StandardErrorPath</key>',
-    `  <string>${escapeXml(input.errLog)}</string>`,
-    '</dict>',
-    '</plist>',
-    '',
-  ].join('\n');
-}
-
-function plistArray(text: string, key: string): string[] | undefined {
-  const pattern = new RegExp(`<key>${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</key>\\s*<array>([\\s\\S]*?)</array>`);
-  const match = pattern.exec(text);
-  if (!match) return undefined;
-  return [...match[1].matchAll(/<string>([\s\S]*?)<\/string>/g)].map((entry) => decodeXml(entry[1]));
-}
-
-function isOwnedPlist(text: string, scope: ServiceScope, logs: { out: string; err: string }): boolean {
-  const args = plistArray(text, 'ProgramArguments');
-  if (!args || args.length !== 14) return false;
-  if (args[0] !== '/usr/bin/env' || args[1] !== '-i') return false;
-  if (args[2] !== `HOME=${scopeHome(scope)}` || args[3] !== `PATH=${SERVICE_PATH}`) return false;
-  if (!isAbsolute(args[4]) || args[5] !== '--no-warnings' || !isAbsolute(args[6]) || args[7] !== 'run') return false;
-  if (args[8] !== '--data-dir' || args[9] !== scope.root || args[10] !== '--agent-dir' || args[11] !== scope.agentDir) return false;
-  const config = { ...scope, execPath: args[4], cliPath: args[6], home: scopeHome(scope), outLog: logs.out, errLog: logs.err };
-  try {
-    if (args[12] === '--managed-manifest') {
-      const paths = managedPaths(scope);
-      return args[4] === paths.execPath && args[6] === paths.cliPath && args[13] === paths.managedManifest &&
-        text === buildServicePlist({ ...config, managedManifest: paths.managedManifest });
-    }
-    if (args[12] !== '--relay') return false;
-    // 历史退出期限只属于原固定 Relay 布局，其他字段仍逐字核对。
-    const expected = buildServicePlist({ ...config, relay: relayUrl(args[13]).toString() });
-    return text === expected || text === expected.replace(
-      `<key>ExitTimeOut</key>\n  <integer>${EXIT_TIMEOUT_SECONDS}</integer>`,
-      `<key>ExitTimeOut</key>\n  <integer>${PREVIOUS_EXIT_TIMEOUT_SECONDS}</integer>`,
-    );
-  } catch { return false; }
-}
-
-function readOwnedPlist(path: string, scope: ServiceScope, logs: { out: string; err: string }, uid: number): string | undefined {
+function readOwnedPlist(path: string, scope: ServiceScope, logs: { out: string; err: string }, uid: number): ServiceTemplate | undefined {
   const listed = lstatOrNull(path, 'service_owned_elsewhere');
   if (!listed) return undefined;
   assertPrivateFile(listed, uid, 'service_owned_elsewhere');
@@ -342,8 +254,9 @@ function readOwnedPlist(path: string, scope: ServiceScope, logs: { out: string; 
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
-  if (!isOwnedPlist(text, scope, logs)) throw new AirError('service_owned_elsewhere');
-  return text;
+  const template = classifyServicePlist(text, scope, logs);
+  if (!template) throw new AirError('service_owned_elsewhere');
+  return template;
 }
 
 function writePlistAtomically(directory: string, target: string, bytes: Buffer, scope: ServiceScope, logs: { out: string; err: string }, uid: number): void {
@@ -393,7 +306,8 @@ export function installService(options: ServiceInstallOptions): { installed: tru
   if ((managedManifest === undefined) === (relay === undefined)) throw new AirError('invalid_command');
   const route: ServiceRoute = managedManifest === undefined ? { relay: relayUrl(relay!).toString() } : { managedManifest };
   if (managedManifest !== undefined) {
-    readManagedManifest(scope, { execPath: deps.execPath, cliPath: deps.cliPath, managedManifest });
+    const read = scope.isolated ? readManagedManifest : readNativeManagedManifest;
+    read(scope, { execPath: deps.execPath, cliPath: deps.cliPath, managedManifest });
   }
   // 只验证现有身份和配置，不复制代理配置到 plist。
   Store.open(scope.root).close();
@@ -402,15 +316,15 @@ export function installService(options: ServiceInstallOptions): { installed: tru
   return withServiceLock(scope, agents, () => {
     const logs = logPaths(scope.root);
     const target = plistPath(scope);
-    if (readOwnedPlist(target, scope, logs, deps.uid) === undefined) assertNoOrphan(deps, scope);
-    else if (probeJob(deps, scope, target).loaded) throw new AirError('service_already_loaded');
+    const existing = readOwnedPlist(target, scope, logs, deps.uid);
+    if (!existing) assertNoOrphan(deps, scope);
+    else if (probeJob(deps, scope, target, existing).loaded) throw new AirError('service_already_loaded');
 
     ensureDirectory(dirname(logs.out), deps.uid, true, 'invalid_service_path');
     prepareLogFile(logs.out, deps.uid);
     prepareLogFile(logs.err, deps.uid);
 
-    const plist = buildServicePlist({
-      ...scope, ...route, home: scopeHome(scope), outLog: logs.out, errLog: logs.err,
+    const plist = buildServicePlist(scope, logs, route, {
       execPath: managedManifest === undefined ? resolveRegularFile(deps.execPath, true) : deps.execPath,
       cliPath: managedManifest === undefined ? resolveRegularFile(deps.cliPath, false) : deps.cliPath,
     });
@@ -419,51 +333,14 @@ export function installService(options: ServiceInstallOptions): { installed: tru
   });
 }
 
-function jobTarget(label: string, uid: number): string {
-  return `gui/${uid}/${label}`;
-}
-
-function printJob(deps: ServiceDependencies, label: string): LaunchctlResult {
-  return deps.launchctl.run(['print', jobTarget(label, deps.uid)]);
-}
-
-function jobPid(output: string): number | undefined {
-  const match = /(?:^|\n)\s*pid = (\d+)\s*(?:\n|$)/.exec(output);
-  if (!match) return undefined;
-  const pid = Number(match[1]);
-  return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
-}
-
-function jobPath(output: string): string | undefined {
-  const match = /^\tpath = (.+)$/m.exec(output);
-  return match ? match[1].replace(/\r$/, '') : undefined;
-}
-
-function probeJob(deps: ServiceDependencies, scope: ServiceScope, path: string): { loaded: boolean; pid?: number } {
-  const printed = printJob(deps, scope.label);
-  if (printed.code === 113) return { loaded: false };
-  if (printed.code !== 0) throw new AirError('launchctl_failed');
-  // 已加载的标签必须指向本次安装的精确 plist，否则无法证明归属。
-  if (jobPath(printed.stdout) !== path) throw new AirError('service_owned_elsewhere');
-  const pid = jobPid(printed.stdout);
-  return pid === undefined ? { loaded: true } : { loaded: true, pid };
-}
-
-function assertNoOrphan(deps: ServiceDependencies, scope: ServiceScope): void {
-  const printed = printJob(deps, scope.label);
-  if (printed.code === 113) return;
-  if (printed.code !== 0) throw new AirError('launchctl_failed');
-  // 标签已加载但本地没有自有 plist：没有足够证据，不能卸载或报告成功。
-  throw new AirError('service_owned_elsewhere');
-}
-
 function statusOf(deps: ServiceDependencies, scope: ServiceScope, logs: { out: string; err: string }): ServiceStatus {
   const target = plistPath(scope);
-  if (readOwnedPlist(target, scope, logs, deps.uid) === undefined) {
+  const template = readOwnedPlist(target, scope, logs, deps.uid);
+  if (!template) {
     assertNoOrphan(deps, scope);
     return { installed: false, loaded: false };
   }
-  const job = probeJob(deps, scope, target);
+  const job = probeJob(deps, scope, target, template);
   return job.pid === undefined
     ? { installed: true, loaded: job.loaded }
     : { installed: true, loaded: job.loaded, pid: job.pid };
@@ -487,15 +364,16 @@ function withServiceLock<T>(scope: ServiceScope, agents: string, operation: () =
 }
 
 function withInstalledService<T>(target: ServiceTarget, missing: () => T,
-  operation: (scope: ServiceScope, deps: ServiceDependencies, path: string) => T): T {
+  operation: (scope: ServiceScope, deps: ServiceDependencies, path: string, template: ServiceTemplate) => T): T {
   const { scope, deps } = prepareTarget(target, target.deps);
   const agents = prepareLaunchAgents(scope.home, deps.uid, false, 'service_owned_elsewhere');
   const notInstalled = () => { assertNoOrphan(deps, scope); return missing(); };
   if (lstatOrNull(agents, 'service_owned_elsewhere') === null) return notInstalled();
   return withServiceLock(scope, agents, () => {
     const path = plistPath(scope);
-    if (readOwnedPlist(path, scope, logPaths(scope.root), deps.uid) === undefined) return notInstalled();
-    return operation(scope, deps, path);
+    const template = readOwnedPlist(path, scope, logPaths(scope.root), deps.uid);
+    if (!template) return notInstalled();
+    return operation(scope, deps, path, template);
   });
 }
 
@@ -503,14 +381,13 @@ function withInstalledService<T>(target: ServiceTarget, missing: () => T,
 export function migrateInstalledStore(target: ServiceTarget, operationId: string): { state_format: 2 } {
   const invalid = 'state_migration_invalid';
   if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-)4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(operationId)) throw new AirError(invalid);
-  return withInstalledService(target, () => { throw new AirError('service_not_installed'); }, (scope, deps, path) => {
-    if (scope.isolated || scope.label !== DEFAULT_LABEL || probeJob(deps, scope, path).loaded) throw new AirError(invalid);
+  return withInstalledService(target, () => { throw new AirError('service_not_installed'); }, (scope, deps, path, template) => {
+    if (template.kind !== 'native-managed' || probeJob(deps, scope, path, template).loaded) throw new AirError(invalid);
     const startup = managedPaths(scope);
-    const plist = readOwnedPlist(path, scope, logPaths(scope.root), deps.uid);
-    if (!plist || plistArray(plist, 'ProgramArguments')?.[12] !== '--managed-manifest') throw new AirError(invalid);
-    const manifest = readManagedManifest(scope, { ...startup, execPath: deps.execPath, cliPath: deps.cliPath });
+    const manifest = readNativeManagedManifest(scope, { ...startup, execPath: deps.execPath, cliPath: deps.cliPath });
     const check = () => {
       try {
+        if (readOwnedPlist(path, scope, logPaths(scope.root), deps.uid)?.kind !== 'native-managed') throw new AirError(invalid);
         const lock = join(scope.home, '.pi-air-install.lock');
         const dir = join(scope.home, '.pi-air-installing');
         if (resolveExistingRoot(lock) !== lock || resolveExistingRoot(dir) !== dir) throw new AirError(invalid);
@@ -525,7 +402,7 @@ export function migrateInstalledStore(target: ServiceTarget, operationId: string
     const initial = check();
     const store = Store.open(scope.root);
     try {
-      if (probeJob(deps, scope, path).loaded || !isDeepStrictEqual(check(), initial)) throw new AirError(invalid);
+      if (probeJob(deps, scope, path, template).loaded || !isDeepStrictEqual(check(), initial)) throw new AirError(invalid);
       store.migrateFormat({ kind: 'channel', operationId, identity: initial.identity });
       store.assertStartable();
       if (!isDeepStrictEqual(check(), initial) || store.state.format !== 2) throw new AirError(invalid);
@@ -535,42 +412,44 @@ export function migrateInstalledStore(target: ServiceTarget, operationId: string
 }
 
 export function startService(target: ServiceTarget): { loaded: true; pid?: number } {
-  return withInstalledService(target, () => { throw new AirError('service_not_installed'); }, (scope, deps, path) => {
-    const current = probeJob(deps, scope, path);
+  return withInstalledService(target, () => { throw new AirError('service_not_installed'); }, (scope, deps, path, template) => {
+    const native = template.kind === 'native-managed';
+    if (native) readNativeManagedManifest(scope, managedPaths(scope));
+    const current = probeJob(deps, scope, path, template);
     if (current.loaded) return { loaded: true, ...(current.pid === undefined ? {} : { pid: current.pid }) };
     const store = Store.open(scope.root);
     try { store.assertStartable(); } finally { store.close(); }
     validateLogs(scope.root, deps.uid);
     const result = deps.launchctl.run(['bootstrap', `gui/${deps.uid}`, path]);
-    if (result.code === 0) return { loaded: true };
-    const after = probeJob(deps, scope, path);
+    if (result.code === 0 && !native) return { loaded: true };
+    const after = probeJob(deps, scope, path, template);
     if (!after.loaded) throw new AirError('launchctl_failed');
     return { loaded: true, ...(after.pid === undefined ? {} : { pid: after.pid }) };
   });
 }
 
-function unloadService(scope: ServiceScope, deps: ServiceDependencies, path: string): void {
-  if (!probeJob(deps, scope, path).loaded) return;
+function unloadService(scope: ServiceScope, deps: ServiceDependencies, path: string, template: ServiceTemplate): void {
+  if (!probeJob(deps, scope, path, template).loaded) return;
   const deadline = performance.now() + BOOTOUT_WAIT_MS;
   const result = deps.launchctl.run(['bootout', jobTarget(scope.label, deps.uid)]);
   const sleep = new Int32Array(new SharedArrayBuffer(4));
   // bootout 可在作业收到 SIGTERM、但尚未清理 Worker 时返回；锁持续到作业实际消失。
-  while (probeJob(deps, scope, path).loaded) {
+  while (probeJob(deps, scope, path, template).loaded) {
     if (result.code !== 0 || performance.now() >= deadline) throw new AirError('launchctl_failed');
     Atomics.wait(sleep, 0, 0, BOOTOUT_POLL_MS);
   }
 }
 
 export function stopService(target: ServiceTarget): { loaded: false } {
-  return withInstalledService(target, () => ({ loaded: false }), (scope, deps, path) => {
-    unloadService(scope, deps, path);
+  return withInstalledService(target, () => ({ loaded: false }), (scope, deps, path, template) => {
+    unloadService(scope, deps, path, template);
     return { loaded: false };
   });
 }
 
 export function uninstallService(target: ServiceTarget): { installed: false } {
-  return withInstalledService(target, () => ({ installed: false }), (scope, deps, path) => {
-    unloadService(scope, deps, path);
+  return withInstalledService(target, () => ({ installed: false }), (scope, deps, path, template) => {
+    unloadService(scope, deps, path, template);
     // 删除前最后一次验证，不能删掉从 CLI 之外被替换的外来 plist。
     if (readOwnedPlist(path, scope, logPaths(scope.root), deps.uid) !== undefined) {
       try { unlinkSync(path); fsyncDirectory(dirname(path)); }

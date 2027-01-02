@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -22,6 +24,7 @@ function fakeLaunchctl() {
   let beforeCommand;
   return {
     calls,
+    native: undefined,
     get loaded() { return loaded; },
     set loaded(value) { loaded = value; },
     set plistPath(value) { plistPath = value; },
@@ -35,7 +38,11 @@ function fakeLaunchctl() {
       if (args[0] === 'print') {
         if (printCode !== undefined) return { code: printCode, stdout: '' };
         if (pendingPrints !== undefined && pendingPrints-- === 0) { loaded = false; pendingPrints = undefined; }
-        return loaded ? { code: 0, stdout: `gui/501/example = {\n\tpath = ${plistPath}\n\tpid = 4242\n}\n` } : { code: 113, stdout: '' };
+        if (!loaded) return { code: 113, stdout: '' };
+        const native = this.native;
+        const program = native ? `\tprogram = ${native.program}\n\targuments = {\n${native.args.map(arg => `\t\t${arg}\n`).join('')}\t}\n` : '';
+        const pid = native?.pid === false ? '' : '\tpid = 4242\n';
+        return { code: 0, stdout: `${args[1]} = {\n\tpath = ${plistPath}\n${program}${pid}}\n` };
       }
       if (args[0] === 'bootstrap') { loaded = true; return { code: 0, stdout: '' }; }
       if (args[0] === 'bootout') {
@@ -87,12 +94,91 @@ function managedWorld(w, { isolated = true } = {}) {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     writeFileSync(path, 'fixture', { mode: 0o700 });
   }
+  mkdirSync(agentDir, { mode: 0o700 });
   Store.init(root).close();
   const site = isolated ? 'http://127.0.0.1:5000' : 'https://air.yefengr.cn';
-  writeFileSync(managedManifest, JSON.stringify({ schema: 1, site, channel: 'stable', build: 29, data: 2,
-    arch: process.arch, files: 'a'.repeat(64) }), { mode: 0o600 });
+  const core = { schema: 1, site, build: 29, data: 2, arch: process.arch };
+  const putManifest = files => writeFileSync(managedManifest, JSON.stringify({ ...core, channel: 'stable', files }), { mode: 0o600 });
+  putManifest('a'.repeat(64));
   const base = w.target({ root, agentDir, dataDirExplicit: isolated, agentDirExplicit: isolated });
-  return { target: { ...base, deps: { ...base.deps, execPath, cliPath } }, managedManifest, execPath, cliPath };
+  const world = { target: { ...base, deps: { ...base.deps, execPath, cliPath } }, managedManifest, execPath, cliPath };
+  if (isolated) return world;
+  const app = dirname(managedManifest);
+  const contents = 'runtime/Pi Air Host.app/Contents';
+  const launcher = `${contents}/MacOS/PiAirHost`;
+  const header = Buffer.alloc(16);
+  header.writeUInt32LE(0xfeedfacf);
+  header.writeUInt32LE(process.arch === 'arm64' ? 0x0100000c : 0x01000007, 4);
+  header.writeUInt32LE(2, 12);
+  const icon = Buffer.alloc(8);
+  icon.write('icns');
+  icon.writeUInt32BE(icon.length, 4);
+  const files = new Map([
+    [launcher, header], [`${contents}/Info.plist`, 'stub'], [`${contents}/Resources/PiAirHost.icns`, icon],
+    [`${contents}/_CodeSignature/CodeResources`, 'stub'], ['host/dist/packed/worker/main.js', 'stub'],
+    ['host/package.json', JSON.stringify({ name: '@yefengr/pi-air', piAirBuild: core.build, piAirDataFormat: core.data })],
+  ]);
+  for (const [name, value] of files) {
+    const path = join(app, name);
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeFileSync(path, value, { mode: name === launcher ? 0o700 : 0o600 });
+  }
+  const digest = value => createHash('sha256').update(value).digest('hex');
+  const indexPath = join(app, 'files.json');
+  const index = { core: { ...core, launcher: 'mac-app-v1' }, installer: [],
+    app: [...files.keys(), 'runtime/bin/node', 'host/dist/packed/cli/main.js'].sort().map(name => {
+      const path = join(app, name);
+      return [name, modeOf(path) === 0o700, digest(readFileSync(path))];
+    }) };
+  const putIndex = value => {
+    const text = JSON.stringify(value);
+    writeFileSync(indexPath, text, { mode: 0o600 });
+    putManifest(digest(text));
+  };
+  putIndex(index);
+  const launcherPath = join(app, launcher);
+  const nodeArgs = [execPath, '--no-warnings', cliPath, 'run', '--data-dir', root, '--agent-dir', agentDir, '--managed-manifest', managedManifest];
+  w.launchctl.native = { program: launcherPath, args: [launcherPath] };
+  world.target.deps.processCommand = pid => {
+    assert.equal(pid, 4242);
+    return nodeArgs.join(' ');
+  };
+  return { ...world, app, contents, launcherPath, nodeArgs, index, indexPath, putIndex };
+}
+
+function mockSignature(t, app) {
+  const calls = [];
+  const output = {
+    info: { CFBundleIdentifier: DEFAULT_LABEL, CFBundleExecutable: 'PiAirHost', CFBundlePackageType: 'APPL',
+      CFBundleName: 'Pi Air Host', CFBundleDisplayName: 'Pi Air Host', CFBundleIconFile: 'PiAirHost.icns',
+      LSBackgroundOnly: true, LSMinimumSystemVersion: '13.5', PiAirNativeInput: 'a'.repeat(64) },
+    status: 0, entitlements: '',
+    signature: `Identifier=${DEFAULT_LABEL}\nSignature=adhoc\nCodeDirectory v=20500 size=496 flags=0x10002(adhoc,runtime) hashes=1+7\n`,
+  };
+  const mock = t.mock.method(childProcess, 'spawnSync', (tool, args, options) => {
+    calls.push([tool, ...args]);
+    assert.equal(options.encoding, 'utf8');
+    assert.deepEqual(options.env, { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C' });
+    if (tool === '/usr/bin/plutil') {
+      assert.deepEqual(args, ['-convert', 'json', '-o', '-', join(app, 'runtime/Pi Air Host.app/Contents/Info.plist')]);
+      return { status: 0, stdout: JSON.stringify(output.info), stderr: '' };
+    }
+    assert.equal(tool, '/usr/bin/codesign');
+    const bundle = join(app, 'runtime/Pi Air Host.app');
+    if (args[0] === '--verify') {
+      if (args.at(-1) === join(app, 'runtime/bin/node')) {
+        assert.match(args[3], /anchor apple generic.*identifier "node".*HX7739G8FX/u);
+        return { status: output.nodeStatus ?? 0, stdout: '', stderr: '' };
+      }
+      assert.deepEqual(args, ['--verify', '--strict', '--all-architectures', bundle]);
+      return { status: output.status, stdout: '', stderr: '' };
+    }
+    assert.deepEqual(args, ['--display', '--verbose=4', '--entitlements', '-', bundle]);
+    return { status: 0, stdout: output.entitlements, stderr: output.signature };
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  return { calls, output };
 }
 
 function programArgs(plist) {
@@ -461,28 +547,152 @@ test('bootstrap 前重新校验日志目录和文件权限', (t) => {
   assert.equal(w.launchctl.calls.some((args) => args[0] === 'bootstrap'), false);
 });
 
-test('受管 plist 只替换路由参数，能交接旧固定 Relay，且不在 service status 读清单', (t) => {
+test('正式受管 plist 只换 ProgramArguments，保留固定 Relay 与坏包停服语义', (t) => {
   const w = world(t, DEFAULT_LABEL);
-  const { target, managedManifest, execPath, cliPath } = managedWorld(w, { isolated: false });
+  const { target, managedManifest, launcherPath, app, nodeArgs } = managedWorld(w, { isolated: false });
+  const signature = mockSignature(t, app);
   const plist = join(w.home, LAUNCH_AGENTS, `${target.label}.plist`);
   installService({ ...target, relay: 'ws://127.0.0.1:3000' });
   const old = readFileSync(plist, 'utf8');
+  assert.throws(() => migrateInstalledStore(target, randomUUID()), { code: 'state_migration_invalid' });
   const identity = readFileSync(join(target.root, 'identity.json'));
   assert.deepEqual(installService({ ...target, managedManifest }), { installed: true });
   const managed = readFileSync(plist, 'utf8');
-  assert.deepEqual(programArgs(managed), [...programArgs(old).slice(0, 12), '--managed-manifest', managedManifest]);
-  assert.equal(programArgs(managed)[4], execPath);
-  assert.equal(programArgs(managed)[6], cliPath);
+  assert.deepEqual(programArgs(managed), [launcherPath]);
+  const argumentsKey = /(<key>ProgramArguments<\/key>\n  <array>\n)[\s\S]*?(  <\/array>)/u;
+  assert.equal(managed, old.replace(argumentsKey, `$1    <string>${launcherPath}</string>\n$2`));
   assert.deepEqual(readFileSync(join(target.root, 'identity.json')), identity);
+  const legacyArgs = [...programArgs(old).slice(0, 4), ...nodeArgs];
+  for (const foreign of [
+    managed.replace(argumentsKey, `$1${legacyArgs.map(arg => `    <string>${arg}</string>\n`).join('')}$2`),
+    managed.replace('</array>', '  <string>--registration</string>\n  </array>'),
+    managed.replace('</dict>', '<key>AssociatedBundleIdentifiers</key><array/></dict>'),
+  ]) {
+    writeFileSync(plist, foreign);
+    assert.throws(() => serviceStatus(target), { code: 'service_owned_elsewhere' });
+    assert.throws(() => migrateInstalledStore(target, randomUUID()), { code: 'service_owned_elsewhere' });
+  }
+  writeFileSync(plist, managed);
+  assert.deepEqual(startService(target), { loaded: true, pid: 4242 });
+  const checks = signature.calls.length;
   writeFileSync(managedManifest, 'bad manifest');
-  assert.deepEqual(serviceStatus(target), { installed: true, loaded: false });
+  assert.throws(() => startService(target), { code: 'invalid_managed_manifest' });
   assert.throws(() => installService({ ...target, managedManifest }), { code: 'invalid_managed_manifest' });
   assert.equal(readFileSync(plist, 'utf8'), managed);
+  assert.deepEqual(serviceStatus(target), { installed: true, loaded: true, pid: 4242 });
+  assert.deepEqual(stopService(target), { loaded: false });
+  assert.deepEqual(uninstallService(target), { installed: false });
+  assert.equal(signature.calls.length, checks);
+});
+
+test('正式受管作业只有限重查过渡；加载路径、实参与稳定期命令必须同时匹配', t => {
+  const w = world(t, DEFAULT_LABEL);
+  const { target, managedManifest, launcherPath, app, nodeArgs } = managedWorld(w, { isolated: false });
+  mockSignature(t, app);
+  installService({ ...target, managedManifest });
+  let checks = 0;
+  target.deps.processCommand = () => ++checks === 1 ? launcherPath : nodeArgs.join(' ');
+  assert.deepEqual(startService(target), { loaded: true, pid: 4242 });
+  assert.equal(checks, 2);
+  checks = 0;
+  target.deps.processCommand = () => ++checks === 1 ? undefined : nodeArgs.join(' ');
+  assert.deepEqual(serviceStatus(target), { installed: true, loaded: true, pid: 4242 });
+  assert.equal(checks, 2);
+  const actions = [serviceStatus, stopService, uninstallService, startService];
+  for (const wrong of [nodeArgs.slice(0, -1).join(' '), `${launcherPath} --register`, `${nodeArgs.join(' ')} --extra`]) {
+    checks = 0;
+    target.deps.processCommand = () => { checks++; return wrong; };
+    for (const action of actions) assert.throws(() => action(target), { code: 'service_owned_elsewhere' });
+    assert.equal(checks, actions.length, '矛盾证据不靠多次重试放行');
+  }
+  target.deps.processCommand = () => nodeArgs.join(' ');
+  w.launchctl.native.args = [launcherPath, '--register'];
+  for (const action of actions) assert.throws(() => action(target), { code: 'service_owned_elsewhere' });
+  w.launchctl.native.args = [launcherPath];
+  w.launchctl.native.program = nodeArgs[0];
+  assert.throws(() => stopService(target), { code: 'service_owned_elsewhere' });
+  w.launchctl.native.program = launcherPath;
+  target.deps.processCommand = () => {
+    w.launchctl.native.program = nodeArgs[0];
+    return nodeArgs.join(' ');
+  };
+  assert.throws(() => stopService(target), { code: 'service_owned_elsewhere' });
+  w.launchctl.native.program = launcherPath;
+  target.deps.processCommand = () => launcherPath;
+  assert.throws(() => stopService(target), { code: 'service_owned_elsewhere' });
+  assert.equal(w.launchctl.calls.filter(([action]) => action === 'bootout').length, 0);
+  w.launchctl.native.pid = false;
+  assert.deepEqual(serviceStatus(target), { installed: true, loaded: true });
+  assert.deepEqual(stopService(target), { loaded: false });
+});
+
+test('正式受管 install/start 拒绝错索引、实物、架构与签名', t => {
+  const w = world(t, DEFAULT_LABEL);
+  const { target, managedManifest, launcherPath, contents, app, index, indexPath, putIndex } = managedWorld(w, { isolated: false });
+  const { output } = mockSignature(t, app);
+  const install = () => installService({ ...target, managedManifest });
+  install();
+  const invalid = { code: 'invalid_managed_manifest' };
+  const reject = () => {
+    assert.throws(install, invalid);
+    assert.throws(() => startService(target), invalid);
+    assert.deepEqual(serviceStatus(target), { installed: true, loaded: false });
+    assert.equal(w.launchctl.calls.some(([action]) => action === 'bootstrap'), false);
+  };
+  const direct = { ...index.core };
+  delete direct.launcher;
+  for (const core of [direct, { ...index.core, launcher: 'unknown' }, { ...index.core, arch: 'wrong' }, { ...index.core, extra: false }]) {
+    putIndex({ ...index, core });
+    reject();
+  }
+  for (const appRows of [index.app.slice(1), [...index.app, index.app[0]], [...index.app].reverse()]) {
+    putIndex({ ...index, app: appRows });
+    reject();
+  }
+  putIndex(index);
+  writeFileSync(indexPath, `${JSON.stringify(index)}\n`);
+  reject();
+  putIndex(index);
+  chmodSync(launcherPath, 0o755);
+  reject();
+  chmodSync(launcherPath, 0o700);
+  const extra = join(app, contents, 'unexpected');
+  mkdirSync(extra, { mode: 0o700 });
+  reject();
+  rmSync(extra, { recursive: true });
+  const icon = join(app, contents, 'Resources', 'PiAirHost.icns');
+  const iconBytes = readFileSync(icon);
+  rmSync(icon);
+  symlinkSync(launcherPath, icon);
+  reject();
+  rmSync(icon);
+  writeFileSync(icon, iconBytes, { mode: 0o600 });
+  const entry = readFileSync(launcherPath);
+  const wrongArch = Buffer.from(entry);
+  wrongArch.writeUInt32LE(process.arch === 'arm64' ? 0x01000007 : 0x0100000c, 4);
+  writeFileSync(launcherPath, wrongArch);
+  const digest = createHash('sha256').update(wrongArch).digest('hex');
+  putIndex({ ...index, app: index.app.map(row => join(app, row[0]) === launcherPath ? [row[0], true, digest] : row) });
+  reject();
+  writeFileSync(launcherPath, entry);
+  putIndex(index);
+  output.status = 1;
+  reject();
+  output.status = 0;
+  output.nodeStatus = 1;
+  reject();
+  output.nodeStatus = 0;
+  output.entitlements = '<dict/>';
+  reject();
+  output.entitlements = '';
+  output.signature = output.signature.replace('0x10002(adhoc,runtime)', '0x2(adhoc)');
+  reject();
 });
 
 test('离线格式 1 仅同包 starting 可升级；安装和查询不升级，bootstrap 前拒绝未迁移数据', t => {
   const w = world(t, DEFAULT_LABEL);
-  const { target, managedManifest } = managedWorld(w, { isolated: false });
+  const { target, managedManifest, app, index, putIndex } = managedWorld(w, { isolated: false });
+  mockSignature(t, app);
   const statePath = join(target.root, 'state.json');
   const identityPath = join(target.root, 'identity.json');
   const state = JSON.parse(readFileSync(statePath));
@@ -510,6 +720,12 @@ test('离线格式 1 仅同包 starting 可升级；安装和查询不升级，b
     assert.equal(readFileSync(statePath, 'utf8'), source);
   }
   put({});
+  const direct = { ...index.core };
+  delete direct.launcher;
+  putIndex({ ...index, core: direct });
+  assert.throws(upgrade, { code: 'invalid_managed_manifest' });
+  assert.equal(readFileSync(statePath, 'utf8'), source);
+  putIndex(index);
   assert.deepEqual(upgrade(), { state_format: 2 });
   assert.deepEqual(upgrade(), { state_format: 2 });
   assert.equal(readFileSync(join(target.root, `state.before-format-2-${operationId}.json`), 'utf8'), source);
@@ -532,6 +748,7 @@ test('隔离受管安装拒绝双路由、外部 Node/CLI 和错误 plist 参数
   installService({ ...target, managedManifest });
   const own = readFileSync(plist, 'utf8');
   assert.equal(programArgs(own)[2], `HOME=${target.root}`);
+  assert.throws(() => migrateInstalledStore(target, randomUUID()), { code: 'state_migration_invalid' });
   assert.deepEqual(startService(target), { loaded: true });
   assert.deepEqual(stopService(target), { loaded: false });
   const calls = w.launchctl.calls.length;

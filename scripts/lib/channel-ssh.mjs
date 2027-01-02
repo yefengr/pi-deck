@@ -7,7 +7,7 @@ import { need } from './channel-transaction-files.mjs';
 
 const control = fileURLToPath(new URL('../../', import.meta.url));
 const sshFlags = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=10'];
-const modules = ['air-mac', 'release-host', 'channel-mac-format', 'channel-reservation',
+const modules = ['air-mac', 'release-host', 'channel-mac-format', 'channel-mac-launcher', 'channel-reservation',
   'channel-promotion', 'channel-repository', 'channel-preflight', 'channel-remote', 'verify-steps', 'verify-macos-tests', 'channel-nginx', 'channel-plan', 'channel-transaction', 'channel-transaction-state', 'channel-transaction-files',
   'channel-docker', 'channel-docker-files', 'channel-docker-engine', 'channel-docker-probe'];
 

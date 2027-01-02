@@ -6,9 +6,11 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { wrapMacCore } from '../lib/channel-mac-bundle.mjs';
 import { CLI, cliScript, fileSummary, indexFiles, INSTALL_FILES, NODE, readManifest, SEARCH_LICENSES, SITE, verifyApp, WORKER } from '../lib/channel-mac-format.mjs';
+import { APP_MEMBERS, LAUNCHER } from '../lib/channel-mac-launcher.mjs';
 import { targetContext } from '../channel-install.mjs';
 
-function files(t, { legacy = false, data = 2 } = {}) {
+const runtimeFixture = { verifySignature() {} };
+function files(t, { legacy = false, data = 2, native = false } = {}) {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "mac 'zip-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const app = join(dir, 'app');
@@ -23,10 +25,15 @@ function files(t, { legacy = false, data = 2 } = {}) {
     mkdirSync(join(app, dirname(path)), { recursive: true });
     writeFileSync(join(app, path), path, { mode: 0o600 });
   }
-  const installer = INSTALL_FILES.map(name => {
+  if (native) for (const [name, executable] of APP_MEMBERS) {
+    mkdirSync(dirname(join(app, name)), { recursive: true, mode: 0o700 });
+    writeFileSync(join(app, name), name, { mode: executable ? 0o700 : 0o600 });
+  }
+  const scripts = INSTALL_FILES.filter(name => (native || !name.endsWith('-launcher.mjs')) && (!legacy || !/mac-(search|fetch)/u.test(name)));
+  const installer = scripts.map(name => {
     const path = join(dir, name);
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, `fixture ${name}`);
+    writeFileSync(path, `fixture ${name}`, { mode: name === 'install.command' ? 0o700 : 0o600 });
     return [name, fileSummary(path).sha256];
   });
   const index = join(app, 'files.json');
@@ -34,17 +41,16 @@ function files(t, { legacy = false, data = 2 } = {}) {
   if (legacy) {
     rmSync(join(app, 'host/licenses'), { recursive: true });
     entries = entries.filter(([path]) => !path.startsWith('host/licenses/'));
-    installer.splice(installer.findIndex(([name]) => name === 'lib/channel-mac-search.mjs'), 1);
   }
-  writeFileSync(index, JSON.stringify({ core, installer, app: entries }));
+  writeFileSync(index, JSON.stringify({ core: native ? { ...core, launcher: LAUNCHER } : core, installer, app: entries }), { mode: 0o600 });
   const manifest = { ...core, files: fileSummary(index).sha256, channel: 'preview' };
-  return { dir, app, manifest };
+  return { dir, app, manifest, scripts };
 }
 
 test('同一核心 ZIP 可确定性生成两个渠道包，拒绝错构建、摘要、架构及覆盖已有输出', t => {
-  const { dir, manifest } = files(t);
+  const { dir, manifest, scripts } = files(t);
   const source = join(dir, 'core.zip');
-  execFileSync('/usr/bin/zip', ['-q', '-X', '-r', source, 'app', ...INSTALL_FILES], { cwd: dir });
+  execFileSync('/usr/bin/zip', ['-q', '-X', '-r', '-D', source, 'app', ...scripts], { cwd: dir });
   const expected = fileSummary(source);
   const base = { source, expected, arch: process.arch, channel: 'preview', version: '1.0.0-rc.10', build: 18, data: 2 };
   const output = join(dir, 'one.zip');
@@ -59,15 +65,15 @@ test('同一核心 ZIP 可确定性生成两个渠道包，拒绝错构建、摘
   for (const [file, channel] of [[stable, 'stable'], [output, 'preview']]) {
     const target = join(dir, channel);
     execFileSync('/usr/bin/unzip', ['-qq', file, '-d', target]);
-    assert.deepEqual(verifyApp(join(target, 'app'), undefined, true), { ...manifest, channel });
+    assert.deepEqual(verifyApp(join(target, 'app')), { ...manifest, channel });
+    assert.throws(() => verifyApp(join(target, 'app'), undefined, true), /缺少正式应用入口/u);
   }
 });
 
 for (const legacy of [false, true]) test(`格式 1 核心原样换渠道，${legacy ? '不新增旧安装器不接受的显示文件' : '有显示文件也不能作为新版安装源'}`, t => {
-  const { dir, manifest } = files(t, { legacy, data: 1 });
+  const { dir, manifest, scripts } = files(t, { legacy, data: 1 });
   const source = join(dir, 'legacy-core.zip');
-  const scripts = INSTALL_FILES.filter(name => !legacy || name !== 'lib/channel-mac-search.mjs');
-  execFileSync('/usr/bin/zip', ['-q', '-X', '-r', source, 'app', ...scripts], { cwd: dir });
+  execFileSync('/usr/bin/zip', ['-q', '-X', '-r', '-D', source, 'app', ...scripts], { cwd: dir });
   const expected = fileSummary(source);
   const output = join(dir, 'stable.zip');
   wrapMacCore({ source, expected, build: manifest.build, data: manifest.data,
@@ -87,9 +93,9 @@ for (const legacy of [false, true]) test(`格式 1 核心原样换渠道，${leg
 });
 
 test('离线包不跟随链接或目录外读取，识别文件内容、权限与外层脚本篡改', t => {
-  const { app, dir, manifest } = files(t);
+  const { app, dir, manifest } = files(t, { native: true });
   const path = join(app, 'manifest.json');
-  const read = () => verifyApp(app, manifest, true);
+  const read = () => verifyApp(app, manifest, true, runtimeFixture);
   for (const item of [{ site: 'https://example.com' }, { relay: 'wss://example.com' }, { data: 3 }, { channel: 'stable' },
     { schema: 2 }, { files: '0'.repeat(64) }, { arch: 'other' }, { build: 0 }]) {
     writeFileSync(path, JSON.stringify({ ...manifest, ...item }));
@@ -147,11 +153,11 @@ test('离线包不跟随链接或目录外读取，识别文件内容、权限�
   }
   writeFileSync(join(dir, 'install.command'), 'edited');
   assert.throws(read);
-  assert.deepEqual(verifyApp(app, manifest), manifest);
+  assert.deepEqual(verifyApp(app, manifest, false, runtimeFixture), manifest);
 });
 
 test('文件摘要重算后仍拒绝内外数据格式冲突，或实际 Host 包声明缺失、不符', t => {
-  const { app, manifest, dir } = files(t);
+  const { app, manifest, dir } = files(t, { native: true });
   const indexPath = join(app, 'files.json');
   const index = JSON.parse(readFileSync(indexPath, 'utf8'));
   const put = value => {
@@ -165,7 +171,7 @@ test('文件摘要重算后仍拒绝内外数据格式冲突，或实际 Host �
   for (const piAirDataFormat of [undefined, 1, 3, '2']) {
     writeFileSync(join(app, 'host/package.json'), JSON.stringify({ name: '@yefengr/pi-air', piAirBuild: build, piAirDataFormat }));
     put({ ...index, app: indexFiles(app) });
-    assert.throws(() => verifyApp(app, undefined, true), /Host 包的构建或数据格式声明不符/u);
+    assert.throws(() => verifyApp(app, undefined, true, runtimeFixture), /Host 包的构建或数据格式声明不符/u);
   }
 });
 

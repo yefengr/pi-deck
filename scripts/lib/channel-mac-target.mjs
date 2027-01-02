@@ -5,7 +5,8 @@ import {
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { AIR_RELAY, SYSTEM_PATH, must, rcNumber } from './air-mac.mjs';
-import { cliScript, fileSummary, readManifest } from './channel-mac-format.mjs';
+import { cliScript, fileSummary, readManifest, validateIndex, verifyPackagedHost } from './channel-mac-format.mjs';
+import { EXECUTABLE, LAUNCHER, verifyLauncher } from './channel-mac-launcher.mjs';
 import { HostReleaseError } from './release-host.mjs';
 
 const LABEL = 'com.pi-air.host';
@@ -140,25 +141,24 @@ function checkRc2Package(ctx, pkg) {
 }
 
 // 老包可能自带搜索工具，不按新版目录重建索引。核对原索引、构建和将执行的入口。
-export function installedManifest(ctx, app) {
+export function installedProgram(ctx, app) {
   ownedFile(ctx, join(app, 'manifest.json'), TARGET_ERROR, { privateMode: true });
   const manifest = readManifest(app);
   const path = join(app, 'files.json');
   const text = readChecked(path, ownedFile(ctx, path, TARGET_ERROR, { privateMode: true }), MAX_INDEX, TARGET_ERROR);
-  const index = JSON.parse(text);
-  const { schema, site, build, data, arch } = manifest;
-  must(manifest.files === sha256(text) && isDeepStrictEqual(index.core, { schema, site, build, data, arch }), TARGET_ERROR);
-  for (const key of [RUNTIME, `host/${ENTRY}`, 'host/package.json']) {
+  must(manifest.files === sha256(text), TARGET_ERROR);
+  const index = validateIndex(JSON.parse(text), manifest);
+  verifyLauncher(app, index, ctx.runtime);
+  for (const key of [RUNTIME, `host/${ENTRY}`, `host/${WORKER}`, 'host/package.json']) {
     const file = join(app, key);
-    ownedFile(ctx, file, TARGET_ERROR);
+    const info = ownedFile(ctx, file, TARGET_ERROR, { executable: key === RUNTIME });
     const rows = index.app.filter(row => row[0] === key);
-    must(rows.length === 1 && rows[0][2] === fileSummary(file).sha256, TARGET_ERROR);
+    must(rows.length === 1 && rows[0][1] === Boolean(info.mode & 0o100) && rows[0][2] === fileSummary(file).sha256, TARGET_ERROR);
   }
   const pkg = join(app, 'host/package.json');
-  const host = JSON.parse(readChecked(pkg, ownedFile(ctx, pkg, TARGET_ERROR), MAX_PACKAGE_JSON, TARGET_ERROR));
-  must(host.name === PACKAGE && host.piAirBuild === build &&
-    (host.piAirDataFormat === data || (data === 1 && host.piAirDataFormat === undefined)), FORMAT_ERROR);
-  return manifest;
+  const bytes = readChecked(pkg, ownedFile(ctx, pkg, TARGET_ERROR), MAX_PACKAGE_JSON, TARGET_ERROR);
+  try { verifyPackagedHost(bytes, index); } catch { throw new HostReleaseError(FORMAT_ERROR); }
+  return index.core.launcher ? { manifest, launcher: index.core.launcher } : { manifest };
 }
 
 export function assertPreviousData(ctx, record, app) {
@@ -167,7 +167,11 @@ export function assertPreviousData(ctx, record, app) {
   if (record.kind === 'rc2') {
     checkRc2Package(ctx, app);
     must(record.priorData === 1, FORMAT_ERROR);
-  } else must(record.kind === 'managed' && installedManifest(ctx, app).data === record.priorData, FORMAT_ERROR);
+    return;
+  }
+  const { manifest, launcher } = installedProgram(ctx, app);
+  must(record.kind === 'managed' && manifest.data === record.priorData, FORMAT_ERROR);
+  return launcher;
 }
 
 function inspectManaged(ctx, app, bin) {
@@ -184,7 +188,7 @@ function inspectManaged(ctx, app, bin) {
   ownedFile(ctx, entry, TARGET_ERROR);
   ownedFile(ctx, worker, TARGET_ERROR);
   checkManagedCommand(ctx);
-  return { kind: 'managed', node, entry, command, manifest: installedManifest(ctx, app) };
+  return { kind: 'managed', node, entry, command, ...installedProgram(ctx, app) };
 }
 
 function checkManagedCommand(ctx, command = ctx.command) {
@@ -273,7 +277,12 @@ export function ensureLocalCommand(ctx) {
 }
 
 function serviceArgs(ctx, target) {
-  return ['/usr/bin/env', '-i', `HOME=${ctx.home}`, `PATH=${SYSTEM_PATH}`, target.node, '--no-warnings', target.entry,
+  if (target.launcher === LAUNCHER) return [join(ctx.productRoot, 'app', EXECUTABLE)];
+  return ['/usr/bin/env', '-i', `HOME=${ctx.home}`, `PATH=${SYSTEM_PATH}`, ...nodeArgs(ctx, target)];
+}
+
+function nodeArgs(ctx, target) {
+  return [target.node, '--no-warnings', target.entry,
     'run', '--data-dir', ctx.root, '--agent-dir', ctx.agent,
     ...(target.kind === 'rc2' ? ['--relay', `${AIR_RELAY}/`] : ['--managed-manifest', join(ctx.productRoot, 'app/manifest.json')])];
 }
@@ -296,7 +305,7 @@ function expectedPlist(ctx, args) {
   ].join('\n');
 }
 
-async function launchJob(ctx, checkDomain = false) {
+async function launchJob(ctx, checkDomain = false, executable) {
   const domain = `gui/${ctx.uid}`;
   if (checkDomain) {
     try { await ctx.run('/bin/launchctl', ['print', domain]); }
@@ -309,6 +318,12 @@ async function launchJob(ctx, checkDomain = false) {
     throw new HostReleaseError(JOB_ERROR);
   }
   const paths = [...output.matchAll(/^\tpath = ([^\r\n]+)\r?$/gmu)];
+  if (executable) {
+    const lines = output.replaceAll('\r\n', '\n').split('\n');
+    const pos = lines.indexOf('\targuments = {');
+    must(lines.filter(line => line.startsWith('\tprogram = ')).length === 1 && lines.includes(`\tprogram = ${executable}`) &&
+      pos >= 0 && lines.lastIndexOf('\targuments = {') === pos && lines[pos + 1] === `\t\t${executable}` && lines[pos + 2] === '\t}', JOB_ERROR);
+  }
   const pids = [...output.matchAll(/^\tpid = ([^\r\n]+)\r?$/gmu)];
   const rawPid = pids[0]?.[1];
   const pid = Number(rawPid);
@@ -439,7 +454,7 @@ function assertReservationOwnersGone(ctx, rows) {
   }
 }
 
-export async function inspectTarget(ctx, { beforeStop = false } = {}) {
+export async function inspectTarget(ctx, { beforeStop = false, afterStart = false } = {}) {
   try {
     validatePaths(ctx);
     const legacy = findLegacy(ctx);
@@ -460,16 +475,25 @@ export async function inspectTarget(ctx, { beforeStop = false } = {}) {
     const hasManaged = Boolean(stat(app) || stat(bin));
     must(hasManaged !== Boolean(legacy), TARGET_ERROR);
     const target = hasManaged ? inspectManaged(ctx, app, bin) : inspectRc2(ctx, legacy);
-    checkPathCommands(ctx, target.command);
+    // 已启动后的验活只认固定程序和作业，迟到的快捷命令冲突由 finishCommand 单独报告。
+    if (beforeStop || !afterStart) checkPathCommands(ctx, target.command);
     const args = serviceArgs(ctx, target);
     const text = readChecked(ctx.plist, ownedFile(ctx, ctx.plist, TARGET_ERROR, { privateMode: true }), MAX_PLIST, TARGET_ERROR);
     must(text === expectedPlist(ctx, args), TARGET_ERROR);
     if (job.loaded) {
       // 在线只核对静态格式，不检查动态槽位、租约或上传预约；正常任务由 Host 停服时处理。
       if (beforeStop) assertLiveFormat(ctx, target);
-      const rows = await processRows(ctx);
+      let rows = await processRows(ctx);
+      if (target.launcher === LAUNCHER) {
+        // 只允许同 PID 从无参数原生入口过渡到固定 Node；矛盾或超时不认领。
+        for (let i = 0; job.pid && rows.get(job.pid)?.command === args[0] && i < 20; i++) {
+          await ctx.runtime.sleep(100);
+          rows = await processRows(ctx);
+        }
+        must(isDeepStrictEqual(await launchJob(ctx, false, args[0]), job), JOB_ERROR);
+      }
       checkIndependent(ctx, rows, { ...target, ...job });
-      must(job.pid === undefined || rows.get(job.pid)?.command === args.slice(4).join(' '), JOB_ERROR);
+      must(job.pid === undefined || rows.get(job.pid)?.command === nodeArgs(ctx, target).join(' '), JOB_ERROR);
       if (beforeStop) await checkExternalWriters(ctx, rows, job.pid);
     }
     return { ...target, ...job };

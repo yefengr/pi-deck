@@ -65,6 +65,8 @@ HOSTNAME=127.0.0.1 PORT=4173 pnpm --filter pwa start
 
 ## 安装 Host
 
+新版 Mac 渠道包使用独立的 Pi Air Host 后台应用入口（macOS 13.5 起）。文件夹访问由用户在 Mac 上决定，见[权限设置与排查](host/README.md#mac-上的文件访问权限)。手动固定 Relay 和 npm 安装方式不使用这个身份。
+
 **Mac 新装或升级（包括从 RC.2 升级）**：在[版本与下载](https://air.yefengr.cn/app/settings)选择 Apple 芯片（arm64）或 Intel（x64），按对应 GitHub Release 正文核对 SHA-256，解压到新目录，选好时机双击 `install.command` 即可自动安装。安装包自带 Node 和运行依赖，无需克隆仓库、安装 npm 或退出使用独立目录的 Pi Deck。升级会重启 Host，请先安排好在途任务。具体步骤和 macOS 授权提示见[安装说明](host/README.md#安装)。
 
 安装后运行 `pi-air status`（快捷命令不可用时用 `~/.pi-air/bin/pi-air status`），核对 `host_running`、`host_build` 和联网后的 `relay_online`。新用户接着[添加项目并配对](host/docs/workspace.md#从配对到第一次回复)；升级保留身份、授权和会话，无需重新配对。

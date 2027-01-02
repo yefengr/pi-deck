@@ -28,7 +28,8 @@ test('空 HOME 仅准备锁定的 Corepack 工具与 buildx，不带入用户配
   assert.equal(await readFile(join(home, pnpm, 'bin/pnpm.cjs'), 'utf8'), 'test');
 });
 import { assembleChannel, planChannel } from '../lib/channel-plan.mjs';
-import { HOST_PACKAGE, SITE } from '../lib/channel-mac-format.mjs';
+import { fileSummary, HOST_PACKAGE, SITE } from '../lib/channel-mac-format.mjs';
+import { writeCoreFixture } from './channel-smoke-fixture.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const proof = text => ({ bytes: Buffer.byteLength(text), sha256: hash(text) });
@@ -114,28 +115,19 @@ function mockBuilder({ cwd, stage, home }, overrides = {}) {
       assert.equal(opts.cwd, cwd);
       assert.match(args[2], /scripts\/lib\/channel-mac-bundle.mjs/u);
       assert.ok(calls.some(([, argv]) => argv[0] === 'host/scripts/build-package.mjs'));
-      const [, arch, runtime, out] = args.slice(args.indexOf('--') + 1);
+      const [rawBuild, arch, runtime, out] = args.slice(args.indexOf('--') + 1);
       assert.equal(await readFile(runtime, 'utf8'), arch);
       assert.ok(out.startsWith(`${stage}/.build-`) && out.endsWith(`/${arch}.zip`));
       maxConcurrent = Math.max(maxConcurrent, ++concurrent);
       try {
         await delay(arch === 'arm64' ? 2 : 20);
         if (overrides.failCore === arch) throw new Error('internal path and token must not be forwarded');
-        const payload = `core:${arch}`;
-        await writeFile(out, payload);
-        return JSON.stringify(proof(payload));
+        const packageData = Object.hasOwn(overrides.packageFields ?? {}, arch) ? overrides.packageFields[arch] : 2;
+        const format = overrides.coreFormats?.[arch] === 1 ? 'rc10' : overrides.oldLayout ? 'current' : 'native';
+        writeCoreFixture(out, arch, { format, packageData, build: Number(rawBuild), coreArch: overrides.arch ?? arch,
+          change: ({ app }) => { if (overrides.packageHash) app.find(([name]) => name === HOST_PACKAGE)[2] = overrides.packageHash; } });
+        return JSON.stringify(fileSummary(out));
       } finally { concurrent--; }
-    }
-    if (file === '/usr/bin/unzip') {
-      const [, out, member] = args;
-      const [, arch] = (await readFile(out, 'utf8')).split(':');
-      const build = Number(out.split('/').at(-2));
-      const piAirDataFormat = Object.hasOwn(overrides.packageFields ?? {}, arch) ? overrides.packageFields[arch] : 2;
-      const pkg = JSON.stringify({ name: '@yefengr/pi-air', piAirBuild: build, piAirDataFormat });
-      if (member === `app/${HOST_PACKAGE}`) return pkg;
-      assert.equal(member, 'app/files.json');
-      return JSON.stringify({ core: { site: SITE, schema: 1, data: overrides.coreFormats?.[arch] ?? 2, build, arch: overrides.arch ?? arch },
-        app: [[HOST_PACKAGE, false, overrides.packageHash ?? hash(pkg)]], installer: [] });
     }
     if (file === 'docker' && args[0] === 'buildx') {
       assert.ok(opts.cwd.startsWith(`${stage}/.build-`));
@@ -201,7 +193,7 @@ test('初次候选用指定检出的协议和打包入口；两种 Host 架构�
   assert.deepEqual(Object.keys(builds).sort(), ['host', 'pwa', 'relay']);
   assert.deepEqual(builds.relay, { id: 1, input: inputs.relay, outer: protocol.outer, imageSha256: dockerId.slice(7) });
   assert.deepEqual(builds.host, { id: 1, input: inputs.host, ...protocol, data: 2,
-    payloads: { arm64: proof('core:arm64'), x64: proof('core:x64') } });
+    payloads: { arm64: fileSummary(join(args.stage, 'cores/1/arm64.zip')), x64: fileSummary(join(args.stage, 'cores/1/x64.zip')) } });
   for (const key of Object.keys(protocol)) assert.equal(builds.pwa[key], protocol[key]);
   assert.deepEqual((await readdir(args.stage)).sort(), ['cores', 'relay.tar', 'shell', 'versions']);
   assert.deepEqual((await readdir(join(args.stage, 'cores/1'))).sort(), ['arm64.zip', 'x64.zip']);
@@ -274,6 +266,7 @@ for (const [label, overrides, error] of [
   ['PWA 壳旧入口', { legacy: 'not RC.2' }, /未绑定选定的 RC.2/u],
   ['Relay 镜像平台', { platform: 'amd64' }, /镜像的平台、来源或实际构建号/u],
   ['核心架构', { arch: 'arm64' }, /核心架构或编号/u],
+  ['格式 2 旧直启布局', { oldLayout: true }, /新构建必须使用原生 Host 入口/u],
   ['x64 核心格式', { coreFormats: { x64: 1 } }, /新构建必须使用当前 Host 数据格式/u],
   ['两架构都为旧核心格式', { coreFormats: { arm64: 1, x64: 1 } }, /新构建必须使用当前 Host 数据格式/u],
   ['x64 包声明与核心不符', { packageFields: { x64: 1 } }, /Host 包的构建或数据格式声明不符/u],

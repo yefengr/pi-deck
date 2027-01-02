@@ -94,6 +94,7 @@ function readTree(cwd, sha) {
 
 function sourceComponents(path) {
   if (projectedFiles.has(path)) return [];
+  if (path === 'pwa/public/app-icon-512.png') return ['pwa', 'host'];
   if (commonFiles.has(path) || /(?:^|\/)\.gitattributes$/u.test(path)) return COMPONENTS;
   // 这些目录作为成品发布，不能按扩展名过滤手册或静态资源。
   if (path === 'host/README.md' || path.startsWith('host/docs/')) return ['host'];

@@ -40,6 +40,8 @@ export function proofScope(files, mode, range) {
   const selected = new Set();
   for (const file of files) {
     if (!file) continue;
+    if (file.startsWith('host/macos/') || file === 'pwa/public/app-icon-512.png' ||
+        /^scripts\/lib\/channel-mac-(?:native|launcher|archive)\.mjs$/u.test(file)) return [...scopes];
     if (/^(?:packages\/protocol\/|pnpm-|package\.json|\.node-version|\.npmrc|\.nvmrc|\.tool-versions|\.dockerignore|\.github\/)/.test(file) ||
         /^scripts\/(?:lib\/verify-|verify-macos|lib\/channel-proof|channel-release)/.test(file)) return [...scopes];
     if (/^host\/(?:README\.md|docs\/)/.test(file)) { selected.add('host'); continue; }
