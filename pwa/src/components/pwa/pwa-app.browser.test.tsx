@@ -6570,19 +6570,25 @@ test.each(["fast", "slow", "failed"] as const)("live catchup delays only the vis
   try {
     await discoverDevice(true);
     const channel = await waitForHello();
-    readySession(channel, true, SESSION, undefined, 1);
+    // 只让同步本身消耗提示延迟，不让浏览器调度或 Vitest 轮询推进这 300 ms。
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const advance = (ms: number) => flushSync(() => vi.advanceTimersByTime(ms));
+    flushSync(() => readySession(channel, true, SESSION, undefined, 1));
     const getSync = () => channel.frames.find(frame => frame.type === "session_sync");
-    await vi.waitFor(() => expect(getSync()).toBeDefined());
+    await vi.waitFor(() => expect(getSync()).toBeDefined(), { interval: 0 });
     const sync = getSync()!;
     const list = document.querySelector(".pwa-message-list")!;
     expect(list.getAttribute("data-scroll-hold")).toBe("true");
     expect(list.querySelector(".pwa-earlier")).toBeNull();
     expect(syncing.query()).toBeNull();
-    const setDraft = () => screen.getByPlaceholder("Message your agent…").fill("Wait for verified data");
+    await screen.getByPlaceholder("Message your agent…").fill("Wait for verified data");
+    expect(send.element()).toBeDisabled();
+    advance(299);
+    expect(syncing.query()).toBeNull();
     if (mode === "slow") {
-      await setDraft();
-      await expect.element(syncing).toBeVisible();
-      await expect.element(send).toBeDisabled();
+      advance(1);
+      expect(syncing.element()).toBeVisible();
+      expect(send.element()).toBeDisabled();
       await expect.poll(() => list.querySelector(".pwa-earlier-loading")?.textContent).toBe("Loading records…");
     }
     const envelope = { protocol_version: 3 as const, target_channel_id: channel.channelId, in_reply_to: sync.id };
@@ -6596,13 +6602,13 @@ test.each(["fast", "slow", "failed"] as const)("live catchup delays only the vis
     channel.emit({ ...envelope, type: "session_history_chunk", session_id: SESSION, leaf_id: null, chunk_index: 0, fragments: [], final_chunk: true, eos: true,
       events: [{ event_id: "existing-record", event_seq: 1, session_id: SESSION, leaf_id: null, timestamp: 1, group_id: "existing-run",
         kind: "assistant", status: "complete", blocks: [{ type: "text", text: "Existing record" }] }] });
-    if (mode === "fast") await setDraft();
-    await expect.element(send).toBeEnabled();
+    await expect.element(send, { interval: 0 }).toBeEnabled();
+    if (mode === "fast") advance(1);
     expect(syncing.query()).toBeNull();
     expect(list.querySelector(".pwa-earlier")).toBeNull();
     expect(list.hasAttribute("data-scroll-hold")).toBe(false);
     await expect.element(screen.getByText("Existing record", { exact: true })).toBeVisible();
-  } finally { await screen.unmount(); }
+  } finally { vi.useRealTimers(); await screen.unmount(); }
 });
 
 test.each(["worker late", "different session", "runtime changed", "ready"] as const)("a resumed draft is handed off only to its intended, ready session (%s)", async mode => {
