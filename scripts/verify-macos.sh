@@ -15,6 +15,10 @@ fi
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$ROOT"
 
+if [[ "$mode" == full ]]; then
+  exec node scripts/lib/verify-merge.mjs
+fi
+
 require_clean_checkout() {
   local status
   # 交接便签不是提交内容，不应阻止对同一 SHA 的验收。
@@ -68,16 +72,6 @@ if [[ "$mode" == pr ]]; then
   run_pr_browser_tests
   pnpm --filter @yefengr/pi-air test
   pnpm --filter pwa test:e2e:host
-elif [[ "$mode" == full ]]; then
-  pnpm typecheck
-  pnpm lint
-  pnpm build
-  # Host 测试会并发拉起 SDK Worker，避免与多组 Chromium 争抢限时文件读取的执行窗口。
-  pnpm -r --filter '!pwa' --filter '!pi-air-workspace' test
-  # 打包冒烟会重建 dist，必须等所有使用本次构建的测试退出。
-  node scripts/lib/verify-macos-tests.mjs
-fi
-if [[ "$mode" != docs ]]; then
   node host/test/manual/packed-host-smoke.mjs --prefetch
 fi
 git diff --check

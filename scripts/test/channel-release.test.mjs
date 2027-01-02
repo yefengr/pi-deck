@@ -28,6 +28,10 @@ test('手工发布默认 Preview，拒绝原仓 Stable、隐式生产、非规�
   const verify = ['verify', '--sha', sha, '--base', base];
   assert.equal(channelArguments(verify).profile, 'scoped');
   assert.equal(channelArguments([...verify, '--full-macos']).profile, 'full-macos');
+  assert.equal(channelArguments([...verify, '--reuse', '--pr', '42']).pr, '42');
+  assert.throws(() => channelArguments([...verify, '--pr', '42']));
+  assert.throws(() => channelArguments([...verify, '--reuse', '--pr', '0']));
+  assert.throws(() => channelArguments([...publish, '--reuse']));
   assert.throws(() => channelArguments([...verify, '--full-macos', '--stable']));
   assert.throws(() => channelArguments([...publish, '--main-run', '42']));
   assert.throws(() => channelArguments([...publish, '--main-attempt', '1']));
@@ -159,7 +163,7 @@ test('按累计范围核验真实日志；重验失败、篡改、更换树和�
   assert.equal(proofScope(['packages/protocol/src/outer/schema.ts'], 'fast').length, 6);
   assert.throws(() => proofScope([], 'standard'), /只有 Preview/);
   const root = scratch(t);
-  const binding = { schema: 2, tree: sha, mode: 'fast', requiredScope: ['host'], environment: ['darwin'] };
+  const binding = { schema: 3, tree: sha, mode: 'fast', requiredScope: ['host'], environment: ['darwin'], base: head };
   const gate = { sha, head, tree: sha };
   const cwd = join(root, 'checkout');
   mkdirSync(join(cwd, 'host/test'), { recursive: true });
