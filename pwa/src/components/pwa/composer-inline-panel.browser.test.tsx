@@ -127,6 +127,37 @@ test("initial expansion owns height; only settled view and async content changes
   } finally { await screen.unmount(); }
 });
 
+test("reopening model settings during exit restores pointer hits on the visible model button", async () => {
+  const screen = await renderPwa(<AttachmentEntry />);
+  try {
+    const chip = screen.getByRole("button", { name: /^Model and thinking settings/ });
+    await chip.click();
+    const slot = document.querySelector<HTMLElement>(".pwa-composer-panel-slot")!;
+    await settled(slot);
+    // 固定卸载时钟，保留浏览器的真实退场动画和焦点交接。
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await userEvent.keyboard("{Escape}");
+      expect(slot.inert).toBe(true);
+      await frames();
+      const leaving = slot.querySelector(".pwa-command-menu-panel")!;
+      expect(getComputedStyle(leaving).getPropertyValue("interactivity")).toBe("inert");
+      await expect.element(chip).toHaveFocus();
+      await chip.click();
+    } finally { vi.useRealTimers(); }
+    expect(slot.isConnected).toBe(true);
+    expect(slot.inert).toBe(false);
+    await settled(slot);
+    await Promise.allSettled(slot.getAnimations({ subtree: true }).map(animation => animation.finished));
+    const toggle = screen.getByRole("button", { name: /Change model/ });
+    const button = toggle.element();
+    const box = button.getBoundingClientRect();
+    expect(button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))).toBe(true);
+    await toggle.click();
+    await expect.element(screen.getByRole("button", { name: "Back", exact: true })).toBeVisible();
+  } finally { await screen.unmount(); }
+});
+
 test("reduced motion cancels an in-flight resize and closes without a retained height", async () => {
   const screen = await renderPwa(<PanelHarness />);
   try {
