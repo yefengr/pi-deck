@@ -4,7 +4,9 @@ import { AttachmentComposer, attachmentTargetKey, type AttachmentUploadPort, typ
 import type { TimelineScope } from "./timeline-runtime";
 import type { SubmitOutcome } from "./message-submission";
 import type { AttachmentCapability, AttachmentUploadProgress } from "./attachment-upload-types";
+import { ATTACHMENT_RECONNECT_MS } from "./attachment-composer-target";
 import { clearStoredDeviceDrafts, clearStoredDrafts, resetDraftStorageForTest } from "./draft-storage";
+import { prepareLaunchAttachments } from "./launch-handoff";
 
 const scope: TimelineScope = { deviceId: "device", endpointId: "endpoint", runtimeInstanceId: "runtime", sessionId: "session",
   selfSenderRef: "owner", channelId: "channel", leafId: "leaf" };
@@ -25,7 +27,9 @@ class UploadPort implements AttachmentUploadPort {
   lease = "lease";
   checking = false;
   constructor(readonly changed: (value: AttachmentCapability) => void) {}
-  connect() { this.changed(this.checking ? { status: "checking" } : { status: "supported", uploadScope: this.lease }); }
+  readonly connect = vi.fn<AttachmentUploadPort["connect"]>(() => {
+    this.changed(this.checking ? { status: "checking" } : { status: "supported", uploadScope: this.lease });
+  });
   upload(source: File, id: string, progress: (value: AttachmentUploadProgress) => void, signal?: AbortSignal) {
     return new Promise<AttachmentDescriptor>((resolve, reject) => { this.jobs.set(id, { file: source, resolve, reject, progress, signal }); });
   }
@@ -38,6 +42,7 @@ afterEach(() => {
   for (const composer of composers) composer.dispose();
   composers.clear();
   resetDraftStorageForTest();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -227,20 +232,41 @@ describe("attachments held for online configuration", () => {
     expect(clients[1].job("incomplete").file).toBe(originals[1]);
   });
 
-  test.each(["disconnect", "background-close", "replace-channel", "new-lease", "unsupported", "invalid_scope"] as const)(
+  test("only an already verified configuration send resumes its original upload after a short disconnect", async () => {
+    const { composer, client, onReady } = setup();
+    const input = config();
+    composer.addFiles([file("approved")]);
+    expect(composer.holdForConfiguration(scope, "approved text", input)).toBe(true);
+    expect(composer.releaseConfiguration(scope, input.clientRequestId)).toBe("started");
+    const upload = client.job("approved");
+    composer.disconnect();
+    expect(composer.isInterrupted(scope)).toBe(true);
+    expect(upload.signal?.aborted).toBe(false);
+    expect(composer.releaseConfiguration(scope, input.clientRequestId)).toBe("failed");
+    expect(composer.rebind(scope, () => true, undefined, "foreground")).toBe(true);
+    expect(client.job("approved")).toBe(upload);
+    await client.finish("approved");
+    expect(onReady).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ clientRequestId: input.clientRequestId }));
+    expect(input.onUnsubmitted).not.toHaveBeenCalled();
+  });
+
+  test.each(["waiting-disconnect", "background-close", "replace-channel", "new-lease", "unsupported", "invalid_scope"] as const)(
     "%s isolates instead of resuming the configuration send", async mode => {
       const { composer, client, onReady } = setup();
       const input = config();
       composer.addFiles([file("old")]);
       const [id] = composer.previewItemIds();
       expect(composer.holdForConfiguration(scope, "previous", input)).toBe(true);
-      const waiting = mode === "unsupported" || mode === "new-lease";
+      const waiting = mode === "unsupported" || mode === "new-lease" || mode === "waiting-disconnect";
       if (!waiting) expect(composer.releaseConfiguration(scope, input.clientRequestId)).toBe("started");
       input.onUnsubmitted.mockImplementation(() => {
         expect(composer.canRestoreIsolated(scope, input.clientRequestId)).toBe(true);
         expect(composer.previewItemIds()).toContain(id);
       });
-      if (mode === "disconnect") composer.disconnect();
+      if (mode === "waiting-disconnect") {
+        composer.disconnect();
+        expect(composer.rebind(scope, () => true, undefined, "foreground")).toBe(false);
+      }
       if (mode === "background-close") { composer.park(scope); composer.disconnectBackground(scope); }
       if (mode === "replace-channel") composer.connect({ ...scope, channelId: "new" }, () => true);
       if (mode === "new-lease") client.changed({ status: "supported", uploadScope: "new" });
@@ -561,16 +587,97 @@ describe("session attachment message intent", () => {
     expect(client.job("one").signal?.aborted).toBe(true);
   });
 
-  test("disconnect preserves intent; normal leaf/channel advance does not cancel it", async () => {
+  test("ordinary connect cannot resume a paused upload; verified rebind only accepts the original target and channel", async () => {
+    const { composer, client, onReady } = setup();
+    composer.addFiles([file("one")]);
+    composer.start("resume", context);
+    const upload = client.job("one");
+    composer.disconnect();
+    expect(composer.boundScope()).toEqual(scope);
+    expect(composer.snapshot().issue).toBe("disconnected");
+    expect(upload.signal?.aborted).toBe(false);
+    const later = { ...scope, leafId: "later" };
+    composer.connect(later, () => true);
+    expect(client.connect).toHaveBeenCalledTimes(1);
+    for (const field of ["selfSenderRef", "deviceId", "endpointId", "runtimeInstanceId", "sessionId", "channelId"] as const) {
+      expect(composer.rebind({ ...later, [field]: "replacement" }, () => true, undefined, "foreground")).toBe(false);
+    }
+    expect(onReady).not.toHaveBeenCalled();
+    expect(composer.rebind(later, () => true, undefined, "foreground")).toBe(true);
+    expect(composer.rebind(later, () => true, undefined, "foreground")).toBe(false);
+    expect(client.connect).toHaveBeenCalledTimes(2);
+    expect(client.job("one")).toBe(upload);
+    await client.finish("one");
+    expect(onReady).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: "resume", attachments: [descriptor("one")] }));
+  });
+
+  test("ordinary connect with a replacement logical channel cannot carry the paused upload into it", async () => {
+    const { composer, client, clients, onReady } = setup();
+    composer.addFiles([file("one")]);
+    composer.start("resume", context);
+    composer.disconnect();
+    composer.connect({ ...scope, channelId: "replacement" }, () => true);
+    expect(client.job("one").signal?.aborted).toBe(true);
+    await client.finish("one");
+    expect(clients[1].jobs.size).toBe(0);
+    expect(onReady).not.toHaveBeenCalled();
+    expect(composer.snapshot()).toMatchObject({ items: [{ fileName: "one", status: "draft" }], active: false });
+  });
+
+  test("30 seconds without progress are counted from the first disconnect, including across rebinds", async () => {
+    vi.useFakeTimers();
+    const { composer, client, onReady } = setup();
+    composer.addFiles([file("one")]);
+    composer.start("pause", context);
+    const upload = client.job("one");
+    composer.disconnect();
+    vi.advanceTimersByTime(20_000);
+    expect(composer.rebind(scope, () => true, undefined, "foreground")).toBe(true);
+    upload.progress({ status: "uploading", receivedBytes: 0 });
+    composer.disconnect();
+    vi.advanceTimersByTime(ATTACHMENT_RECONNECT_MS - 20_001);
+    expect(composer.isInterrupted(scope)).toBe(true);
+    expect(upload.signal?.aborted).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(composer.rebind(scope, () => true, undefined, "foreground")).toBe(false);
+    expect(upload.signal?.aborted).toBe(true);
+    expect(composer.boundScope()).toBeUndefined();
+    expect(composer.snapshot()).toMatchObject({ items: [{ fileName: "one", status: "failed", errorCode: "timeout" }],
+      sending: { text: "pause" } });
+    await client.finish("one");
+    expect(onReady).not.toHaveBeenCalled();
+  });
+
+  test("finishing a file after rebind is progress even if its confirmed byte count did not advance", async () => {
+    vi.useFakeTimers();
+    const { composer, client, onReady } = setup();
+    composer.addFiles([file("first"), file("next")]);
+    composer.start("resume", context);
+    client.job("first").progress({ status: "uploading", receivedBytes: 8 });
+    composer.disconnect();
+    vi.advanceTimersByTime(ATTACHMENT_RECONNECT_MS - 1);
+    expect(composer.rebind(scope, () => true, undefined, "foreground")).toBe(true);
+    await client.finish("first");
+    composer.disconnect();
+    vi.advanceTimersByTime(1);
+    expect(composer.rebind(scope, () => true, undefined, "foreground")).toBe(true);
+    await client.finish("next");
+    expect(onReady).toHaveBeenCalledTimes(1);
+  });
+
+  test("a synchronized parked upload can be retaken before its first new confirmed byte", async () => {
     const { composer, client, onReady } = setup();
     composer.addFiles([file("one")]);
     composer.start("resume", context);
     composer.disconnect();
-    expect(composer.snapshot().issue).toBe("disconnected");
-    expect(client.job("one").signal?.aborted).toBe(false);
+    expect(composer.park(scope)).toBe(true);
+    const later = { ...scope, leafId: "later" };
+    expect(composer.rebind(later, () => true, undefined, "background")).toBe(true);
+    composer.connect(later, () => true);
+    composer.receive({ protocol_version: 3, type: "attachment_error", session_id: scope.sessionId, target_channel_id: scope.channelId,
+      in_reply_to: "upload", upload_scope: "lease", code: "not_found", retryable: false });
+    expect(client.receive).toHaveBeenCalledTimes(1);
     await client.finish("one");
-    expect(onReady).not.toHaveBeenCalled();
-    composer.connect({ ...scope, channelId: "reconnect", leafId: "later" }, () => true);
     expect(onReady).toHaveBeenCalledTimes(1);
   });
 
@@ -581,7 +688,7 @@ describe("session attachment message intent", () => {
     await client.finish("one");
     composer.disconnect();
     client.checking = true;
-    composer.connect({ ...scope, channelId: "reconnect" }, () => true);
+    expect(composer.rebind(scope, () => true, undefined, "foreground")).toBe(true);
     composer.remove(composer.snapshot().items[1].id);
     if (all) composer.remove(composer.snapshot().items[0].id);
     expect(onReady).not.toHaveBeenCalled();
@@ -601,7 +708,7 @@ describe("session attachment message intent", () => {
     await client.finish("one");
     composer.disconnect();
     client.checking = true;
-    composer.connect({ ...scope, channelId: "reconnect" }, () => true);
+    expect(composer.rebind(scope, () => true, undefined, "foreground")).toBe(true);
     composer.remove(composer.snapshot().items[1].id);
     if (all) composer.remove(composer.snapshot().items[0].id);
     client.changed({ status: "supported", uploadScope: "different" });
@@ -640,7 +747,7 @@ describe("session attachment message intent", () => {
     composer.disconnect();
     client.changed({ status: "checking" });
     client.lease = "new-branch";
-    composer.connect({ ...scope, channelId: "new" }, () => true);
+    expect(composer.rebind(scope, () => true, undefined, "foreground")).toBe(true);
     await client.finish("one");
     expect(onReady).not.toHaveBeenCalled();
     expect(composer.snapshot()).toMatchObject({ active: false, issue: "send_failed" });
@@ -731,9 +838,21 @@ describe("session attachment message intent", () => {
     }
   });
 
+  test("19 files plus one reaches 20 and 400 MiB atomically, then even an empty file is refused", () => {
+    const { composer } = setup();
+    const sized = (name: string, size: number) => Object.defineProperty(file(name), "size", { value: size });
+    const unit = 1024 * 1024;
+    expect(composer.addFiles([sized("over", 200 * unit + 1)])).toBe("too_large");
+    expect(composer.addFiles(Array.from({ length: 19 }, (_, i) => sized(String(i), 20 * unit)))).toBeNull();
+    expect(composer.addFiles([sized("overflow", 20 * unit + 1)])).toBe("total_too_large");
+    expect(composer.addFiles([sized("last", 20 * unit)])).toBeNull();
+    expect(composer.addFiles([sized("empty", 0)])).toBe("too_many");
+    expect(composer.snapshot().items).toHaveLength(20);
+  });
+
   test("selection limits are atomic and unsupported capability never uploads", () => {
     const { composer, client } = setup();
-    expect(composer.addFiles(Array.from({ length: 11 }, (_, index) => file(String(index))))).toBe("too_many");
+    expect(composer.addFiles(Array.from({ length: 21 }, (_, index) => file(String(index))))).toBe("too_many");
     expect(composer.snapshot().items).toEqual([]);
     const invalid = new File(["x"], "bad\nname");
     expect(composer.addFiles([file("valid"), invalid])).toBe("invalid_file");
@@ -896,7 +1015,7 @@ describe("session attachment message intent", () => {
 
   test("only the exact target and channel can claim a parked batch or receive its frames", async () => {
     const { composer, client, clients, onReady } = setup();
-    const frame = { protocol_version: 2, type: "protocol_error", in_reply_to: "request",
+    const frame = { protocol_version: 3, type: "protocol_error", in_reply_to: "request",
       target_channel_id: scope.channelId, code: "unsupported_type", message: "Unsupported" } as const;
     const wrong = ["deviceId", "endpointId", "runtimeInstanceId", "sessionId", "selfSenderRef", "channelId"] as const;
     composer.addFiles([file("one")]);
@@ -1030,33 +1149,57 @@ describe("session attachment message intent", () => {
     expect(onReady).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ target: attachmentTargetKey(replacement), text: "disconnected batch" }));
   });
 
-  test("cold import never transfers to the background attachment path", () => {
-    const { composer } = setup();
-    const receipt = composer.importEmptyDraft([file("cold")], attachmentTargetKey(scope), "lease")!;
-    expect(composer.startFor(scope, "cold must use start", context, receipt.itemIds)).toBe(false);
-    expect(composer.start("cold", context)).toBe(true);
-    expect(composer.park(scope)).toBe(false);
-    expect(composer.ownsImport(receipt)).toBe(true);
+  test("an imported launch parks on its original channel and only starts once with its receipt", async () => {
+    const { composer, client, onReady } = setup();
+    const files = [file("cold")];
+    const revision = composer.revisionForScope(scope);
+    client.changed({ status: "checking" });
+    expect(prepareLaunchAttachments(composer, scope, files, undefined, revision)).toEqual({ state: "waiting" });
+    client.changed({ status: "supported", uploadScope: "lease" });
+    expect(prepareLaunchAttachments(composer, scope, files, undefined, revision + 1)).toEqual({ state: "invalid" });
+    const imported = prepareLaunchAttachments(composer, scope, files, undefined, revision);
+    if (imported.state !== "imported") throw new Error("missing launch receipt");
+    const { receipt } = imported;
+    expect(composer.startFor(scope, "no receipt", context, receipt.itemIds)).toBe(false);
+    expect(composer.boundScope()).toEqual(scope);
+    expect(composer.park(scope)).toBe(true);
+    const other = { ...scope, sessionId: "other" };
+    composer.connect(other, () => true);
+    composer.addFiles([file("other draft")]);
+    const next = composer.snapshot();
+    expect(prepareLaunchAttachments(composer, scope, files, receipt)).toEqual(imported);
+    expect(prepareLaunchAttachments(composer, other, files, receipt)).toEqual({ state: "invalid" });
+    expect(composer.startImported(other, receipt, "wrong", context)).toBe(false);
+    expect(composer.startImported(scope, receipt, "cold", context)).toBe(true);
+    expect(composer.startImported(scope, receipt, "duplicate", context)).toBe(false);
+    await client.finish("cold");
+    expect(composer.snapshot()).toEqual(next);
+    expect(composer.ownsImport(receipt, scope)).toBe(false);
+    expect(onReady).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ target: attachmentTargetKey(scope), text: "cold" }));
   });
 
-  test.each(["revoke", "dispose"])("background original and callbacks are discarded on %s", async (mode) => {
+  test.each(["revoke", "dispose", "branch"])("paused background transfer cannot rebind after %s", async (mode) => {
     const { composer, client, onReady } = setup();
     vi.stubGlobal("window", { localStorage: { getItem: () => null, setItem: vi.fn() }, addEventListener: vi.fn(), removeEventListener: vi.fn() });
     const restoreText = vi.fn(() => true);
     composer.addFiles([file("stale")]);
     composer.start("discard", { ...context, restoreText });
     composer.park(scope);
+    composer.disconnectBackground(scope, true);
+    expect(composer.isInterrupted(scope)).toBe(true);
     composer.selectLocal({ ...scope, deviceId: "other device" });
     composer.addFiles([file("unrelated")]);
     if (mode === "revoke") await clearStoredDeviceDrafts(scope.deviceId);
+    else if (mode === "branch") composer.invalidateTarget(scope);
     else composer.dispose();
+    expect(composer.rebind(scope, () => true, undefined, "background")).toBe(false);
     expect(client.dispose).toHaveBeenCalledTimes(1);
     expect(client.job("stale").signal?.aborted).toBe(true);
     expect(composer.snapshotFor(scope)).toBeNull();
     await client.finish("stale");
-    expect(restoreText).not.toHaveBeenCalled();
+    expect(restoreText).toHaveBeenCalledTimes(mode === "branch" ? 1 : 0);
     expect(onReady).not.toHaveBeenCalled();
-    expect(composer.snapshot().items.map(item => item.fileName)).toEqual(mode === "revoke" ? ["unrelated"] : []);
+    expect(composer.snapshot().items.map(item => item.fileName)).toEqual(mode === "dispose" ? [] : ["unrelated"]);
   });
 
   test("target identity includes owner/runtime/session, not leaf or channel", () => {

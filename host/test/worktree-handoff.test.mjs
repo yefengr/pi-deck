@@ -49,9 +49,11 @@ async function world(t, fixtureExtension = extension, supervisorOptions = {}) {
     for (const [fire, due] of deadlines) if (due <= now) { deadlines.delete(fire); fire(); }
   };
   const send = async frame => {
-    const ct = Buffer.from(encodeClientFrameV2(frame)).toString('base64');
-    const result = await supervisor.session(slot.slot_id, slot.runtime_instance_id, {
-      ct, ownerId, trafficClass: 'normal', heartbeat: frame.type === 'ping',
+    const { bytes, ...header } = frame;
+    const result = await supervisor.session(slot.slot_id, slot.runtime_instance_id, frame.type === 'upload' ? {
+      ownerId, trafficClass: 'bulk', heartbeat: false, upload: { header: { ...header, protocol_version: 3, length: bytes.length }, bytes: new Uint8Array(bytes) },
+    } : {
+      ct: Buffer.from(encodeClientFrameV2(frame)).toString('base64'), ownerId, trafficClass: 'normal', heartbeat: frame.type === 'ping',
     });
     return result && decodeServerFrameV2(Buffer.from(result, 'base64'));
   };
@@ -240,13 +242,13 @@ test('真实 Worker：分块上传期间禁止回收，第一件已完成而第�
     await w.ready();
     const { upload_scope } = await w.request('attachment_capabilities_request');
     const bytes = Buffer.from('upload');
-    const upload = (type, upload_id, fields = {}) => w.send({ type, protocol_version: 2, id: randomUUID(), channel_id: 'healthy',
+    const upload = (type, upload_id, fields = {}) => w.send({ type, protocol_version: 3, id: randomUUID(), channel_id: 'healthy',
       session_id: w.slot.session_id, upload_scope, upload_id, ...fields });
     const begin = id => upload('attachment_begin', id, { file_name: 'test.txt', mime_type: 'text/plain', byte_length: bytes.length,
       sha256: createHash('sha256').update(bytes).digest('hex') });
     assert.equal((await begin('first')).status, 'receiving');
     await w.busy();
-    assert.equal((await upload('attachment_chunk', 'first', { offset: 0, data_base64: bytes.toString('base64') })).status, 'receiving');
+    assert.equal((await upload('upload', 'first', { offset: 0, bytes })).status, 'receiving');
     await w.busy();
     assert.equal((await upload('attachment_finish', 'first')).status, 'complete');
     assert.equal((await begin('second')).status, 'receiving');

@@ -16,6 +16,7 @@ import {
   ControlClient,
   ControlResponseError,
   DEFAULT_CONTROL_TIMEOUT_MS,
+  FILE_DIGEST_TIMEOUT_MS,
   MAX_PENDING_CONTROL_REQUESTS,
   SLOT_LAUNCH_TIMEOUT_MS,
   type ControlTransport,
@@ -102,7 +103,7 @@ class FakeTransport implements ControlTransport {
   }
 }
 
-function createClient(transport = new FakeTransport(), options: Partial<{ channelId: string; timeoutMs: number }> = {}): ControlClient {
+function createClient(transport = new FakeTransport(), options: Partial<{ channelId: string; fileChannelId: string; timeoutMs: number }> = {}): ControlClient {
   return new ControlClient({ relay: transport, deviceId: DEVICE_ID, controlRuntimeId: CONTROL_RUNTIME_ID, ...options });
 }
 
@@ -400,24 +401,24 @@ describe("ControlClient session resources", () => {
     const transport = new FakeTransport();
     const client = createClient(transport);
     try {
-      const frame = { protocol_version: 2, type: "file_read", id: "file-1", channel_id: client.channelId,
-        session_id: SESSION_ID, transfer_id: "transfer", offset: 0 } as const;
+      const frame = { protocol_version: 3, type: "file_digest", id: "file-1", channel_id: client.channelId,
+        session_id: SESSION_ID, transfer_id: "transfer" } as const;
       const settled = vi.fn();
       const result = client.sessionResource(SLOT_ID, SESSION_ID, frame).then(settled);
       const request = lastRequest(transport);
       expect(request).toEqual({ type: "session_resource", control_version: CONTROL_VERSION, request_id: expect.any(String),
         channel_id: client.channelId, slot_id: SLOT_ID, session_id: SESSION_ID, frame });
       expect(request.request_id).not.toBe(frame.id);
-      const inner = { type: "file_chunk", protocol_version: 2, in_reply_to: frame.id, session_id: SESSION_ID,
-        target_channel_id: client.channelId, transfer_id: frame.transfer_id, offset: 0,
-        final: false, data_base64: "YQ==" } as const;
+      const inner = { type: "file_digest_result", protocol_version: 3, in_reply_to: frame.id, session_id: SESSION_ID,
+        target_channel_id: client.channelId, transfer_id: frame.transfer_id, byte_length: 1,
+        file_version: "a".repeat(64), sha256: "b".repeat(64) } as const;
       const reply = { type: "session_resource_result", control_version: CONTROL_VERSION, in_reply_to: request.request_id,
         target_channel_id: client.channelId, status: "ok", result: { slot_id: SLOT_ID, session_id: SESSION_ID, frame: inner } } as const;
       for (const bad of [
         { ...reply, in_reply_to: frame.id }, { ...reply, result: { ...reply.result, slot_id: PROJECT_ID } },
         { ...reply, result: { ...reply.result, session_id: PROJECT_ID, frame: { ...inner, session_id: PROJECT_ID } } },
         { ...reply, result: { ...reply.result, frame: { ...inner, in_reply_to: request.request_id } } },
-        { ...reply, result: { ...reply.result, frame: { ...inner, offset: 1 } } },
+        { ...reply, result: { ...reply.result, frame: { ...inner, transfer_id: "other" } } },
         { ...reply, result: { slot_id: SLOT_ID, session_id: SESSION_ID } },
         projectsResponse(request),
       ]) transport.emitRoute(routeFor(encodeControlResponse(bad)));
@@ -432,6 +433,53 @@ describe("ControlClient session resources", () => {
     } finally { client.close(); }
   });
 
+  test("pins the file channel through reopen and leaves ordinary control on its own channel", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport, { channelId: "control-page", fileChannelId: "logical-file" });
+    try {
+      const frame = { protocol_version: 3, type: "file_open", id: "reopen", channel_id: client.fileChannelId,
+        session_id: SESSION_ID, publication_id: "published", resume_anchor: NEXT_CURSOR } as const;
+      await expect(client.sessionResource(SLOT_ID, SESSION_ID, { ...frame, channel_id: client.channelId })).rejects.toMatchObject({ code: "invalid" });
+      const pending = client.sessionResource(SLOT_ID, SESSION_ID, frame);
+      const request = lastRequest(transport);
+      expect(request).toMatchObject({ channel_id: "logical-file", frame });
+      const inner = { type: "file_opened", protocol_version: 3, in_reply_to: frame.id, session_id: SESSION_ID,
+        target_channel_id: client.fileChannelId, transfer_id: "new-transfer", publication_id: frame.publication_id,
+        resume_anchor: NEXT_CURSOR, file_version: "a".repeat(64), file_name: "a.txt", mime_type: "text/plain",
+        byte_length: 1, preview: { kind: "text" } } as const;
+      const reply = { type: "session_resource_result", control_version: CONTROL_VERSION, in_reply_to: request.request_id,
+        target_channel_id: client.fileChannelId, status: "ok", result: { slot_id: SLOT_ID, session_id: SESSION_ID, frame: inner } } as const;
+      transport.emitRoute(routeFor(encodeControlResponse({ ...reply, result: { ...reply.result, frame: { ...inner, resume_anchor: PROJECT_ID } } })));
+      transport.emitRoute(routeFor(encodeControlResponse({ ...reply, target_channel_id: client.channelId,
+        result: { ...reply.result, frame: { ...inner, target_channel_id: client.channelId } } })));
+      transport.emitRoute(routeFor(encodeControlResponse(reply)));
+      await expect(pending).resolves.toEqual(inner);
+      const normal = client.listProjects();
+      const regular = lastRequest(transport);
+      expect(regular.channel_id).toBe("control-page");
+      transport.emitRoute(routeFor(encodeControlResponse(projectsResponse(regular))));
+      await expect(normal).resolves.toMatchObject({ items: [expect.objectContaining({ project_id: PROJECT_ID })] });
+    } finally { client.close(); }
+  });
+
+  test("uses the dedicated digest deadline without extending other control requests", async () => {
+    vi.useFakeTimers();
+    const client = createClient(new FakeTransport(), { timeoutMs: 25 });
+    try {
+      const frame = { protocol_version: 3, type: "file_digest", id: "digest", channel_id: client.fileChannelId,
+        session_id: SESSION_ID, transfer_id: "transfer" } as const;
+      expect(client.fileChannelId).toBe(client.channelId);
+      const digest = client.sessionResource(SLOT_ID, SESSION_ID, frame).catch((error: unknown) => error);
+      const close = client.sessionResource(SLOT_ID, SESSION_ID, { ...frame, type: "file_close" }).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(25);
+      await expect(close).resolves.toMatchObject({ code: "timeout" });
+      await vi.advanceTimersByTimeAsync(FILE_DIGEST_TIMEOUT_MS - 26);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(digest).resolves.toMatchObject({ code: "timeout" });
+    } finally { client.close(); vi.useRealTimers(); }
+  });
+
   test("separates tool events from quota and direct receipts, and detaches listeners", async () => {
     const transport = new FakeTransport();
     const client = createClient(transport);
@@ -442,13 +490,13 @@ describe("ControlClient session resources", () => {
       client.subscribeProviderQuota(PROJECT_ID, NEXT_CURSOR, quotaUpdate, vi.fn());
       const quota = quotaRequest(transport);
       quotaAck(transport, quota);
-      const tool = { protocol_version: 2, type: "tool_details_open", id: "detail-1", channel_id: client.channelId,
+      const tool = { protocol_version: 3, type: "tool_details_open", id: "detail-1", channel_id: client.channelId,
         session_id: SESSION_ID, leaf_id: "leaf", group_id: "group", tool_ref: { call_entry_id: "entry", tool_call_id: "call" } } as const;
       const pending = client.sessionResource(SLOT_ID, SESSION_ID, tool);
       const request = lastRequest(transport);
       const event: SessionResourceEvent = { type: "session_resource_event", control_version: CONTROL_VERSION,
         slot_id: SLOT_ID, session_id: SESSION_ID, target_channel_id: client.channelId,
-        frame: { type: "tool_details_error", protocol_version: 2, in_reply_to: tool.id, target_channel_id: client.channelId,
+        frame: { type: "tool_details_error", protocol_version: 3, in_reply_to: tool.id, target_channel_id: client.channelId,
           session_id: SESSION_ID, leaf_id: tool.leaf_id, group_id: tool.group_id, tool_ref: tool.tool_ref,
           revision: 1, code: "unavailable", terminal: false, retryable: true } };
       const ct = encodeControlEvent(event);
@@ -477,7 +525,7 @@ describe("ControlClient session resources", () => {
     const client = createClient(transport);
     try {
       const longId = "\0".repeat(256);
-      const tool = { protocol_version: 2, type: "tool_details_open", id: longId, channel_id: client.channelId,
+      const tool = { protocol_version: 3, type: "tool_details_open", id: longId, channel_id: client.channelId,
         session_id: SESSION_ID, leaf_id: "leaf", group_id: longId, tool_ref: { call_entry_id: "entry", tool_call_id: "call" } } as const;
       await expect(client.sessionResource(SLOT_ID, SESSION_ID, tool)).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("budget") });
       await expect(client.sessionResource(SLOT_ID, SESSION_ID, { ...tool, channel_id: "other" })).rejects.toMatchObject({ code: "invalid" });

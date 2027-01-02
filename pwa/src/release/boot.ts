@@ -4,6 +4,7 @@ import { downloadBundle, markConfirmed, readCachedBundle, readCatalogText, type 
 import { commitSelection, holdSelection, readSelection, type Selection } from "./store";
 import type { ReleaseRuntime } from "./runtime";
 import { initShell, LEGACY_WINDOW_ERROR } from "./legacy";
+import { APP_UPDATE_BLOCKED, APP_UPDATE_RETRY, type AppUpdateSafety } from "./worker-update-protocol";
 
 const RESOURCE_LOCK = "pi-air-release-resources";
 const CATALOG_ERROR = "无法读取有效的发布目录，请联网后重试。";
@@ -117,8 +118,18 @@ export function createReleaseBoot() {
   const { check } = catalogReader(transport);
   let preparing = false;
 
-  async function switchVersion(previous: Previous, channel: ReleaseChannel, version: string) {
+  async function switchVersion(previous: Previous, channel: ReleaseChannel, version: string, safety?: AppUpdateSafety) {
     if (preparing) throw new Error(SWITCH_ERROR);
+    const workers = safety ? navigator.serviceWorker : undefined;
+    const controller = workers?.controller;
+    const assertSafe = () => {
+      if (safety && !safety.isSafe()) throw new Error(APP_UPDATE_BLOCKED);
+      if (workers?.controller !== controller) throw new Error(APP_UPDATE_RETRY);
+    };
+    if (safety?.isHandingOff()) throw new Error(APP_UPDATE_BLOCKED);
+    assertSafe();
+    let endHandoff: (() => void) | null | undefined;
+    let committed = false;
     preparing = true;
     try {
       return await withResourceLock(async () => {
@@ -135,18 +146,32 @@ export function createReleaseBoot() {
             await cacheStorage?.delete(cacheName).catch(() => {});
             return false;
           }
+          assertSafe();
+          if (safety) {
+            endHandoff = safety.begin();
+            if (!endHandoff) throw new Error(APP_UPDATE_BLOCKED);
+          }
           const generation = previous && previous !== "legacy" ? previous.generation + 1 : 1;
-          await commitSelection(previous, { ...target, generation, cacheName });
+          await commitSelection(previous, { ...target, generation, cacheName }, safety && assertSafe);
+          committed = true;
         } catch (error) {
           await cacheStorage?.delete(cacheName).catch(() => {});
           throw error;
         }
+        assertSafe();
         window.location.reload();
         return true;
       });
     } catch (error) {
-      throw new Error(error instanceof Error && error.message === LEGACY_WINDOW_ERROR ? LEGACY_WINDOW_ERROR : SWITCH_ERROR);
+      // 已提交后旧页不再持有写租约。异常换代或重载失败时保留新选择，不能解锁旧工作区。
+      if (committed && safety) {
+        safety.requireReopen();
+        throw new Error(APP_UPDATE_RETRY);
+      }
+      if (error instanceof Error && [LEGACY_WINDOW_ERROR, APP_UPDATE_BLOCKED, APP_UPDATE_RETRY].includes(error.message)) throw error;
+      throw new Error(SWITCH_ERROR);
     } finally {
+      if (!committed) endHandoff?.();
       preparing = false;
     }
   }
@@ -168,12 +193,16 @@ export function createReleaseBoot() {
         runtime.catalog = catalog;
         return catalog;
       },
-      select: async (channel: ReleaseChannel, version: string) => { await switchVersion(selection, channel, version); },
+      guardedSelect: true,
+      // 历史产品仍以两参数调用；新版在看到受支持的运行时后必须透传安全检查。
+      select: async (channel: ReleaseChannel, version: string, safety?: AppUpdateSafety) => {
+        await switchVersion(selection, channel, version, safety);
+      },
     } satisfies ReleaseRuntime;
     Object.assign(window, { __PI_AIR_RELEASE__: runtime });
     writeEntry(bundle.html);
     if (cacheStorage) pruneAfterRender(cacheStorage, selection);
-    window.addEventListener("pageshow", (event) => { if (event.persisted) window.location.reload(); });
+
   }
 
   return { check, switchVersion, bootSelection };

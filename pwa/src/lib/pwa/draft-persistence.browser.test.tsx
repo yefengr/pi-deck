@@ -8,10 +8,10 @@ import { useDraftPersistence } from "./use-draft-persistence";
 const SESSION = sessionDraftKey("computer", "slot", "session");
 const OTHER = sessionDraftKey("computer", "slot", "other");
 
-function Editor({ name, draftKey = SESSION }: { name: string; draftKey?: string }) {
+function Editor({ name, draftKey = SESSION, check }: { name: string; draftKey?: string; check?: (safe: boolean) => void }) {
   const [restored] = useState(readStoredDraftSnapshot);
   const [drafts, setDrafts] = useState(restored.drafts);
-  const record = useDraftPersistence(drafts, restored.metadata, restored.revisions);
+  const { recordDraftChanges: record, draftsSaved } = useDraftPersistence(drafts, restored.metadata, restored.revisions);
   const change = (text: string, mode: "edit" | "settle") => {
     const next = { ...drafts, [draftKey]: text };
     record(next, restored.metadata, mode);
@@ -20,8 +20,33 @@ function Editor({ name, draftKey = SESSION }: { name: string; draftKey?: string 
   return <>
     <textarea aria-label={name} value={drafts[draftKey] ?? ""} onChange={(event) => change(event.currentTarget.value, "edit")} />
     <button type="button" onClick={() => change("", "settle")}>Submit {name}</button>
+    {check && <button type="button" onClick={() => check(draftsSaved(drafts))}>Check {name}</button>}
   </>;
 }
+
+test('更新只放行可恢复的草稿，写锁未释放或本地版本已被替换时拒绝', async () => {
+  writeStoredDrafts({ [SESSION]: 'saved' });
+  const results: boolean[] = [];
+  const editor = await render(<Editor name="editor" check={safe => results.push(safe)} />);
+  const check = editor.getByRole('button', { name: 'Check editor' });
+  const release = Promise.withResolvers<void>();
+  const locked = Promise.withResolvers<void>();
+  const done = navigator.locks.request(DRAFT_STORAGE_KEY, () => { locked.resolve(); return release.promise; });
+  try {
+    await locked.promise;
+    await check.click();
+    await editor.getByRole('textbox').fill('new draft');
+    await check.click();
+    release.resolve();
+    await expect.poll(readStoredDrafts).toEqual({ [SESSION]: 'new draft' });
+    await check.click();
+    writeStoredDrafts({ [SESSION]: 'another tab' });
+    await check.click();
+    expect(results).toEqual([true, false, true, false]);
+  } finally {
+    release.resolve(); await done; await editor.unmount(); localStorage.removeItem(DRAFT_STORAGE_KEY);
+  }
+});
 
 test("windows keep their own input while reload restores the latest edit, not the last page to hide", async () => {
   const a = await render(<Editor name="A" />);

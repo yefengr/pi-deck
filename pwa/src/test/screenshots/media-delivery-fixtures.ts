@@ -1,8 +1,6 @@
 import type { AttachmentPreview, PublishedFileDescriptor } from "@pi-air/protocol/session";
 import type { PublishedFilesView, PublishedFileViewState } from "@/components/pwa/published-files-context";
 import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
-import portrait from "@/test/fixtures/180x320.mp4?url";
-import landscape from "@/test/fixtures/320x180.mp4?url";
 import { publicationEvent, readerEventBase, timelineItem } from "./readers-fixtures";
 import { videoSample } from "./shared/video-sample";
 
@@ -32,12 +30,12 @@ function clip(id: string, { file, info, preview, sha256 }: VideoSample): MediaAs
 
 export async function portraitPair() {
   const name = "界面动效验收－窄屏开场高亮与导航切换";
-  const sample = await videoSample(portrait, `${name}.mp4`);
+  const sample = await videoSample("portrait", `${name}.mp4`);
   return [still("portrait-still", `${name}.jpg`, sample.preview), clip("portrait-clip", sample)] as const;
 }
 
 export async function landscapePair() {
-  const sample = await videoSample(landscape, "横屏切换演示.mp4");
+  const sample = await videoSample("landscape", "横屏切换演示.mp4");
   return [still("landscape-still", "横屏开场静帧.jpg", sample.preview), clip("landscape-clip", sample)] as const;
 }
 

@@ -77,7 +77,8 @@ export async function expectDownloads(group, site, host, channel, version) {
   await expect(links).toHaveText(labels);
   await expect(group).toHaveText(labels.join(""));
   await expect(group.locator("button, .mantine-Button-root")).toHaveCount(0);
-  await expect(group.page().getByText("解压后双击 install.command。升级会重启 Host，可能中断任务、队列和传输，请选好时机。", { exact: true })).toBeVisible();
+  const note = "解压后双击 install.command。升级会重启 Host，可能中断任务、队列和传输，请选好时机。数据升级到格式 2 后，不能再换回格式 1 的 Host。";
+  await expect(group.page().getByText(note, { exact: true })).toBeVisible();
   await links.last().press("Shift+Tab");
   await expect(links.first()).toBeFocused();
   await links.first().press("Tab");

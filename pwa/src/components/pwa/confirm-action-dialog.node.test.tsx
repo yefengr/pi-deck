@@ -69,7 +69,6 @@ test("keeps background drawers open while a confirmation is active", () => {
 
 test("renders each confirmation action as an accessible Mantine modal", () => {
   const cases: Array<{ action: ConfirmActionDialogAction; title: string; description: string; confirmLabel: string }> = [
-    { action: { kind: "leave-attachments" }, title: "Stop sending attachments?", description: "draft stays with the original Pi", confirmLabel: "Stop and switch" },
     { action: { kind: "remove-pairing", label: "office" }, title: "Delete pairing for office?", description: "This removes this computer pairing, saved Pi details, and local history from this browser.", confirmLabel: "Delete pairing" },
     { action: { kind: "reset-settings" }, title: "Reset settings?", description: "Appearance, text size, language, workspace, and keyboard settings will return to their defaults. Pairings, history, and the Relay URL are not affected.", confirmLabel: "Reset settings" },
     { action: { kind: "clear-local-data" }, title: "Clear this browser&#x27;s Pi Air identity, pairings, and history?", description: "This cannot be undone. It removes this browser&#x27;s Pi Air identity, pairings, and history.", confirmLabel: "Clear local data" },
@@ -84,7 +83,7 @@ test("renders each confirmation action as an accessible Mantine modal", () => {
     expect(html).toMatch(/aria-describedby="pwa-confirm-action-description"/);
     expect(html).toMatch(new RegExp(scenario.title.replace(/[?]/g, "\\?")));
     expect(html).toMatch(new RegExp(scenario.description.replace(/[?]/g, "\\?")));
-    expect(buttonByClass(html, "pwa-button")).toContain(scenario.action.kind === "leave-attachments" ? "Keep sending" : "Cancel");
+    expect(buttonByClass(html, "pwa-button")).toContain("Cancel");
     expect(confirmButton(html)).toMatch(new RegExp(scenario.confirmLabel));
     expect(html).toMatch(/aria-label="Close confirmation dialog"/);
     expect(html).toMatch(/title="Close confirmation dialog"/);
@@ -92,26 +91,7 @@ test("renders each confirmation action as an accessible Mantine modal", () => {
   }
 });
 
-test("renders attachment leave copy and invokes navigation only after confirmation", async () => {
-  const html = render({ kind: "leave-attachments" });
-  expect(html).toContain("Stop sending attachments?");
-  expect(html).toContain("Keep sending");
-  expect(html).toContain("Stop and switch");
-  expect(html).toContain("draft stays with the original Pi");
-  const harness = actionHarness();
-  let navigation = 0;
-  const action = { kind: "leave-attachments" as const, next: () => { navigation++; } };
-  expect(navigation).toBe(0);
-  expect(await runConfirmAction(action, harness.effects, harness.state)).toBe("completed");
-  expect(navigation).toBe(1);
-  expect(harness.successes()).toBe(1);
-});
-
-test("uses a primary confirmation for attachment navigation and a solid danger confirmation for destructive actions", () => {
-  const leaveConfirm = confirmButton(render({ kind: "leave-attachments" }));
-  expect(leaveConfirm).toMatch(/data-variant="filled"/);
-  expect(leaveConfirm).not.toMatch(/data-variant="outline"/);
-
+test("uses a solid danger confirmation for destructive actions", () => {
   for (const action of [{ kind: "remove-pairing", label: "office" } as const, { kind: "clear-local-data" } as const]) {
     const html = render(action);
     const matches = html.match(/<button(?=[^>]*type="button")(?=[^>]*pwa-danger-confirm)[^>]*>[\s\S]*?<\/button>/g) ?? [];
@@ -230,18 +210,6 @@ test("runs a remove-pairing confirmation once while concurrent confirms are lock
   expect(harness.pending).toStrictEqual([true, false]);
   expect(harness.errors).toStrictEqual([null]);
   expect(harness.pendingRef.current).toBe(false);
-});
-
-test("keeps the confirmation open with an error when attachment navigation is rejected", async () => {
-  const harness = actionHarness();
-  const action: ConfirmActionRequest = { kind: "leave-attachments", next: () => { throw new Error("INTERNAL_TOKEN navigation failure"); } };
-
-  const result = await runConfirmAction(action, harness.effects, harness.state);
-
-  expect(result).toBe("failed");
-  expect(harness.successes()).toBe(0);
-  expect(harness.pending).toStrictEqual([true, false]);
-  expect(harness.errors).toStrictEqual([null, "Could not complete this action. Try again."]);
 });
 
 test("keeps a failed remove confirmation available for retry", async () => {

@@ -14,10 +14,10 @@ test("strictly rejects invalid pairing codes", () => {
   }
 });
 
-test("creates a Control v2 pair request with the short code", () => {
+test("creates a Control v3 pair request with the short code", () => {
   expect(createPairRequest("K7MP4Q2D", "request")).toEqual({
     type: "pair_request",
-    control_version: 2,
+    control_version: 3,
     request_id: "request",
     code: "K7MP4Q2D",
   });

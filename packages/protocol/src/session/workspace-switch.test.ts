@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { slotSummarySchema } from "../control/index.js";
 import { decodeClientFrameV2, decodeServerFrameV2, encodeServerFrameV2, serverFrameTypes } from "./index.js";
 
-const base = { type: "workspace_switch", protocol_version: 2, session_id: "source", leaf_id: null,
+const base = { type: "workspace_switch", protocol_version: 3, session_id: "source", leaf_id: null,
   operation_id: "operation", workspace_name: "demo", created: true } as const;
 const completed = { ...base, status: "completed", target_session_id: "target" } as const;
 
@@ -16,7 +16,7 @@ describe("workspace lifecycle", () => {
     }
   });
   test("a fresh handshake can identify the running continuation without projecting custom messages", () => {
-    const ready = { type: "session_ready", protocol_version: 2, target_channel_id: "ch", session_id: "target", leaf_id: null,
+    const ready = { type: "session_ready", protocol_version: 3, target_channel_id: "ch", session_id: "target", leaf_id: null,
       in_reply_to: "hello", self_sender_ref: "owner", head_seq: 0, group_id: "operation", background_active: false, tool_details: 1 } as const;
     expect(decodeServerFrameV2(encodeServerFrameV2(ready))).toEqual(ready);
     expect(() => decodeServerFrameV2({ ...ready, group_id: "" })).toThrow();

@@ -7,7 +7,7 @@ import { ToolDetailService } from '../dist/worker/timeline/tool_detail_service.j
 import { toolDetailStore } from '../dist/worker/timeline/tool_detail_store.js';
 
 const ref = { call_entry_id: 'entry', tool_call_id: 'call' };
-const request = (id = 'open', channelId = 'channel') => ({ protocol_version: 2, type: 'tool_details_open', id,
+const request = (id = 'open', channelId = 'channel') => ({ protocol_version: 3, type: 'tool_details_open', id,
   channel_id: channelId, session_id: 'session', leaf_id: 'leaf', group_id: 'group', tool_ref: ref });
 const detail = (text, source = 'preview') => ({ tool_ref: ref, tool: 'read', source,
   status: source === 'session' ? 'complete' : 'running', args: { path: 'synthetic.txt' },
@@ -140,7 +140,7 @@ test('普通 PushQueue 已满时，实时工具详情仍能送出终态 busy', a
   const service = new ToolDetailService(runtime(key, () => ({ content: preview })), () => true,
     (frame) => queue.output(owner, frame));
   t.after(() => { service.dispose(); queue.dispose(); toolDetailStore.remove(key); });
-  const pong = { protocol_version: 2, type: 'pong', target_channel_id: 'channel', in_reply_to: 'ping' };
+  const pong = { protocol_version: 3, type: 'pong', target_channel_id: 'channel', in_reply_to: 'ping' };
   const pending = Array.from({ length: 49 }, () => queue.output(owner, pong));
   assert.equal(await queue.output(owner, pong), false, 'regular push queue must be at capacity');
   const baseline = toolDetailStore.stats.subscriptions;

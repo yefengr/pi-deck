@@ -5,9 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { macRuntime, must, SYSTEM_PATH, withInstallLock } from './lib/air-mac.mjs';
 import { NODE, NODE_VERSION, readRelease, verifyApp } from './lib/channel-mac-format.mjs';
-import { hasTransaction, resumeMac, switchMac } from './lib/channel-mac-switch.mjs';
+import { checkSamePackage, checkUpgrade, hasTransaction, resumeMac, switchMac } from './lib/channel-mac-switch.mjs';
 import { placeSearch, prepareSearch } from './lib/channel-mac-search.mjs';
-import { ensureLocalCommand, inspectTarget, unlinkLocalCommand } from './lib/channel-mac-target.mjs';
+import { assertLiveFormat, ensureLocalCommand, identity, inspectTarget, unlinkLocalCommand } from './lib/channel-mac-target.mjs';
 import { hasManagedEnvironment, HostReleaseError, warnLegacyWorkerEnvironment } from './lib/release-host.mjs';
 
 const BUNDLE = dirname(fileURLToPath(import.meta.url));
@@ -91,20 +91,22 @@ async function runInstall({ args, runtime, dir, log, step }) {
     const current = prior?.kind === 'managed' ? `${channelName(prior.manifest.channel)} Host #${prior.manifest.build}` :
       prior?.kind === 'rc2' ? 'RC.2 Host' : undefined;
     log(`${current ? `当前 ${current} → ` : ''}目标 ${target}`);
-    if (prior?.kind === 'managed') {
-      must(prior.manifest.data === manifest.data, '数据格式不兼容，请先查看对应版本的迁移说明');
-      if (isDeepStrictEqual(prior.manifest, manifest)) {
-        verifyApp(join(ctx.productRoot, 'app'), manifest);
-        log(`当前渠道与构建已安装，无需更换程序。后台服务${prior.loaded ? '已加载' : '未加载'}，保持原状。`);
-        step(2);
-        const notices = await withScratch(ctx, async scratch => {
-          const search = await prepareSearch(ctx, scratch, prior);
-          must(isDeepStrictEqual(prior, await inspectTarget(ctx)), '安装期间目标变化，未补齐工具');
-          return placeSearch(ctx, scratch, { search });
-        });
-        finishCommand(ctx, log, notices);
-        return;
-      }
+    if (prior && checkUpgrade(prior, manifest) === 1) {
+      log('本次将把 Host 数据格式从 1 单向升级到 2，升级后不能换回格式 1 的旧 Host。请勿用旧登记覆盖现有数据。');
+    }
+    if (prior?.kind === 'managed' && isDeepStrictEqual(prior.manifest, manifest)) {
+      verifyApp(join(ctx.productRoot, 'app'), manifest);
+      const original = await checkSamePackage(ctx, prior);
+      log(`当前渠道与构建已安装，无需更换程序。后台服务${prior.loaded ? '已加载' : '未加载'}，保持原状。`);
+      step(2);
+      const notices = await withScratch(ctx, async scratch => {
+        const search = await prepareSearch(ctx, scratch, prior);
+        must(isDeepStrictEqual(prior, await inspectTarget(ctx)) && original === identity(ctx), '安装期间目标变化，未补齐工具');
+        assertLiveFormat(ctx, prior);
+        return placeSearch(ctx, scratch, { search });
+      });
+      finishCommand(ctx, log, notices);
+      return;
     }
     if (prior?.loaded) log('升级会重启 Host，可能中断任务、队列和传输。');
     const result = recovering ? await resumeMac(ctx, manifest) :

@@ -20,7 +20,7 @@ function answer(id: string, text: string): TimelineViewItem {
   return { kind: "event", event: { ...scope, event_id: id, group_id: id, timestamp: 1, kind: "assistant", status: "complete", blocks: [{ type: "text", text }] } };
 }
 function partial(id: string, text: string, kind: "assistant" | "thinking" = "assistant"): TimelineViewItem {
-  return { kind: "partial", createdAt: 1, partial: { ...scope, protocol_version: 2, type: "timeline_partial", partial_id: `${id}:${kind}:0`, group_id: id, kind, status: "delta", delta: text } };
+  return { kind: "partial", createdAt: 1, partial: { ...scope, protocol_version: 3, type: "timeline_partial", partial_id: `${id}:${kind}:0`, group_id: id, kind, status: "delta", delta: text } };
 }
 async function settleLayout() {
   // 先等展开／收起等有限时长的过渡结束，再等合并的跟随帧、ResizeObserver 和其产生的 scroll 事件。
@@ -447,7 +447,7 @@ test.each(activityCases)("expanding a live tool group preserves reading until La
     ...scope, event_id: `event:${id}`, group_id: "live-output", timestamp: 1, kind: "tool", tool_call_id: id,
     tool: "read", args: { path: `${id}.ts` }, status: "complete", truncated: false, result: "ok",
   } } : { kind: "partial", createdAt: 1, partial: {
-    ...scope, protocol_version: 2, type: "timeline_partial", group_id: "live-output", partial_id: `tool:${id}`,
+    ...scope, protocol_version: 3, type: "timeline_partial", group_id: "live-output", partial_id: `tool:${id}`,
     kind: "tool", tool_call_id: id, tool: "read", args: { path: `${id}.ts` }, status: "running",
   } };
   const ended: TimelineViewItem = { kind: "event", event: { ...scope, event_id: "end", group_id: "live-output", timestamp: 2, kind: "run_end", status: "complete" } };
@@ -587,7 +587,7 @@ test.each([1280, 390].flatMap(width => [false, true].map(withBody => ({ width, w
       expect(trigger.querySelector(".pwa-thinking-tail")?.textContent.includes("width * 2")).toBe(withBody);
       // 文案变化不增高，但真正追加一个成员仍按现有过程组布局增长。
       const tool: TimelineViewItem = { kind: "partial", createdAt: 2, partial: {
-        ...scope, protocol_version: 2, type: "timeline_partial", group_id: "live-output", partial_id: "tool:new",
+        ...scope, protocol_version: 3, type: "timeline_partial", group_id: "live-output", partial_id: "tool:new",
         kind: "tool", tool_call_id: "new", tool: "read", args: { path: "next.ts" }, status: "running",
       } };
       update([history, previous, thought(text), tool]);
@@ -609,7 +609,7 @@ test.each(activityCases)("a completed call hands the running heading to the next
     ...scope, event_id: `event:${id}`, group_id: "live-output", timestamp: 1, kind: "tool", tool_call_id: id,
     tool: "read", args: { path: `${id}.ts` }, status: "complete", truncated: false, result: "ok",
   } } : { kind: "partial", createdAt: 1, partial: {
-    ...scope, protocol_version: 2, type: "timeline_partial", group_id: "live-output", partial_id: `tool:${id}`,
+    ...scope, protocol_version: 3, type: "timeline_partial", group_id: "live-output", partial_id: `tool:${id}`,
     kind: "tool", tool_call_id: id, tool: "read", args: { path: `${id}.ts` }, status: "running",
   } };
   const { screen, list, update, readAt, viewport } = await renderTimeline([history, tool("a")]);
@@ -643,7 +643,7 @@ test.each([1280, 390])("running tool members keep following without reversal and
   await page.viewport(width, 844);
   const history = answer("live-output", paragraphs("Earlier", 30));
   const tool = (id: string): TimelineViewItem => ({ kind: "partial", createdAt: 1, partial: {
-    ...scope, protocol_version: 2, type: "timeline_partial", group_id: "live-output", partial_id: `tool:${id}`,
+    ...scope, protocol_version: 3, type: "timeline_partial", group_id: "live-output", partial_id: `tool:${id}`,
     kind: "tool", tool_call_id: id, tool: "read", args: { path: `${id}.ts` }, status: "running",
   } });
   const { screen, list, update, readAt, viewport } = await renderTimeline([history, tool("a")]);
@@ -796,7 +796,7 @@ function collapsingRun(options: { reply?: boolean; runningLast?: boolean; toolCo
   // 最后一个调用仍在运行时，后续正文已出现也不收起；它结束后才让位。
   const last = `t${toolCount - 1}`;
   const runningTail: TimelineViewItem = { kind: "partial", createdAt: 1, partial: {
-    ...scope, protocol_version: 2, type: "timeline_partial", group_id: "live-output", partial_id: `tool:${last}`,
+    ...scope, protocol_version: 3, type: "timeline_partial", group_id: "live-output", partial_id: `tool:${last}`,
     kind: "tool", tool_call_id: last, tool: "read", args: { path: `${last}.ts` }, status: "running",
   } };
   const runningTools = options.runningLast ? [...tools.slice(0, -1), runningTail] : tools;
@@ -996,7 +996,7 @@ test.each(activityCases)("the usual turn ending — collapsed group, reply, acti
 function shortRun() {
   const history = answer("live-output", paragraphs("Earlier", 4));
   const tool = (id: string, running: boolean): TimelineViewItem => running
-    ? { kind: "partial", createdAt: 1, partial: { ...scope, protocol_version: 2, type: "timeline_partial", group_id: "live-output", partial_id: `tool:${id}`, kind: "tool", tool_call_id: id, tool: "read", args: { path: `${id}.ts` }, status: "running" } }
+    ? { kind: "partial", createdAt: 1, partial: { ...scope, protocol_version: 3, type: "timeline_partial", group_id: "live-output", partial_id: `tool:${id}`, kind: "tool", tool_call_id: id, tool: "read", args: { path: `${id}.ts` }, status: "running" } }
     : { kind: "event", event: { ...scope, event_id: `event:${id}`, group_id: "live-output", timestamp: 1, kind: "tool", tool_call_id: id, tool: "read", args: { path: `${id}.ts` }, status: "complete", truncated: false, result: "ok" } };
   const ids = Array.from({ length: membersFor(6) }, (_, index) => `t${index}`);
   const reply = (text: string): TimelineViewItem => ({ kind: "event", event: { ...scope, event_id: "reply", group_id: "live-output", timestamp: 2, kind: "assistant", status: "complete", blocks: [{ type: "text", text }] } });

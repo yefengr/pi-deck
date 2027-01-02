@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from '@pi-air/protocol/session';
 import type { EventBus } from '@earendil-works/pi-coding-agent';
 import type { ServerFrame } from '@pi-air/protocol/session';
 import type { TimelineRuntime } from './timeline/runtime.js';
@@ -29,7 +30,7 @@ export class SessionExecution {
 
   changed(): void {
     const session = this.timeline.sessionId;
-    if (session) this.publish({ type: 'execution_state', protocol_version: 2, session_id: session,
+    if (session) this.publish({ type: 'execution_state', protocol_version: WIRE_SESSION_VERSION, session_id: session,
       leaf_id: this.timeline.leafId, ...this.snapshot() });
   }
 

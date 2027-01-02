@@ -5,11 +5,11 @@ import { build } from "vite";
 const PWA_ROOT = fileURLToPath(new URL("../", import.meta.url));
 export const pwaAlias = { "@": join(PWA_ROOT, "src") };
 
-/** @param {string} entry */
-export async function buildIife(entry) {
+/** @param {string} entry @param {Record<string, string>} [define] */
+export async function buildIife(entry, define) {
   const result = await build({
     root: PWA_ROOT, configFile: false, envDir: false, publicDir: false, logLevel: "warn",
-    resolve: { alias: pwaAlias },
+    resolve: { alias: pwaAlias }, define,
     build: {
       target: "es2022", write: false,
       // IIFE 禁止拆块；Rolldown 将内联动态导入记作引用自身的块。

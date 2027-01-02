@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { decodeFileFrame } from "@pi-air/protocol/outer";
 import type { SessionHistoryPage } from "@pi-air/protocol/control";
 import { parseTimelineEventV2 } from "@pi-air/protocol/session";
 import { fixture, eventually } from "../../../host/test/fixture.mjs";
@@ -67,7 +68,13 @@ export function initFixtureRepository(world: World) {
   return git;
 }
 export type Wire = { type?: string; purpose?: string; device_id?: string; target?: { kind?: string; endpoint_id?: string }; ct?: string; [key: string]: unknown };
+function observedFrame(message: string | Buffer, direction: "ownerToRelay" | "relayToOwner"): Wire {
+  if (typeof message === "string") return JSON.parse(message) as Wire;
+  const { route, header, bytes } = decodeFileFrame(direction, message);
+  return { ...route, file: { ...header, bytes } };
+}
 export function inner(frame: Wire): Record<string, unknown> | null {
+  if (frame.file) return frame.file as Record<string, unknown>;
   if (frame.type !== "route" || typeof frame.ct !== "string") return null;
   try { return JSON.parse(Buffer.from(frame.ct, "base64").toString("utf8")); } catch { return null; }
 }
@@ -76,7 +83,8 @@ export async function prepareContext(context: BrowserContext, world: World) {
   // Chromium 对注入的预览响应执行 LNA 检查；仅向本次 loopback 页面授予权限。
   await context.grantPermissions(["local-network-access"], { origin: world.baseURL });
   await context.addInitScript(() => { if (location.hostname === "127.0.0.1") localStorage.setItem("pi-air-language", "zh"); });
-  await context.route("**/app", async (route) => {
+  // 设置页刷新同样要注入本轮隔离 Relay，不能回落到静态构建的默认地址。
+  await context.route(url => url.origin === world.baseURL && ['/app', '/app/settings'].includes(url.pathname), async (route) => {
     // 第二个页面可能正好在本地预览服回收空闲连接时打开。只让注入 Relay 的 HTML 单次取回，不复用旧连接。
     const response = await route.fetch({ headers: { ...route.request().headers(), connection: "close" } });
     const html = (await response.text()).replace(/(<meta name="pi-air-default-relay-url" content=")[^"]+/, `$1${world.relayUrl}`);
@@ -85,6 +93,7 @@ export async function prepareContext(context: BrowserContext, world: World) {
 }
 export function resourceFrame(frame: Wire): Record<string, unknown> | undefined {
   const envelope = inner(frame);
+  if (frame.file && frame.purpose === "control" && envelope) return envelope;
   if (envelope?.type === "session_resource" || envelope?.type === "session_resource_event") {
     return envelope.frame as Record<string, unknown>;
   }
@@ -94,6 +103,7 @@ export function resourceFrame(frame: Wire): Record<string, unknown> | undefined 
 }
 export async function observeWire(page: Page, world: World, options: {
   loseFirstStartResult?: boolean; holdFirstSessionReady?: boolean;
+  beforeConnect?: () => Promise<void>;
   deliverOutbound?: (frame: Wire, deliver: () => void) => void;
   deliverHistory?: (result: SessionHistoryPage, deliver: () => void) => void;
   deliverLaunchPreview?: (deliver: () => void) => void;
@@ -104,17 +114,22 @@ export async function observeWire(page: Page, world: World, options: {
   let holdFirstSessionReady = options.holdFirstSessionReady;
   let releaseSessionReady: (() => void) | undefined;
   let disconnect: (() => void) | undefined;
-  await page.routeWebSocket(`${world.relayUrl}/**`, (socket) => {
+  await page.routeWebSocket(`${world.relayUrl}/**`, async (socket) => {
+    if (options.beforeConnect) await options.beforeConnect();
     const server = socket.connectToServer();
-    disconnect = () => socket.close({ code: 1012, reason: "isolated test reconnect" });
+    disconnect = () => {
+      // route.close 只关闭指定一侧。服务器连接也必须断开，否则同一 Owner 的旧代理还会收到会话广播。
+      void server.close({ code: 4000, reason: 'isolated test reconnect' });
+      void socket.close({ code: 1012, reason: 'isolated test reconnect' });
+    };
     socket.onMessage((message) => {
-      const frame = JSON.parse(String(message)) as Wire;
+      const frame = observedFrame(message, "ownerToRelay");
       const deliver = () => { sent.push(frame); server.send(message); };
       if (options.deliverOutbound) options.deliverOutbound(frame, deliver);
       else deliver();
     });
     server.onMessage((message) => {
-      const frame = JSON.parse(String(message)) as Wire;
+      const frame = observedFrame(message, "relayToOwner");
       received.push(frame);
       const payload = inner(frame);
       if (options.deliverFileOpened && resourceFrame(frame)?.type === "file_opened") {
@@ -172,8 +187,8 @@ export async function pairPage(page: Page, world: World, wire: { received: Wire[
   await expect(trigger).toBeFocused();
   await trigger.click();
   await finishPairing(page, world);
-  await expect.poll(() => wire.received.find((frame) => frame.type === "pairing_target" && frame.device_id)).toMatchObject({ control_version: 2, session_version: 2 });
-  await expect.poll(() => wire.received.find((frame) => frame.type === "device_state" && frame.online === true)).toMatchObject({ control_version: 2, session_version: 2, host_build: 0 });
+  await expect.poll(() => wire.received.find((frame) => frame.type === "pairing_target" && frame.device_id)).toMatchObject({ control_version: 3, session_version: 3 });
+  await expect.poll(() => wire.received.find((frame) => frame.type === "device_state" && frame.online === true)).toMatchObject({ control_version: 3, session_version: 3, host_build: 0 });
   await expect(firstMessageInput(page)).toBeVisible();
 }
 

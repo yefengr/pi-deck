@@ -88,7 +88,7 @@ async function harness(t, options = {}) {
       if (index) assert.ok(frames[index - 1].seq < snapshot.seq);
     }
   });
-  const request = (type, fields) => conversation.handle({ protocol_version: 2, type, channel_id: 'channel', session_id: sessionId,
+  const request = (type, fields) => conversation.handle({ protocol_version: 3, type, channel_id: 'channel', session_id: sessionId,
     leaf_id: null, id: randomUUID(), ...fields }, owner, async () => true);
   const send = async text => {
     const id = randomUUID();

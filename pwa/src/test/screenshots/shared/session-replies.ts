@@ -24,8 +24,9 @@ const STATUS: SessionStatus = {
 type FileRequest = Extract<SessionResourceRequest, { type: `file_${string}` }>;
 type ResourceEventFrame = SessionResourceEvent["frame"];
 type ResourceReplyFrame = Exclude<SessionResourceFrame, ResourceEventFrame>;
-type Transfer = { channelId: string; offset: number };
-const direct = (frame: ClientFrame) => ({ protocol_version: 2 as const, target_channel_id: frame.channel_id, in_reply_to: frame.id });
+type Transfer = { channelId: string };
+const file_version = "a".repeat(64);
+const direct = (frame: ClientFrame) => ({ protocol_version: 3 as const, target_channel_id: frame.channel_id, in_reply_to: frame.id });
 
 async function sha256(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", bytes);
@@ -41,7 +42,7 @@ export class SessionReplies {
   constructor(private readonly profile: SessionProfile = DEMO_PROFILE) {}
 
   private get scope() {
-    return { protocol_version: 2 as const, session_id: this.profile.sessionId, leaf_id: this.profile.leafId };
+    return { protocol_version: 3 as const, session_id: this.profile.sessionId, leaf_id: this.profile.leafId };
   }
 
   close(): void {
@@ -74,7 +75,7 @@ export class SessionReplies {
           : [{ ...chunk, eos: true }];
       }
       case "session_status_subscribe": return [{ ...reply, ...scope, type: "session_status", subscription_id: frame.id, status: STATUS }];
-      case "retry_subscribe": return [{ protocol_version: 2, target_channel_id: frame.channel_id, type: "retry_state",
+      case "retry_subscribe": return [{ protocol_version: 3, target_channel_id: frame.channel_id, type: "retry_state",
         session_id: scope.session_id, subscription_id: frame.id, revision: 0, status: "idle" }];
       case "list_models": return [{ ...reply, type: "models_list", models: [{ ...MODEL, available_thinking_levels: AVAILABLE_THINKING_LEVELS }],
         truncated: false, current: MODEL, thinking_level: "medium", available_thinking_levels: AVAILABLE_THINKING_LEVELS }];
@@ -127,8 +128,8 @@ export class SessionReplies {
       const { descriptor } = await this.getImage();
       const { publication_id, file_name, mime_type, byte_length } = descriptor;
       const transfer_id = crypto.randomUUID();
-      this.transfers.set(transfer_id, { channelId: frame.channel_id, offset: 0 });
-      return { ...reply, type: "file_opened", publication_id, file_name, mime_type, byte_length, transfer_id, preview: DEMO_IMAGE_PREVIEW };
+      this.transfers.set(transfer_id, { channelId: frame.channel_id });
+      return { ...reply, type: "file_opened", resume_anchor: crypto.randomUUID(), file_version, publication_id, file_name, mime_type, byte_length, transfer_id, preview: DEMO_IMAGE_PREVIEW };
     }
     const transfer = this.transfers.get(frame.transfer_id);
     const response = { ...reply, transfer_id: frame.transfer_id };
@@ -138,12 +139,15 @@ export class SessionReplies {
       return { ...response, type: "file_closed" };
     }
     const { bytes } = await this.getImage();
-    if (frame.offset !== transfer.offset || frame.offset >= bytes.length) return { ...response, type: "file_error", code: "offset_mismatch" };
-    const chunk = bytes.subarray(frame.offset, frame.offset + RESOURCE_CHUNK_BYTES);
-    transfer.offset += chunk.length;
-    const fields = { ...response, type: "file_chunk" as const, offset: frame.offset, data_base64: encodeBase64(chunk) };
-    return transfer.offset === bytes.length
-      ? { ...fields, final: true, total_bytes: bytes.length, sha256: await sha256(bytes) }
-      : { ...fields, final: false };
+    return { ...response, type: "file_digest_result", file_version, byte_length: bytes.length, sha256: await sha256(bytes) };
+  }
+
+  async readBlock(frame: import("@/lib/pi-air/file-route").ReadHeader) {
+    const transfer = this.transfers.get(frame.transfer_id);
+    if (frame.session_id !== this.scope.session_id || transfer?.channelId !== frame.channel_id) throw new Error("unknown transfer");
+    const { bytes } = await this.getImage();
+    const block = bytes.slice(frame.offset, frame.offset + frame.length);
+    if (block.length !== frame.length) throw new Error("invalid range");
+    return { bytes: block, sha256: await sha256(block) };
   }
 }

@@ -10,7 +10,6 @@ export type ConfirmActionDialogAction =
   | { kind: "remove-pairing"; label: string }
   | { kind: "clear-local-data" }
   | { kind: "reset-settings" }
-  | { kind: "leave-attachments"; uploads?: boolean; files?: boolean }
   | { kind: "withdraw-message"; running: boolean };
 
 type ConfirmActionDialogProps = {
@@ -32,7 +31,7 @@ type DialogCopy = {
   destructive: boolean;
 };
 
-function dialogCopy(action: ConfirmActionDialogAction, t: Messages["confirm"], attachments: Messages["attachments"], files: Messages["files"]): DialogCopy {
+function dialogCopy(action: ConfirmActionDialogAction, t: Messages["confirm"]): DialogCopy {
   switch (action.kind) {
     case "withdraw-message":
       return {
@@ -40,13 +39,6 @@ function dialogCopy(action: ConfirmActionDialogAction, t: Messages["confirm"], a
         description: action.running ? `${t.withdrawBody} ${t.withdrawRunning}` : t.withdrawBody,
         confirmLabel: t.withdrawConfirm, pendingLabel: t.withdrawConfirm, destructive: false,
       };
-    case "leave-attachments":
-      if (action.files) return {
-        title: action.uploads ? files.mixedLeaveTitle : files.leaveTitle,
-        description: action.uploads ? files.mixedLeaveBody : files.leaveBody,
-        confirmLabel: files.leaveConfirm, pendingLabel: files.leaveConfirm, destructive: false,
-      };
-      return { title: attachments.leaveTitle, description: attachments.leaveBody, confirmLabel: attachments.leaveConfirm, pendingLabel: attachments.leaveConfirm, destructive: false };
     case "remove-pairing":
       return {
         title: t.removeTitle(action.label),
@@ -81,7 +73,7 @@ export function ConfirmActionDialog({ action, pending, error, onConfirm, onClose
   if (action && running !== lastWithdrawRunning) setLastWithdrawRunning(running);
   // 退出过渡中仍显示已确认的操作，不在遮罩消失前换成清理数据文案。
   const visibleAction = action ?? (lastWithdrawRunning === null ? { kind: "clear-local-data" } : { kind: "withdraw-message", running: lastWithdrawRunning });
-  const copy = dialogCopy(visibleAction, t.confirm, t.attachments, t.files);
+  const copy = dialogCopy(visibleAction, t.confirm);
   // 危险确认是确认弹窗的最后一步，使用实心错误色；其余确认为主操作。
   const confirmButtonProps = copy.destructive ? { variant: "filled" as const, className: "pwa-danger-confirm" } : {};
   // 移动端按钮纵向排列：确认在上、取消在最下（靠近拇指的位置放安全选项）；DOM 顺序随之调整，使 Tab 与读屏顺序和视觉一致。
@@ -89,7 +81,7 @@ export function ConfirmActionDialog({ action, pending, error, onConfirm, onClose
   const titleId = "pwa-confirm-action-title";
   const descriptionId = "pwa-confirm-action-description";
 
-  const cancelButton = <Button key="cancel" variant="default" type="button" onClick={onClose} disabled={pending}>{visibleAction.kind === "leave-attachments" ? visibleAction.files ? t.files.leaveCancel : t.attachments.leaveCancel : t.common.cancel}</Button>;
+  const cancelButton = <Button key="cancel" variant="default" type="button" onClick={onClose} disabled={pending}>{t.common.cancel}</Button>;
   const confirmButton = <Button key="confirm" {...confirmButtonProps} type="button" onClick={onConfirm} disabled={pending}>{pending ? copy.pendingLabel : copy.confirmLabel}</Button>;
 
   return <Modal
@@ -113,7 +105,7 @@ export function ConfirmActionDialog({ action, pending, error, onConfirm, onClose
     styles={{ body: { padding: 0 } }}
   >
     <Stack gap={0}>
-      <Text component="p" id={descriptionId} className="pwa-confirm-description">{copy.description}{fetchingFiles && visibleAction.kind !== "leave-attachments" && visibleAction.kind !== "reset-settings" ? ` ${t.files.cancelFetching}` : ""}</Text>
+      <Text component="p" id={descriptionId} className="pwa-confirm-description">{copy.description}{fetchingFiles && visibleAction.kind !== "reset-settings" ? ` ${t.files.cancelFetching}` : ""}</Text>
       {error ? <Text component="p" className="pwa-confirm-error" role="alert">{localizeFeedback(error, locale)}</Text> : null}
       <Group className="pwa-confirm-actions" justify="flex-end" gap="xs">
         {mobile ? confirmButton : cancelButton}

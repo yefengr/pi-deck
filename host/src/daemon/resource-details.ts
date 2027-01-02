@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from '@pi-air/protocol/session';
 import { isDeepStrictEqual } from 'node:util';
 import type { SessionManager } from '@earendil-works/pi-coding-agent';
 import { CONTROL_VERSION, RESOURCE_CHUNK_BYTES, controlEventFitsRelayFrame,
@@ -93,7 +94,7 @@ export class ResourceDetails {
           throw new AirError('stale');
         }
         current.service.renew(scope.channelId);
-        return { protocol_version: 2 as const, type: 'pong' as const, target_channel_id: scope.channelId, in_reply_to: frame.id };
+        return { protocol_version: WIRE_SESSION_VERSION, type: 'pong' as const, target_channel_id: scope.channelId, in_reply_to: frame.id };
     }
   }
 

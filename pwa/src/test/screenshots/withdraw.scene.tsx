@@ -41,7 +41,7 @@ for (const layout of ["desktop", "mobile"] as const) {
     await page.getByRole("button", { name: "撤回编辑", exact: true }).last().click();
     await page.getByRole("dialog").getByRole("button", { name: "撤回编辑", exact: true }).click();
     const sent = await request(channel, "session_message_withdraw");
-    const target = { protocol_version: 2, target_channel_id: channel.channelId, session_id: SESSION } as const;
+    const target = { protocol_version: 3, target_channel_id: channel.channelId, session_id: SESSION } as const;
     channel.emit({ ...target, type: "action_ok", action: sent.type, in_reply_to: sent.id, message_id: sent.message_id, phase: "completed",
       draft: { attachments_unavailable: false, attachments: { upload_scope: "demo-upload", items: [item] } } });
     channel.emit({ ...target, type: "reset", leaf_id: LEAF, reason: "branch_changed" });
@@ -59,7 +59,7 @@ for (const layout of ["desktop", "mobile"] as const) {
     await page.getByRole("button", { name: "撤回编辑", exact: true }).last().click();
     const confirm = page.getByRole("dialog").getByRole("button", { name: "撤回编辑", exact: true });
     await expect.element(confirm).toBeVisible();
-    channel.emit({ ...base, type: "reset", protocol_version: 2, target_channel_id: channel.channelId, reason: "branch_changed" });
+    channel.emit({ ...base, type: "reset", protocol_version: 3, target_channel_id: channel.channelId, reason: "branch_changed" });
     const next = await defaultSession(2);
     await ready(next, loginConversation());
     await confirm.click();

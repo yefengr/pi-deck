@@ -1,6 +1,8 @@
+import { interceptMedia } from "../release/media-range";
 import type { PrecacheEntry, SerwistGlobalConfig } from "serwist";
 import { CacheFirst, NetworkFirst, NetworkOnly, Serwist } from "serwist";
 import { AIR_PUSH_SCRIPT, isAppPath, isPushPath } from "../release/resource-paths";
+import { installWorkerUpdateHandler } from "../release/worker-update-handler";
 
 // Serwist replaces this placeholder with the production asset manifest.
 declare global {
@@ -35,6 +37,7 @@ const appEntry = entries?.find((entry): entry is PrecacheEntry => typeof entry !
 // 旧 SW 的导航缓存不携带运行时配置；新构建也不读取上一个构建的导航 HTML。
 const appCacheName = `pi-air-runtime-app-${appEntry?.revision ?? "unversioned"}`;
 
+installWorkerUpdateHandler(self);
 const serwist = new Serwist({
   cacheId: "pi-air",
   precacheEntries: entries,
@@ -76,4 +79,5 @@ self.addEventListener("activate", (event) => {
     await (await caches.open(appCacheName)).put(appUrl, response);
   })());
 });
+self.addEventListener("fetch", (event) => { interceptMedia(self, event); });
 serwist.addEventListeners();

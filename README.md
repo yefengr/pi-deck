@@ -10,7 +10,7 @@ Pi Air 是基于 Pi 的**简洁、可控、跨电脑 Agent 主力图形端**。�
 
 | 目录 | 职责 |
 | --- | --- |
-| `packages/protocol/` | 浏览器可用的 v4 信封、v2 配对／控制、v2 会话编解码及版本目录校验 |
+| `packages/protocol/` | 浏览器可用的 v5 信封、v3 配对／控制、v3 会话编解码及版本目录校验 |
 | `relay/` | 认证、设备发现、透明转发、逐连接 credit 和端点公平调度 |
 | `host/` | CLI 与 macOS LaunchAgent、私有本机控制 socket、身份／ACL、Worker 监督及 SDK 1.10.0 装配 |
 | `pwa/` | 设备级配对、跨电脑会话导航、新会话目标选择、隔离本地历史与实时会话；[运行说明](pwa/README.md) |

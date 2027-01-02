@@ -9,7 +9,7 @@ import { resetTextSizeStateForTest, setSystemBodyProbeForTest, TEXT_SIZE_STORAGE
 import { minimumControlHeight } from "@/test/browser/button-height";
 
 const { refreshPwaApp } = vi.hoisted(() => ({ refreshPwaApp: vi.fn(async () => "reload_requested") }));
-vi.mock("@/lib/pwa/service-worker-update", () => ({ refreshPwaApp }));
+vi.mock("@/lib/pwa/update-guard", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/pwa/update-guard")>(), refreshPwaApp }));
 
 const relayUrl = "https://relay.example.test";
 const defaultRelayUrl = "https://relay.default.test";
@@ -199,7 +199,7 @@ test("one click on Refresh app in About delegates to the existing app refresh he
   expect(refreshPwaApp).not.toHaveBeenCalled();
   const refresh = about.getByRole("button", { name: "Refresh app", exact: true });
   await refresh.click();
-  expect(refreshPwaApp).toHaveBeenCalledExactlyOnceWith();
+  expect(refreshPwaApp).toHaveBeenCalledExactlyOnceWith({ guard: expect.objectContaining({ isSafe: expect.any(Function) }) });
   await expect.element(screen.getByRole("dialog")).not.toBeInTheDocument();
 });
 

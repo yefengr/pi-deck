@@ -129,7 +129,7 @@ const operationSchema = strictObject({
 });
 
 const stateSchema = strictObject({
-  format: z.literal(STATE_FORMAT),
+  format: z.union([z.literal(1), z.literal(STATE_FORMAT)]),
   deviceId: publicKeySchema,
   aclRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   owners: z.array(ownerSchema).max(LIMITS.maxOwners),

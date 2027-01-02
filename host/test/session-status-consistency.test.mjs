@@ -79,7 +79,7 @@ async function startWorker(t) {
   await next('ready');
   const task = async (type, fields = {}, sender = ownerId) => {
     const id = randomUUID();
-    const frame = { protocol_version: 2, id, channel_id: 'viewer', type,
+    const frame = { protocol_version: 3, id, channel_id: 'viewer', type,
       ...(type !== 'session_hello' && { session_id: sessionId }), ...fields };
     send({ type: 'task', id, ownerId: sender, trafficClass: 'normal', ct: Buffer.from(encodeClientFrameV2(frame)).toString('base64') });
     const { ct } = await next('result', (message) => message.id === id);

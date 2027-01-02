@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from '@pi-air/protocol/session';
 import { createHash } from "node:crypto";
 import { MAX_FRAGMENT_BYTES, TOOL_DETAIL_LEASE_MS, type ClientFrame, type ServerFrame } from "@pi-air/protocol/session";
 import type { TimelineRuntime } from "./runtime.js";
@@ -164,7 +165,7 @@ export class ToolDetailService {
 
   private base(subscription: Subscription) {
     const frame = subscription.request;
-    return { protocol_version: 2 as const, target_channel_id: frame.channel_id, in_reply_to: frame.id,
+    return { protocol_version: WIRE_SESSION_VERSION, target_channel_id: frame.channel_id, in_reply_to: frame.id,
       session_id: frame.session_id, leaf_id: frame.leaf_id, group_id: frame.group_id, tool_ref: frame.tool_ref,
       revision: Math.max(1, subscription.revision) };
   }

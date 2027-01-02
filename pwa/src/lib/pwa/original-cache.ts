@@ -1,6 +1,8 @@
 import {
-  fileByteLengthSchema, fileFileNameSchema, fileMimeSchema, filePreviewSchema, fileSha256Schema, type FilePreview,
+  FILE_PREVIEW_MAX_BYTES, fileByteLengthSchema, fileFileNameSchema, fileMimeSchema, filePreviewSchema, fileSha256Schema,
+  isPublishedAudioMime, type FilePreview,
 } from "@pi-air/protocol/session";
+import { hashFile } from "./file-storage";
 import { makePwaDeviceId, openPwaDatabase, type PwaDatabase } from "./db";
 import type { TimelineScope } from "./timeline-runtime";
 
@@ -22,10 +24,21 @@ export type OriginalFile = {
 type OriginalMetadata = Omit<OriginalFile, "blob">;
 export type PwaOriginalRecord = OriginalMetadata & { id: string; deviceId: string; usedAt: number; revision: string };
 export type PwaOriginalBlobRecord = { id: string; deviceId: string; blob: Blob };
-type Address = Pick<OriginalScope, "deviceId" | "pairedAt"> & { id: string };
+type Address = Pick<OriginalScope, "deviceId" | "pairedAt"> & { id: string; key: string };
+
+export function publicationOriginalKey(publicationId: string): string {
+  return JSON.stringify(["publication", publicationId]);
+}
+
+function isPublicationKey(key: string): boolean {
+  try {
+    const parts: unknown = JSON.parse(key);
+    return Array.isArray(parts) && typeof parts[1] === "string" && parts[1].length > 0 && key === publicationOriginalKey(parts[1]);
+  } catch { return false; }
+}
 
 function address({ deviceId, pairedAt, endpointId, sessionId, selfSenderRef }: OriginalScope, key: string): Address {
-  return { deviceId, pairedAt, id: JSON.stringify([deviceId, pairedAt, endpointId, sessionId, selfSenderRef, key]) };
+  return { deviceId, pairedAt, key, id: JSON.stringify([deviceId, pairedAt, endpointId, sessionId, selfSenderRef, key]) };
 }
 
 async function isPaired(db: PwaDatabase, { deviceId, pairedAt }: Address): Promise<boolean> {
@@ -33,12 +46,14 @@ async function isPaired(db: PwaDatabase, { deviceId, pairedAt }: Address): Promi
   return device?.deviceId === deviceId && device.pairedAt === pairedAt;
 }
 
-function validatedMetadata({ sha256, file_name, mime_type, byte_length, preview, version }: OriginalMetadata): OriginalMetadata | undefined {
+function validatedMetadata({ sha256, file_name, mime_type, byte_length, preview, version }: OriginalMetadata, key: string): OriginalMetadata | undefined {
   if (!fileSha256Schema.safeParse(sha256).success || !fileFileNameSchema.safeParse(file_name).success
     || !fileMimeSchema.safeParse(mime_type).success || !fileByteLengthSchema.safeParse(byte_length).success
-    || byte_length > MAX_CACHE_BYTES || (version !== undefined && typeof version !== "string")) return;
+    || byte_length > FILE_PREVIEW_MAX_BYTES || (version !== undefined && typeof version !== "string")) return;
   const parsed = filePreviewSchema.safeParse(preview);
   if (!parsed.success || parsed.data.kind === "video" && mime_type !== "video/mp4") return;
+  // MIME 或 Blob 类型不单独授予资格；音频只接受发布键下已确认的预览元数据。
+  if (parsed.data.kind === "audio" && (!isPublicationKey(key) || !isPublishedAudioMime(mime_type))) return;
   return { sha256, file_name, mime_type, byte_length, preview: parsed.data, ...(version === undefined ? {} : { version }) };
 }
 
@@ -48,10 +63,7 @@ function hasFullBlob(blob: unknown, byteLength: number): blob is Blob {
 
 async function verifiedOriginal(metadata: OriginalMetadata | undefined, blob: unknown): Promise<OriginalFile | undefined> {
   if (!metadata || !hasFullBlob(blob, metadata.byte_length)) return;
-  const bytes = await blob.arrayBuffer().catch(() => undefined);
-  if (!bytes) return;
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  const sha256 = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const sha256 = await hashFile(blob);
   if (sha256 === metadata.sha256) return { ...metadata, blob };
 }
 
@@ -59,7 +71,7 @@ async function inspect(db: PwaDatabase, target: Address, version: string | undef
   return db.transaction("r", [db.devices, db.originals, db.originalBlobs], async () => {
     if (!await isPaired(db, target)) return;
     const record = await db.originals.get(target.id);
-    const metadata = record?.deviceId === target.deviceId ? validatedMetadata(record) : undefined;
+    const metadata = record?.deviceId === target.deviceId ? validatedMetadata(record, target.key) : undefined;
     const matched = metadata && metadata.version === version ? metadata : undefined;
     const saved = matched ? await db.originalBlobs.get(target.id) : undefined;
     const blob = saved?.deviceId === target.deviceId ? saved.blob : undefined;
@@ -96,7 +108,7 @@ async function storeOriginal(db: PwaDatabase, { id, deviceId }: Address, { blob,
   const remove: string[] = [];
   let bytes = 0;
   for (const record of await db.originals.toArray()) {
-    if (!fileByteLengthSchema.safeParse(record.byte_length).success || !Number.isSafeInteger(record.usedAt)) {
+    if (!fileByteLengthSchema.safeParse(record.byte_length).success || record.byte_length > FILE_PREVIEW_MAX_BYTES || !Number.isSafeInteger(record.usedAt)) {
       remove.push(record.id);
       continue;
     }
@@ -132,7 +144,7 @@ export async function readOriginal(scope: OriginalScope, key: string, version?: 
 
 export async function writeOriginal(scope: OriginalScope, key: string, file: OriginalFile): Promise<OriginalFile | undefined> {
   try {
-    const metadata = validatedMetadata(file);
+    const metadata = validatedMetadata(file, key);
     if (!metadata || !hasFullBlob(file.blob, metadata.byte_length)) return;
     // 调用方已校验新原件的摘要；这里只对已有的候选赢家重新做完整校验。
     const proposed = { ...metadata, blob: file.blob };

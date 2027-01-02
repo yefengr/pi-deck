@@ -70,10 +70,10 @@ export function coldLaunchNavigation(rows: UnifiedSession[], deviceId: string, c
   if (real) return {
     selectedKey: real.key,
     sessions: rows.filter((row) => row === real || !matches(row)).map((row) => row === real
-      ? { ...row, projectName: row.projectName ?? cold.projectName, launchWorktreeName: cold.worktree?.name, working: true } : row),
+      ? { ...row, projectName: row.projectName ?? cold.projectName, launchWorktreeName: cold.worktree?.name } : row),
   };
   const key = `launch:${cold.key}`;
   const row: UnifiedSession = { key, deviceId, projectId: cold.projectId, title: cold.projectName, projectName: cold.projectName,
-    launchWorktreeName: cold.worktree?.name, liveness: "online", canResume: false, liveReady: false, working: true, completedUnseen: false, hasLocalHistory: false };
+    launchWorktreeName: cold.worktree?.name, liveness: "online", canResume: false, liveReady: false, working: false, completedUnseen: false, hasLocalHistory: false };
   return { selectedKey: key, sessions: [row, ...rows] };
 }

@@ -5,6 +5,7 @@ import {
   IDENTITY_FILE,
   MAX_OPERATIONS,
   STATE_FILE,
+  STATE_FORMAT,
   STATE_MAX_BYTES,
   asAirError,
   type Project,
@@ -22,6 +23,7 @@ import {
 } from "./store-files.js";
 import { acquireLock, releaseLock, type LockHandle } from "./store-lock.js";
 import { createIdentity, loadIdentity, writeIdentity } from "./store-identity.js";
+import { assertNoMigration, checkStartable, migrateStore, type MigrationInput } from "./store-migration.js";
 import {
   deepFreeze,
   emptyState,
@@ -58,7 +60,7 @@ export class Store {
   private poisoned = false;
   private readonly projectListeners = new Set<(previous: readonly Project[], current: readonly Project[]) => void>();
 
-  private constructor(root: string, state: State, privateKey: KeyObject, lock: LockHandle) {
+  private constructor(root: string, state: State, privateKey: KeyObject, lock: LockHandle, private stateBytes: Buffer) {
     this.root = root;
     this._state = state;
     this.privateKey = privateKey;
@@ -87,6 +89,29 @@ export class Store {
     }
   }
 
+  assertStartable(): void {
+    if (this.state.format !== STATE_FORMAT) throw new AirError("state_migration_required");
+    try {
+      checkStartable(this.lock, this.stateBytes);
+    } catch {
+      throw new AirError("state_migration_invalid");
+    }
+  }
+
+  migrateFormat(input: MigrationInput): void {
+    const snapshot = this.state;
+    try {
+      const bytes = migrateStore(this.lock, snapshot, this.stateBytes, input);
+      if (!bytes) return;
+      this._state = deepFreeze(parseStateBytes(bytes));
+      this.stateBytes = bytes;
+    } catch {
+      // 不能假定失败发生在 rename 前。必须关闭并重新持锁，以磁盘登记和凭据判断下一步。
+      this.poisoned = true;
+      throw new AirError("state_migration_invalid");
+    }
+  }
+
   /** 授权变更在持久化成功后同步通知内存目录绑定；不参与状态事务。 */
   onProjectsChanged(listener: (previous: readonly Project[], current: readonly Project[]) => void): () => void {
     this.projectListeners.add(listener);
@@ -106,6 +131,13 @@ export class Store {
     // 回调错误原样抛给调用方；只有持久层自身的失败统一转成 AirError。
     const result = change(draft);
     if (this.closed) throw new AirError("closed");
+    if (this.poisoned) throw new AirError("state_unavailable");
+    // 离线 status 可查看中断现场，普通写入不能使凭据绑定的源或目标失效。
+    try {
+      assertNoMigration(this.root);
+    } catch {
+      throw new AirError("state_migration_invalid");
+    }
 
     if (draft === null || typeof draft !== "object") throw new AirError("invalid_state");
     const operations = (draft as { operations?: unknown }).operations;
@@ -155,6 +187,7 @@ export class Store {
 
     const previousProjects = this._state.projects;
     this._state = deepFreeze(next);
+    this.stateBytes = bytes;
     if (JSON.stringify(previousProjects) !== JSON.stringify(next.projects)) {
       for (const listener of this.projectListeners) listener(previousProjects, this._state.projects);
     }
@@ -182,7 +215,7 @@ export class Store {
 
       writeIdentity(root, identity.record);
       writePrivateFileAtomic(root, STATE_FILE, bytes, "state_corrupt");
-      return new Store(root, deepFreeze(state), identity.privateKey, lock);
+      return new Store(root, deepFreeze(state), identity.privateKey, lock, bytes);
     } catch (error) {
       releaseLock(lock);
       throw error;
@@ -197,18 +230,12 @@ export class Store {
     const lock = acquireLock(root);
     try {
       const identity = loadIdentity(root);
-      const state = parseStateBytes(
-        readPrivateFile(
-          root,
-          STATE_FILE,
-          STATE_MAX_BYTES,
-          "state_missing",
-          "state_corrupt",
-          "state_too_large",
-        ),
+      const bytes = readPrivateFile(
+        root, STATE_FILE, STATE_MAX_BYTES, "state_missing", "state_corrupt", "state_too_large",
       );
+      const state = parseStateBytes(bytes);
       if (state.deviceId !== identity.record.deviceId) throw new AirError("identity_mismatch");
-      return new Store(root, deepFreeze(state), identity.privateKey, lock);
+      return new Store(root, deepFreeze(state), identity.privateKey, lock, bytes);
     } catch (error) {
       releaseLock(lock);
       throw error;

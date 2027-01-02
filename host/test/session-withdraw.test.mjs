@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import test from 'node:test';
 import { decodeServerFrameV2, PUBLISHED_FILE_TYPE, SESSION_WITHDRAW_BUSY, SESSION_WITHDRAW_INVALID_TARGET, SESSION_WITHDRAW_QUEUE_NOT_EMPTY } from '@pi-air/protocol/session';
-import { Client, control, eventually, fixture, pair, session, sessionFrame, subscribe } from './fixture.mjs';
+import { Client, control, eventually, fixture, pair, readFileRange, session, sessionFrame, subscribe } from './fixture.mjs';
 import { assertQueueResult, smallQueueSnapshot } from './queue-fixture.mjs';
 
 function inner(packet) {
@@ -79,7 +79,7 @@ function endpoint(f, slot, { owner, generation }, channel_id) {
     }
     assert.fail('History missing terminal chunk');
   };
-  const direct = (type, fields = {}) => ({ protocol_version: 2, type, id: randomUUID(), channel_id, session_id: slot.session_id, ...fields });
+  const direct = (type, fields = {}) => ({ protocol_version: 3, type, id: randomUUID(), channel_id, session_id: slot.session_id, ...fields });
   const upload = (type, fields) => send(direct(type, fields));
   const resource = async (type, fields) => {
     const frame = direct(type, fields);
@@ -87,7 +87,8 @@ function endpoint(f, slot, { owner, generation }, channel_id) {
     assert.equal(reply.frame?.in_reply_to, frame.id, JSON.stringify(reply));
     return reply.frame;
   };
-  return { owner, request, send, pull, reply, reset, hello, message, end, submit, start, done, history, upload, resource };
+  const read = (transfer_id, length) => readFileRange(owner, f, generation, slot, { transfer_id, length }, { channel: channel_id });
+  return { owner, request, send, pull, reply, reset, hello, message, end, submit, start, done, history, upload, resource, read };
 }
 
 const plain = { attachments_unavailable: false };
@@ -347,15 +348,19 @@ test('文件链接只接受当前分支正式助手原文的精确位置，撤�
   }
   const other = await open({ offset: text.indexOf('[同名]') });
   assert.equal(other.file_name, 'other.py');
-  const chunk = await first.resource('file_read', { transfer_id: other.transfer_id, offset: 0 });
-  assert.equal(Buffer.from(chunk.data_base64, 'base64').toString(), 'second');
+  const chunk = await first.read(other.transfer_id, Buffer.byteLength('second'));
+  assert.equal(chunk.header.type, 'data');
+  assert.equal(Buffer.from(chunk.bytes).toString(), 'second');
+  assert.equal((await first.resource('file_close', { transfer_id: other.transfer_id })).type, 'file_closed');
   const opened = await open();
   assert.partialDeepStrictEqual(opened, { type: 'file_opened', file_name: '中文 脚本.py', reference });
   await first.done(await first.start(receipt.message_id, end.leaf_id), plain);
   await first.hello();
-  assert.partialDeepStrictEqual(await first.resource('file_read', { transfer_id: opened.transfer_id, offset: 0 }),
-    { type: 'file_error', code: 'invalid_transfer' });
+  assert.partialDeepStrictEqual((await first.read(opened.transfer_id, 1)).header,
+    { type: 'read_error', code: 'invalid_transfer' });
   assert.partialDeepStrictEqual(await open(), { type: 'file_error', code: 'not_available' });
+  assert.partialDeepStrictEqual(await first.resource('file_reference_open', { reference, resume_anchor: opened.resume_anchor }),
+    { type: 'file_error', code: 'invalid_transfer' });
 });
 
 test('撤回清理两位 Owner 的旧文件传输和共享额度，重新握手仍能打开保留分支的原件', async (t) => {
@@ -385,8 +390,8 @@ test('撤回清理两位 Owner 的旧文件传输和共享额度，重新握手�
   await other.pull(other.reset);
   await first.hello(); await other.hello();
   for (const { ep, id } of transfers) {
-    assert.partialDeepStrictEqual(await ep.resource('file_read', { transfer_id: id, offset: 0 }),
-      { type: 'file_error', code: 'invalid_transfer', transfer_id: id });
+    assert.partialDeepStrictEqual((await ep.read(id, 1)).header,
+      { type: 'read_error', code: 'invalid_transfer', transfer_id: id });
   }
   const reopened = [];
   for (const { ep } of transfers) {
@@ -394,9 +399,12 @@ test('撤回清理两位 Owner 的旧文件传输和共享额度，重新握手�
     assert.equal(result.type, 'file_opened');
     reopened.push({ ep, id: result.transfer_id });
   }
-  const chunk = await reopened[0].ep.resource('file_read', { transfer_id: reopened[0].id, offset: 0 });
-  assert.equal(chunk.type, 'file_chunk');
-  assert.equal(Buffer.from(chunk.data_base64, 'base64').toString(), content);
+  const chunk = await reopened[0].ep.read(reopened[0].id, Buffer.byteLength(content));
+  assert.equal(chunk.header.type, 'data');
+  assert.equal(Buffer.from(chunk.bytes).toString(), content);
+  for (const { ep, id } of reopened) {
+    assert.partialDeepStrictEqual(await ep.resource('file_close', { transfer_id: id }), { type: 'file_closed', transfer_id: id });
+  }
   assert.equal(readFileSync(path, 'utf8'), content);
 });
 
@@ -405,7 +413,7 @@ async function upload(ep, upload_scope, file_name, preview) {
   const upload_id = randomUUID();
   assert.equal((await ep.upload('attachment_begin', { upload_scope, upload_id, file_name, mime_type: preview ? 'image/jpeg' : 'text/plain', byte_length: data.length,
     sha256: createHash('sha256').update(data).digest('hex'), ...(preview ? { preview } : {}) })).status, 'receiving');
-  assert.equal((await ep.upload('attachment_chunk', { upload_scope, upload_id, offset: 0, data_base64: data.toString('base64') })).status, 'receiving');
+  assert.equal((await ep.upload('upload', { upload_scope, upload_id, offset: 0, bytes: data })).status, 'receiving');
   const result = await ep.upload('attachment_finish', { upload_scope, upload_id });
   assert.equal(result.status, 'complete');
   return result.attachment;

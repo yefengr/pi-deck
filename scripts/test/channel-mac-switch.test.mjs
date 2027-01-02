@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmod, cp, lstat, mkdir, mkdtemp, readFile, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -8,19 +9,20 @@ import { installMac } from '../channel-install.mjs';
 import { CLI, INSTALL_FILES, NODE, NODE_VERSION, SEARCH_LICENSES, SEARCH_TOOLS, SITE, WORKER, fileSummary, indexFiles } from '../lib/channel-mac-format.mjs';
 import { hasTransaction, resumeMac, switchMac } from '../lib/channel-mac-switch.mjs';
 import { inspectTarget } from '../lib/channel-mac-target.mjs';
-import { fixture, LIVE_PID, LSOF, PATH, plistText, put } from './channel-mac-fixture.mjs';
+import { fixture, LIVE_PID, LSOF, PACKAGE, PATH, managedIndex, plistText, put } from './channel-mac-fixture.mjs';
 
-async function installation(t, kind = 'managed', build = 3, bundleCandidate = false) {
-  const f = await fixture(t, kind);
+async function installation(t, kind = 'managed', build = 3, bundleCandidate = false, priorData) {
+  const f = await fixture(t, kind, priorData);
   const { ctx, app } = f;
   const dir = join(ctx.home, 'bundle');
   const source = join(dir, 'app');
   const scratch = await mkdtemp(join(ctx.home, '.pi-air-install-'));
-  for (const name of [NODE, CLI, WORKER, 'host/package.json', 'host/LICENSE', 'host/Pi-LICENSE', 'runtime/LICENSE']) await put(join(source, name), `candidate ${name}`, 0o700);
+  for (const name of [NODE, CLI, WORKER, 'host/LICENSE', 'host/Pi-LICENSE', 'runtime/LICENSE']) await put(join(source, name), `candidate ${name}`, 0o700);
+  await put(join(source, 'host/package.json'), { name: PACKAGE, piAirBuild: build, piAirDataFormat: 2 });
   if (bundleCandidate) await put(join(source, 'host/fixture/fd'), 'excluded', 0o700);
   for (const path of SEARCH_LICENSES) await put(join(source, path), path);
   await put(join(dir, 'host-release.json'), { version: '1.0.0-rc.10', channel: 'preview', build, arch: process.arch });
-  const core = { schema: 1, site: SITE, arch: process.arch, build, data: 1 };
+  const core = { schema: 1, site: SITE, arch: process.arch, build, data: 2 };
   const index = join(source, 'files.json');
   const installer = await Promise.all(INSTALL_FILES.map(async name => {
     await put(join(dir, name), `fixture ${name}`);
@@ -31,6 +33,10 @@ async function installation(t, kind = 'managed', build = 3, bundleCandidate = fa
   await put(join(source, 'manifest.json'), manifest);
   const run = ctx.run;
   const events = [];
+  f.migrations = [];
+  f.transaction = join(ctx.home, '.pi-air-installing');
+  f.journal = join(f.transaction, 'switch.json');
+  f.record = async () => JSON.parse(await readFile(f.journal, 'utf8'));
   f.running = kind !== 'new';
   Object.assign(ctx.runtime, { tty: true, uid: ctx.uid, home: () => ctx.home, node: join(source, NODE), version: `v${NODE_VERSION}` });
   ctx.runtime.run = async (file, args, options) => {
@@ -94,8 +100,24 @@ async function installation(t, kind = 'managed', build = 3, bundleCandidate = fa
       if (f.failSetup === 'after') throw new Error('install');
       return '{"installed":true}';
     }
+    if (verb === 'migrate-store') {
+      assert.equal(f.running, false);
+      const record = await f.record();
+      assert.equal(record.phase, 'starting');
+      assert.equal(record.priorData, 1);
+      assert.equal(record.identity, fileSummary(join(ctx.root, 'identity.json')).sha256);
+      assert.match(record.operationId, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u);
+      assert.deepEqual(args.slice(2), ['migrate-store', record.operationId]);
+      f.migrations.push(record.operationId);
+      events.push('migrate');
+      if (f.onMigration) return f.onMigration(record);
+      f.state.format = 2;
+      await f.saveState();
+      return '{"state_format":2}';
+    }
     if (verb === 'start') {
       events.push('start');
+      assert.equal(f.state.format, 2);
       await f.beforeStart?.();
       f.running = true;
       if (f.ambiguousStart) throw new Error('uncertain');
@@ -104,9 +126,12 @@ async function installation(t, kind = 'managed', build = 3, bundleCandidate = fa
     if (verb === 'doctor') return JSON.stringify({ node_ok: true, identity_ok: true, node_path_ok: true, sdk_ok: true, sh_ok: true, git_ok: false });
     if (args[2] === 'service' && verb === 'status') return JSON.stringify({ installed: true, loaded: f.running, pid: LIVE_PID });
     assert.equal(verb, 'status');
-    events.push('health');
-    await f.onHealth?.();
-    return JSON.stringify({ host_running: f.running, host_build: f.wrongBuild ? 999 : build, relay_online: false, relay_supported: null });
+    if (hasTransaction(ctx)) {
+      events.push('health');
+      await f.onHealth?.();
+    } else await f.onRecheck?.();
+    return JSON.stringify({ host_running: f.running, host_build: f.wrongBuild ? 999 : build, state_format: f.state.format,
+      relay_online: false, relay_supported: null, ...f.liveStatus });
   };
   const prior = await inspectTarget(ctx);
   const logs = [];
@@ -153,13 +178,87 @@ for (const kind of ['new', 'rc2', 'managed']) {
   });
 }
 
+for (const running of [true, false]) {
+  test(`2 → 2 配套旧构建，原服务${running ? '在线' : '停机'}，不触发迁移或改登记`, async t => {
+    const f = await installation(t, 'managed', 3, false, 2);
+    f.running = running;
+    const state = await readFile(f.statePath);
+    await f.install();
+    assert.deepEqual(f.migrations, []);
+    assert.deepEqual(f.events, ['prepared', ...(running ? ['stop'] : []), 'install', 'start', 'health']);
+    assert.deepEqual(await readFile(f.statePath), state);
+    assert.doesNotMatch(f.logs.join(''), /单向升级/u);
+  });
+
+  test(`无事务同包重跑核验${running ? '在线' : '停机'}状态、真实格式与身份，不启动也不迁移`, async t => {
+    const f = await installation(t);
+    f.running = false;
+    await f.install();
+    assert.deepEqual(f.events, ['prepared', 'install', 'migrate', 'start', 'health']);
+    const once = [...f.events];
+    f.running = running;
+    await rm(f.link);
+    const key = running ? 'liveStatus' : 'status';
+    for (const state_format of [1, 3, undefined]) {
+      f[key] = { state_format };
+      await assert.rejects(f.install(), /停稳.*恢复/u);
+      assert.equal(existsSync(f.link), false);
+    }
+    f[key] = { state_format: 2 };
+    f.state.format = 1;
+    await f.saveState();
+    await assert.rejects(f.install(), /数据格式/u);
+    f.state.format = 2;
+    await f.saveState();
+    if (running) {
+      f.wrongBuild = true;
+      await assert.rejects(f.install(), /停稳.*恢复/u);
+      f.wrongBuild = false;
+    }
+    const id = join(f.ctx.root, 'identity.json');
+    const original = await readFile(id);
+    const hook = running ? 'onRecheck' : 'onStatus';
+    f[hook] = () => put(id, 'other');
+    await assert.rejects(f.install(), /已变化/u);
+    f[hook] = undefined;
+    await writeFile(id, original);
+    await f.install();
+    assert.equal(await readlink(f.link), f.ctx.command);
+    assert.deepEqual(f.events, once);
+    assert.equal(f.running, running);
+    assert.equal(hasTransaction(f.ctx), false);
+  });
+}
+
+test('拒绝用旧包覆盖格式 2，拒绝接管旧安装器未完成事务', async t => {
+  const f = await installation(t, 'managed', 3, false, 2);
+  const legacy = { ...f.manifest, data: 1 };
+  const record = { schema: 1, kind: 'managed', phase: 'starting', manifest: legacy };
+  await put(f.journal, record);
+  await assert.rejects(f.install(), /同一架构/u);
+  assert.deepEqual(await f.record(), record);
+  await rm(f.transaction, { recursive: true });
+  const index = join(f.source, 'files.json');
+  const files = JSON.parse(await readFile(index, 'utf8'));
+  files.core.data = 1;
+  await put(join(f.source, 'host/package.json'), { name: PACKAGE, piAirBuild: legacy.build });
+  await put(index, { ...files, app: indexFiles(f.source) });
+  await put(join(f.source, 'manifest.json'), { ...legacy, files: fileSummary(index).sha256 });
+  await assert.rejects(f.install(), /摘要不符|格式/u);
+  assert.deepEqual(f.events, []);
+  assert.equal(f.running, true);
+  assert.equal((await inspectTarget(f.ctx)).manifest.data, 2);
+});
+
 test('默认双击执行完整五步且返回前释放安装锁', async t => {
   const f = await installation(t);
   if (process.env.AIR_TEST_TERMINAL === '1') f.onLog = text => console.log(text);
   await f.install(assert.fail);
   assert.equal(existsSync(join(f.ctx.home, '.pi-air-install.lock')), false);
   assert.equal(hasTransaction(f.ctx), false);
-  assert.deepEqual(f.events, ['prepared', 'stop', 'install', 'start', 'health']);
+  assert.deepEqual(f.events, ['prepared', 'stop', 'install', 'migrate', 'start', 'health']);
+  assert.ok(f.logs.findIndex(text => text.includes('单向升级')) >= 0);
+  assert.ok(f.logs.findIndex(text => text.includes('单向升级')) < f.logs.findIndex(text => text.includes('正在正常停止')));
 });
 
 test('渠道迁移提示只在可见入口核验成功后发出，恢复成功后保留原件并去重', async t => {
@@ -396,7 +495,7 @@ for (const kind of ['new', 'rc2', 'managed']) {
       }
     };
     assert.deepEqual(await f.perform(), { git: false, relay: false, supported: null, notices: [] });
-    assert.deepEqual(f.events, ['prepared', kind === 'new' ? 'init' : 'stop', 'install', 'start', 'health']);
+    assert.deepEqual(f.events, ['prepared', kind === 'new' ? 'init' : 'stop', 'install', ...(kind === 'new' ? [] : ['migrate']), 'start', 'health']);
     const current = await inspectTarget(ctx);
     assert.equal(current.kind, 'managed');
     assert.deepEqual(current.manifest, f.manifest);
@@ -593,8 +692,7 @@ async function oldSearch(f) {
     await mkdir(join(f.ctx.agent, 'bin'), { recursive: true, mode: 0o700 });
     await symlink(`../../app/${path}`, join(f.ctx.agent, 'bin', name));
   }
-  await put(join(app, 'files.json'), { app: rows });
-  await put(join(app, 'manifest.json'), { ...f.manifest, build: 7, files: fileSummary(join(app, 'files.json')).sha256 });
+  await managedIndex(app, 7, 1, 'preview', rows);
 }
 
 test('#7 停稳前保留旧链接，starting 后缺网也移走可证实的断链，启动应答丢失不再下载', async t => {
@@ -645,7 +743,7 @@ test('#7 链接或目标晚到变化时不迁移，回退到 setup 保留旧入�
 
 test('#6 升级时识别绝对 PATH，排除包内、终端 Pi、相对路径及旧 app；晚到文件不覆盖', async t => {
   const f = await installation(t, 'managed', 3, true);
-  await put(join(f.app, 'manifest.json'), { ...f.manifest, build: 6 });
+  await managedIndex(f.app, 6, 1, 'preview');
   const { home, agent, runtime } = f.ctx;
   const bin = join(home, 'brew/bin');
   await put(join(bin, 'rg'), 'user', 0o700);
@@ -674,6 +772,163 @@ test('并发双击时拒绝第二次；同包重跑遇到 SDK 下载暂存让行
   await put(join(bin, 'ripgrep-15.1.0-aarch64-apple-darwin.tar.gz'), 'in progress');
   await f.install();
   assert.equal(existsSync(join(bin, 'rg')), false);
+  assert.equal(f.events.filter(event => event === 'start').length, 1);
+});
+
+for (const kind of ['rc2', 'managed']) {
+  test(`${kind} 恢复 setup 前磁盘已升级或旧包证据不符，原地保留 previous 且不执行旧 CLI`, async t => {
+    const f = await installation(t, kind);
+    f.failSetup = 'after';
+    f.onRegistered = async () => { f.state.format = 2; await f.saveState(); };
+    await assert.rejects(f.install(), /切换尚未确认/u);
+    const record = await f.record();
+    assert.equal(record.phase, 'setup');
+    assert.equal(record.priorData, 1);
+    const previous = join(f.transaction, 'previous-app');
+    const files = [f.app, f.ctx.command, f.ctx.plist, previous, join(f.transaction, 'previous-cli'), join(f.transaction, 'previous.plist')];
+    const snapshot = () => Promise.all(files.map(async file => (await lstat(file)).ino));
+    const original = await snapshot();
+    const calls = () => f.calls.filter(args => args.includes('status')).length;
+    assert.equal(calls(), 1);
+    await assert.rejects(f.install(), /数据格式/u);
+    f.state.format = 1;
+    await f.saveState();
+    const proof = join(previous, kind === 'rc2' ? 'package.json' : 'manifest.json');
+    const bytes = await readFile(proof);
+    await put(proof, { ...JSON.parse(bytes), ...(kind === 'rc2' ? { piAirDataFormat: 2 } : { data: 2 }) });
+    await assert.rejects(f.install(), /失败/u);
+    assert.deepEqual(await snapshot(), original);
+    assert.equal(calls(), 1);
+    await writeFile(proof, bytes);
+    await assert.rejects(f.install(), /已恢复旧程序入口/u);
+    assert.equal(hasTransaction(f.ctx), false);
+    assert.equal(f.running, false);
+    assert.equal(calls(), 2);
+  });
+}
+
+// 在模拟的 Host CLI 边界保留各中断点会出现的磁盘证据，安装器本身不能清理或合成登记。
+async function interruptMigration(f, point) {
+  const digest = text => createHash('sha256').update(text).digest('hex');
+  const before = await readFile(f.statePath, 'utf8');
+  const after = JSON.stringify({ ...f.state, format: 2 });
+  const receipt = join(f.ctx.root, 'state.channel-migration.json');
+  let backup, temporary;
+  f.onMigration = async ({ operationId, identity }) => {
+    assert.equal(existsSync(join(f.ctx.home, '.pi-air-install.lock')), true);
+    backup = join(f.ctx.root, `state.before-format-2-${operationId}.json`);
+    temporary = join(f.ctx.root, `.format-2-${operationId}.tmp`);
+    await put(receipt, { schema: 1, kind: 'channel', operationId, identity, source: digest(before), target: digest(after) });
+    await put(backup, before);
+    if (point === 'rename' || point === 'cleanup') {
+      f.state.format = 2;
+      await f.saveState();
+      if (point === 'cleanup') await rm(receipt);
+    } else await put(temporary, point === 'create' ? '' : point === 'partial' ? after.slice(0, 7) : after);
+    throw new Error('interrupted');
+  };
+  await assert.rejects(f.install(), /切换尚未确认/u);
+  const record = await f.record();
+  assert.equal(record.phase, 'starting');
+  assert.equal(f.running, false);
+  assert.equal(f.events.includes('start'), false);
+  assert.deepEqual(f.migrations, [record.operationId]);
+  assert.equal(await readFile(backup, 'utf8'), before);
+  const inode = (await lstat(backup)).ino;
+  const committed = f.state.format === 2;
+  const stateInfo = await lstat(f.statePath);
+  f.onMigration = async current => {
+    assert.deepEqual(current, record);
+    assert.equal((await lstat(backup)).ino, inode);
+    assert.equal(await readFile(backup, 'utf8'), before);
+    if (!committed) {
+      assert.equal(await readFile(f.statePath, 'utf8'), before);
+      assert.ok(after.startsWith(await readFile(temporary, 'utf8')));
+      await rm(temporary);
+      f.state.format = 2;
+      await f.saveState();
+    } else assert.equal((await lstat(f.statePath)).mtimeMs, stateInfo.mtimeMs);
+    if (point !== 'cleanup') await rm(receipt);
+    return '{"state_format":2}';
+  };
+  return { receipt, backup, temporary, record, before, after };
+}
+
+for (const point of ['create', 'partial', 'fsync', 'rename', 'cleanup']) {
+  test(`迁移在 ${point} 中断后，同包独占重入原操作，核实备份和登记后只启动一次`, async t => {
+    const f = await installation(t);
+    const { backup, before, after, record } = await interruptMigration(f, point);
+    await f.install();
+    assert.equal(await readFile(backup, 'utf8'), before);
+    assert.equal(await readFile(f.statePath, 'utf8'), after);
+    assert.deepEqual(f.migrations, [record.operationId, record.operationId]);
+    assert.deepEqual(f.events.slice(-3), ['migrate', 'start', 'health']);
+    assert.equal(hasTransaction(f.ctx), false);
+    assert.equal(f.running, true);
+  });
+}
+
+test('只有本事务匹配的私有凭据、源备份和唯一专用临时件可以重入，其他残留不清理', async t => {
+  const f = await installation(t);
+  const { receipt, backup, temporary, record, before } = await interruptMigration(f, 'partial');
+  const bytes = await readFile(receipt);
+  const partial = await readFile(temporary);
+  const reject = async () => {
+    await assert.rejects(f.install(), /失败/u);
+    assert.deepEqual(f.migrations, [record.operationId]);
+    assert.deepEqual(await readFile(temporary), partial);
+    assert.equal(f.running, false);
+    assert.equal(hasTransaction(f.ctx), true);
+  };
+  for (const name of ['lock.db-journal', '.state.json.123.someid.tmp', 'state.maintenance-migration.json', '.format-2-other.tmp', 'unknown.tmp']) {
+    const file = join(f.ctx.root, name);
+    await put(file, 'foreign');
+    await reject();
+    assert.equal(await readFile(file, 'utf8'), 'foreign');
+    await rm(file);
+  }
+  await rm(receipt);
+  await reject();
+  for (const changes of [{ kind: 'maintenance' }, { operationId: 'other' }, { identity: '0'.repeat(64) }, { source: '0'.repeat(64) }]) {
+    await put(receipt, { ...JSON.parse(bytes), ...changes });
+    await reject();
+  }
+  await writeFile(receipt, bytes);
+  await put(backup, 'wrong');
+  await reject();
+  await put(backup, before);
+  for (const file of [receipt, temporary, backup]) {
+    await chmod(file, 0o644);
+    await reject();
+    await chmod(file, 0o600);
+  }
+  for (const changes of [{ priorData: 2 }, { priorData: 3 }, { operationId: undefined }, { operationId: 'xxxx' }, { phase: 'done' }]) {
+    await put(f.journal, { ...record, ...changes });
+    await reject();
+  }
+  await put(f.journal, record);
+  f.status = { state_format: 2 };
+  await reject();
+  f.status = {};
+  await f.install();
+  assert.equal(hasTransaction(f.ctx), false);
+});
+
+test('迁移返回值不能替代磁盘核验，已加载时只核实，不迁移、不重复启动', async t => {
+  const f = await installation(t);
+  f.onMigration = () => '{"state_format":2}';
+  await assert.rejects(f.install(), /数据格式/u);
+  assert.equal(f.events.includes('start'), false);
+  f.running = true;
+  await assert.rejects(f.install(), /停稳.*恢复/u);
+  f.liveStatus = { state_format: 2 };
+  await assert.rejects(f.install(), /数据格式/u);
+  assert.equal(f.migrations.length, 1);
+  assert.equal(hasTransaction(f.ctx), true);
+  f.running = false;
+  f.onMigration = undefined;
+  await f.install();
+  assert.equal(f.migrations.length, 2);
   assert.equal(f.events.filter(event => event === 'start').length, 1);
 });
 

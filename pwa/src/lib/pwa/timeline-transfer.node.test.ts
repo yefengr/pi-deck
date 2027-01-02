@@ -4,7 +4,7 @@ import type { HistoryChunkFrame, TimelineEventFragmentFrame } from "./timeline-t
 import type { TimelineEvent } from "../pi-air/protocol-v2/schema";
 
 const scope = { session_id: "S1", leaf_id: "G1" } as const;
-const version = { protocol_version: 2 as const };
+const version = { protocol_version: 3 as const };
 const direct = { target_channel_id: "C1" };
 
 function userEvent(eventId: string, eventSeq?: number): TimelineEvent {

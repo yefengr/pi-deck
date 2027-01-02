@@ -12,6 +12,7 @@ import type { ProjectLaunchInspector } from './project-launch-inspect.js';
 import type { QuotaPush } from './provider-quota-subscriptions.js';
 
 export interface ControlContext {
+  fileAccess?: import('./file-access.js').FileAccess;
   store: Store;
   supervisor: Supervisor;
   agentDir: string;

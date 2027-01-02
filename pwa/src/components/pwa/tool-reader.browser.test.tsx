@@ -28,7 +28,7 @@ type DetailsOpen = Extract<ClientFrame, { type: "tool_details_open" }>;
 type DetailsError = Extract<ServerFrame, { type: "tool_details_error" }>;
 const toolRef = { call_entry_id: "entry", tool_call_id: base.tool_call_id };
 const summary = {
-  protocol_version: 2, type: "timeline_partial", kind: "tool", partial_id: "partial", session_id: base.session_id,
+  protocol_version: 3, type: "timeline_partial", kind: "tool", partial_id: "partial", session_id: base.session_id,
   leaf_id: base.leaf_id, group_id: base.group_id, tool_call_id: base.tool_call_id, tool_ref: toolRef, tool: base.tool,
   representation: "summary", summary: { action: "read", path: base.args.path }, status: "running",
 } satisfies ToolValue;
@@ -52,7 +52,7 @@ async function mountDetails(online = true, cached?: ToolDetailsContent) {
 }
 
 function detailsReply(request: DetailsOpen) {
-  return { protocol_version: 2, target_channel_id: request.channel_id, in_reply_to: request.id, session_id: request.session_id,
+  return { protocol_version: 3, target_channel_id: request.channel_id, in_reply_to: request.id, session_id: request.session_id,
     leaf_id: request.leaf_id, group_id: request.group_id, tool_ref: request.tool_ref, revision: 1 } as const;
 }
 

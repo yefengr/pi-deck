@@ -102,7 +102,7 @@ test('真实 Worker 只向正式通道返回按 SDK 实际派发去重的技能�
   assert.equal(reset.reason, 'branch_changed');
 
   const response = await session(owner, f, slot, request);
-  assert.deepEqual(response, { protocol_version: 2, type: 'commands_list', target_channel_id: request.channel_id, in_reply_to: request.id,
+  assert.deepEqual(response, { protocol_version: 3, type: 'commands_list', target_channel_id: request.channel_id, in_reply_to: request.id,
     commands: [...['skill:a-display', 'skill:b-collide'].map((name) => ({ name, source: 'skill', description: 'synthetic skill metadata' })),
       ...VISIBLE_TEMPLATES, ...VISIBLE_EXTENSIONS], truncated: false });
   assert.equal(f.inputs.length, 0);

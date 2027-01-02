@@ -3,7 +3,7 @@ import { decodeClientFrameV2, decodeServerFrameV2, encodeServerFrameV2 } from ".
 import { MAX_TOOL_DETAILS_BYTES, MAX_TOOL_SUMMARY_BYTES, timelineEventSchema, timelinePartialSchema, toolDetailsContentSchema, toolSummarySchema } from "./schema.js";
 
 const toolRef = { call_entry_id: "assistant-marker", tool_call_id: "tool-call" };
-const scope = { protocol_version: 2, session_id: "session", leaf_id: "leaf" };
+const scope = { protocol_version: 3, session_id: "session", leaf_id: "leaf" };
 const summary = { event_id: "event", event_seq: 2, session_id: "session", leaf_id: "leaf", timestamp: 1, group_id: "group", kind: "tool", tool: "bash", tool_call_id: "tool-call", representation: "summary", summary: { action: "execute", command: "pwd" }, tool_ref: toolRef, status: "complete" };
 
 describe("tool details protocol", () => {
@@ -35,7 +35,7 @@ describe("tool details protocol", () => {
   });
 
   it("keeps legacy handshakes valid and negotiates only the known capability", () => {
-    const hello = { protocol_version: 2, type: "session_hello", channel_id: "channel", id: "hello" };
+    const hello = { protocol_version: 3, type: "session_hello", channel_id: "channel", id: "hello" };
     expect(decodeClientFrameV2(hello)).toEqual(hello);
     expect(decodeClientFrameV2({ ...hello, tool_details: 1 })).toEqual({ ...hello, tool_details: 1 });
     expect(() => decodeClientFrameV2({ ...hello, tool_details: 2 })).toThrow();

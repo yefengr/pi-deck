@@ -28,7 +28,7 @@ test('空 HOME 仅准备锁定的 Corepack 工具与 buildx，不带入用户配
   assert.equal(await readFile(join(home, pnpm, 'bin/pnpm.cjs'), 'utf8'), 'test');
 });
 import { assembleChannel, planChannel } from '../lib/channel-plan.mjs';
-import { SITE } from '../lib/channel-mac-format.mjs';
+import { HOST_PACKAGE, SITE } from '../lib/channel-mac-format.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const proof = text => ({ bytes: Buffer.byteLength(text), sha256: hash(text) });
@@ -127,10 +127,15 @@ function mockBuilder({ cwd, stage, home }, overrides = {}) {
       } finally { concurrent--; }
     }
     if (file === '/usr/bin/unzip') {
-      const [, out, manifest] = args;
-      assert.equal(manifest, 'app/files.json');
+      const [, out, member] = args;
       const [, arch] = (await readFile(out, 'utf8')).split(':');
-      return JSON.stringify({ core: { site: SITE, schema: 1, data: 1, build: Number(out.split('/').at(-2)), arch: overrides.arch ?? arch } });
+      const build = Number(out.split('/').at(-2));
+      const piAirDataFormat = Object.hasOwn(overrides.packageFields ?? {}, arch) ? overrides.packageFields[arch] : 2;
+      const pkg = JSON.stringify({ name: '@yefengr/pi-air', piAirBuild: build, piAirDataFormat });
+      if (member === `app/${HOST_PACKAGE}`) return pkg;
+      assert.equal(member, 'app/files.json');
+      return JSON.stringify({ core: { site: SITE, schema: 1, data: overrides.coreFormats?.[arch] ?? 2, build, arch: overrides.arch ?? arch },
+        app: [[HOST_PACKAGE, false, overrides.packageHash ?? hash(pkg)]], installer: [] });
     }
     if (file === 'docker' && args[0] === 'buildx') {
       assert.ok(opts.cwd.startsWith(`${stage}/.build-`));
@@ -195,13 +200,15 @@ test('初次候选用指定检出的协议和打包入口；两种 Host 架构�
   assert.equal(mock.maxConcurrent(), 2);
   assert.deepEqual(Object.keys(builds).sort(), ['host', 'pwa', 'relay']);
   assert.deepEqual(builds.relay, { id: 1, input: inputs.relay, outer: protocol.outer, imageSha256: dockerId.slice(7) });
-  assert.deepEqual(builds.host, { id: 1, input: inputs.host, ...protocol, data: 1,
+  assert.deepEqual(builds.host, { id: 1, input: inputs.host, ...protocol, data: 2,
     payloads: { arm64: proof('core:arm64'), x64: proof('core:x64') } });
   for (const key of Object.keys(protocol)) assert.equal(builds.pwa[key], protocol[key]);
   assert.deepEqual((await readdir(args.stage)).sort(), ['cores', 'relay.tar', 'shell', 'versions']);
   assert.deepEqual((await readdir(join(args.stage, 'cores/1'))).sort(), ['arm64.zip', 'x64.zip']);
   assert.deepEqual(await readdir(args.home), []);
-  assert.equal(firstCatalog(config, args.plan, artifacts).catalog.channels.preview[0].version, '1.0.0-rc.3');
+  const { catalog } = firstCatalog(config, args.plan, artifacts);
+  assert.equal(catalog.channels.preview[0].version, '1.0.0-rc.3');
+  assert.equal(catalog.builds.host[0].data, 2);
 });
 
 test('空站构建按已结算水位分配新编号，拒绝已放弃的编号和缺失的水位', async t => {
@@ -267,6 +274,11 @@ for (const [label, overrides, error] of [
   ['PWA 壳旧入口', { legacy: 'not RC.2' }, /未绑定选定的 RC.2/u],
   ['Relay 镜像平台', { platform: 'amd64' }, /镜像的平台、来源或实际构建号/u],
   ['核心架构', { arch: 'arm64' }, /核心架构或编号/u],
+  ['x64 核心格式', { coreFormats: { x64: 1 } }, /新构建必须使用当前 Host 数据格式/u],
+  ['两架构都为旧核心格式', { coreFormats: { arm64: 1, x64: 1 } }, /新构建必须使用当前 Host 数据格式/u],
+  ['x64 包声明与核心不符', { packageFields: { x64: 1 } }, /Host 包的构建或数据格式声明不符/u],
+  ['x64 包声明缺失', { packageFields: { x64: undefined } }, /Host 包的构建或数据格式声明不符/u],
+  ['Host 包索引摘要', { packageHash: 'f'.repeat(64) }, /离线包文件/u],
   ['核心子进程', { failCore: 'arm64' }, /arm64 核心构建及离线加载未完成/u],
 ]) test(`${label}失败时等待其余工作退出，并不留下半成品`, async t => {
   const { args } = await fixture(t);

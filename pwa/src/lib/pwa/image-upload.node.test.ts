@@ -5,7 +5,7 @@ import type { ClientFrame } from "../pi-air/protocol-v2/frames";
 import { ImageUploadError, getImageDataCharBudget, getImageOutputMime, getJpegTranscodeSteps } from "./image-upload";
 
 const frame: Omit<Extract<ClientFrame, { type: "user_message" }>, "images"> = {
-  protocol_version: 2,
+  protocol_version: 3,
   type: "user_message",
   id: "request-id",
   channel_id: "channel-id",

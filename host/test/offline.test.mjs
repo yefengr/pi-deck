@@ -23,7 +23,7 @@ test('离线诊断和查询不要求 Pi profile，也不碰状态文件', async 
   assert.equal(diag.identity_ok, true);
   assert.equal(diag.sdk_ok, true);
   assert.deepEqual(await f.cli('status'), {
-    relay_online: false, host_running: false, acl_revision: 0, active_workers: 0, unknown_slots: 0, registered_slots: 0,
+    relay_online: false, host_running: false, state_format: 2, acl_revision: 0, active_workers: 0, unknown_slots: 0, registered_slots: 0,
   });
   for (const command of [['ps'], ['owners'], ['project', 'list']]) assert.deepEqual(await f.cli(...command), []);
   assert.deepEqual(persistedState(f), initial);

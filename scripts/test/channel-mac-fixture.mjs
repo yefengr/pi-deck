@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { lstat, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { cliScript } from '../lib/channel-mac-format.mjs';
+import { CLI, NODE, cliScript, fileSummary } from '../lib/channel-mac-format.mjs';
 
 export const LABEL = 'com.pi-air.host';
 export const PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
@@ -63,7 +63,18 @@ ${args.map(arg => `    <string>${xml(arg)}</string>`).join('\n')}
 `;
 }
 
-export async function fixture(t, kind = 'new') {
+export async function managedIndex(app, build, data, channel, extra = []) {
+  const core = { schema: 1, site: 'https://air.yefengr.cn', build, data, arch: process.arch };
+  await put(join(app, 'host/package.json'), { name: PACKAGE, piAirBuild: build, ...(data === 2 ? { piAirDataFormat: 2 } : {}) });
+  const rows = [NODE, CLI, 'host/package.json'].map(key => [key, key === NODE, fileSummary(join(app, key)).sha256]);
+  const index = join(app, 'files.json');
+  await put(index, { core, app: [...rows, ...extra], installer: [] });
+  const manifest = { ...core, channel, files: fileSummary(index).sha256 };
+  await put(join(app, 'manifest.json'), manifest);
+  return manifest;
+}
+
+export async function fixture(t, kind = 'new', data = kind === 'new' ? 2 : 1) {
   const home = await mkdtemp(join(await realpath(tmpdir()), "air channel & 'target'-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const productRoot = join(home, '.pi-air');
@@ -78,7 +89,7 @@ export async function fixture(t, kind = 'new') {
   };
   const f = {
     ctx, app, calls: [], extra: [], openFiles: [], running: false, launchExit: 113, domain: true,
-    state: { format: 1, deviceId: 'fixture', aclRevision: 3, owners: [], projects: [], operations: [], slots: [{ state: 'stopped' }] },
+    state: { format: data, deviceId: 'fixture', aclRevision: 3, owners: [], projects: [], operations: [], slots: [{ state: 'stopped' }] },
   };
   f.statePath = join(ctx.root, 'state.json');
   f.lockPath = join(ctx.root, 'lock.db');
@@ -99,12 +110,10 @@ export async function fixture(t, kind = 'new') {
     f.node = join(app, 'runtime/bin/node');
     f.entry = join(app, 'host', ENTRY);
     f.command = command;
-    f.manifest = { schema: 1, site: 'https://air.yefengr.cn', channel: 'stable', build: 38, data: 1, arch: process.arch, files: 'a'.repeat(64) };
     await put(f.node, 'fixture Node', 0o755);
     await put(f.entry, 'fixture CLI');
     await put(join(app, 'host', WORKER), 'fixture Worker');
-    await put(join(app, 'manifest.json'), f.manifest);
-    await put(join(app, 'files.json'), '已安装目录只核对清单文件归属，不重复验包');
+    f.manifest = await managedIndex(app, 38, data, 'stable');
     await put(command, cliScript(productRoot), 0o700);
     ctx.runtime.env.PATH = `${dirname(command)}:${PATH}`;
   }
@@ -139,12 +148,14 @@ export async function fixture(t, kind = 'new') {
       if (f.lsofError) throw f.lsofError;
       return f.lsofOutput ?? openFileSnapshot(ctx.runtime.pid, f.openFiles);
     }
-    assert.equal(file, f.node);
-    assert.deepEqual(args, ['--no-warnings', f.entry, 'status', '--data-dir', ctx.root, '--agent-dir', ctx.agent]);
+    const managed = file === join(app, NODE);
+    assert.equal(file, managed ? join(app, NODE) : f.node);
+    assert.deepEqual(args, ['--no-warnings', managed ? join(app, CLI) : f.entry, 'status', '--data-dir', ctx.root, '--agent-dir', ctx.agent]);
+    const format = managed ? JSON.parse(await readFile(join(app, 'manifest.json'), 'utf8')).data : 1;
     if (f.onStatus) await f.onStatus();
     if (f.statusError) throw new Error(`${home} secret CLI path`);
     return JSON.stringify({ host_running: false, relay_online: false, acl_revision: f.state.aclRevision, active_workers: 0,
-      unknown_slots: 0, registered_slots: f.state.slots.length, ...f.status });
+      unknown_slots: 0, registered_slots: f.state.slots.length, ...(format === 2 ? { state_format: f.state.format } : {}), ...f.status });
   };
   return f;
 }

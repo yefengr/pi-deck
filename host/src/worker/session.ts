@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from '@pi-air/protocol/session';
 import { managers } from './runtime.js';
 import { createHash } from 'node:crypto';
 import type { AgentSessionRuntime } from '@earendil-works/pi-coding-agent';
@@ -41,13 +42,13 @@ function fitModelsList(base: Omit<ModelsList, 'models' | 'truncated'>, available
 
 const UNSUPPORTED: Extract<ServerFrame, { type: 'protocol_error' }>['code'] = 'unsupported_type';
 export function sessionError(frame: ClientFrame, code: Extract<ServerFrame, { type: 'protocol_error' }>['code'], message: string): ServerFrame {
-  const base = { type: 'protocol_error' as const, protocol_version: 2 as const,
+  const base = { type: 'protocol_error' as const, protocol_version: WIRE_SESSION_VERSION,
     target_channel_id: frame.channel_id, in_reply_to: frame.id, message };
   return { ...base, code };
 }
 
 export function unsupportedUiNotice(frame: ClientFrame): ServerFrame {
-  return { type: 'protocol_error', protocol_version: 2, target_channel_id: frame.channel_id,
+  return { type: 'protocol_error', protocol_version: WIRE_SESSION_VERSION, target_channel_id: frame.channel_id,
     code: 'unsupported_type', message: 'extension_ui_unsupported' };
 }
 
@@ -64,7 +65,7 @@ export async function executeSession(runtime: AgentSessionRuntime, frame: Client
       return model.provider !== 'openai-codex' && !model.provider.startsWith('pm-line-');
     });
   }
-  const direct = { protocol_version: 2 as const, in_reply_to: frame.id, target_channel_id: frame.channel_id };
+  const direct = { protocol_version: WIRE_SESSION_VERSION, in_reply_to: frame.id, target_channel_id: frame.channel_id };
   if (frame.type === 'session_hello') {
     return { ...direct, type: 'session_ready', session_id: session.sessionId, leaf_id: null, head_seq: 0,
       self_sender_ref: createHash('sha256').update(owner).digest('hex').slice(0, 32) };

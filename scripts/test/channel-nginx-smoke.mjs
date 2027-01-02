@@ -129,6 +129,8 @@ async function checkPushRoutes(origin, present) {
     const { text } = await fetchText(origin, path, 404, { redirect: 'manual' });
     assert.doesNotMatch(text, /shell [123]/);
   }
+  const media = await fetchText(origin, '/_air_media/v1/probe', 404, { redirect: 'manual' });
+  assert.equal(media.headers.get('cache-control'), 'no-store');
   await fetchText(origin, '/versions/7/air-push.js', 404, { redirect: 'manual' });
 }
 

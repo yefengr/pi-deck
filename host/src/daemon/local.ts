@@ -36,6 +36,7 @@ function ownerShortId(key: string): string {
 }
 
 type LocalContext = {
+  fileAccess?: Pick<import('./file-access.js').FileAccess, 'revoke'>;
   store: Store;
   supervisor?: Pick<Supervisor, 'active' | 'revoke' | 'stop' | 'inspectEnvironment'>;
   unavailableProjects: Set<string>;
@@ -64,7 +65,7 @@ export async function executeLocal(ctx: LocalContext, cmd: LocalCommand, link?: 
       return supervisor.inspectEnvironment(cmd, ctx.unavailableProjects);
     case 'doctor': return doctor(store.root, ctx.agentDir);
     case 'status': return {
-      relay_online: link?.ready ?? false, host_running: link !== undefined, acl_revision: store.state.aclRevision,
+      relay_online: link?.ready ?? false, host_running: link !== undefined, state_format: store.state.format, acl_revision: store.state.aclRevision,
       active_workers: supervisor ? store.state.slots.filter((slot) => LIVE_STATES.has(slot.state)).length : 0,
       unknown_slots: store.state.slots.filter((slot) => supervisor ? slot.state === 'unknown' : mayHaveWriter(slot)).length,
       registered_slots: store.state.slots.length,
@@ -81,14 +82,17 @@ export async function executeLocal(ctx: LocalContext, cmd: LocalCommand, link?: 
       const matches = store.state.owners.filter((owner) => ownerShortId(owner.publicKey) === cmd.shortId);
       if (matches.length !== 1) throw new AirError(matches.length ? 'ambiguous_owner' : 'not_found');
       const owner = matches[0]!.publicKey;
-      const notifications = notificationsFor(store);
-      notifications.forget(owner);
       const acl_revision = store.update((draft) => {
         draft.owners = draft.owners.filter((record) => record.publicKey !== owner);
         return ++draft.aclRevision;
       });
+      // 持久撤权后先切断旧代；通知模块故障也不能留下可交付的在途资源。
+      try { ctx.fileAccess?.revoke(owner); } finally {
+        try { supervisor?.revoke(owner); } finally { link?.revoke(owner); }
+      }
+      const notifications = notificationsFor(store);
+      notifications.forget(owner);
       notifications.bindings.aclChanged(owner, acl_revision - 1);
-      try { supervisor?.revoke(owner); } finally { link?.revoke(owner); }
       return { acl_revision };
     }
     case 'project-list': return store.state.projects.map(({ project_id, name, cwd }) => ({ project_id, name, cwd }));

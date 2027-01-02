@@ -29,15 +29,20 @@ import {
 import {
   PUSH_BYTES,
   SESSION_BYTES,
+  ownsUploadBytes,
   parseWorkerMessage,
   sendToWorker,
+  uploadTaskSchema,
   type ParentMessage,
+  type ParentTask,
+  type UploadChunk,
   type ResourceTool,
   type TrafficClass,
   type Delegation,
   type WorkerFailureCode,
   type WorkerMessage,
 } from './supervisor-ipc.js';
+import { SessionRevocations } from './session-revocations.js';
 import { TaskQueue, type QueuedTask } from './supervisor-queue.js';
 import { SupervisorResources, type ResourceBranchListener } from './supervisor-resources.js';
 import { deferred, readBootId, resolveWorkerEntry, spawnWorker, terminateWorker, terminationFailure, withTimeout, type Deferred } from './supervisor-process.js';
@@ -45,6 +50,21 @@ import { SlotJournal, LIVE_STATES, slotSummary, type StartPlan, type StartReques
 
 type StopCause = 'requested' | 'shutdown' | 'fault';
 type StopFailure = NonNullable<ReturnType<typeof terminationFailure>> | 'session_identity_failed';
+
+type SessionTask = { ownerId: string } & (
+  | { ct: string; upload?: never; trafficClass: TrafficClass; heartbeat: boolean; onOutput?: (ct: string) => Promise<boolean> }
+  | { upload: UploadChunk; ct?: never; trafficClass: 'bulk'; heartbeat: false; onOutput?: never }
+);
+
+function sessionMessage(id: string, task: SessionTask): { message: ParentTask; bytes: number } {
+  const base = { type: 'task' as const, id, ownerId: task.ownerId, trafficClass: task.trafficClass };
+  if (!('upload' in task)) return { message: { ...base, ct: task.ct }, bytes: Buffer.byteLength(task.ct, 'utf8') };
+  if ('ct' in task || task.heartbeat !== false || task.onOutput !== undefined) throw new AirError('invalid_message');
+  const parsed = uploadTaskSchema.safeParse({ ...base, upload: task.upload });
+  if (!parsed.success || !ownsUploadBytes(parsed.data.upload.bytes)) throw new AirError('invalid_message');
+  const { header, bytes } = parsed.data.upload;
+  return { message: parsed.data, bytes: Buffer.byteLength(JSON.stringify(header), 'utf8') + bytes.byteLength };
+}
 
 /** 仅在 Host 内部区分失败原因，对外仍是 runtime_error。 */
 class WorkerStopError extends AirError {
@@ -91,6 +111,7 @@ type Runtime = {
   stopPromise?: Promise<SlotSummary>;
   /** 只有撤权后重新完成准入的终端才能接收本运行代的推送。 */
   admittedOwners: Set<string>;
+  revocations: SessionRevocations;
   /** detached turn：无在途请求任务仍占用该 Worker 的唯一执行权。 */
   turn?: { id: string; ownerId: string };
   worktree?: { id: string; cancel: AbortController };
@@ -427,16 +448,15 @@ export class Supervisor {
     return this.resources.onBranchChanged(listener);
   }
 
+  revoking(slotId: string, runtimeId: string, owner: string): boolean {
+    const runtime = this.runtimes.get(slotId);
+    return runtime?.runtimeId === runtimeId && runtime.revocations.blocked(owner);
+  }
+
   session(
     slotId: string,
     runtimeId: string,
-    task: {
-      ownerId: string;
-      ct: string;
-      trafficClass: TrafficClass;
-      heartbeat: boolean;
-      onOutput?: (ct: string) => Promise<boolean>;
-    },
+    task: SessionTask,
   ): Promise<string | undefined> {
     if (this.shuttingDown) throw new AirError('shutting_down');
     const slot = this.journal.requireSlot(slotId);
@@ -446,18 +466,21 @@ export class Supervisor {
       throw new AirError('slot_unknown');
     }
     this.journal.assertOwner(task.ownerId);
-    const bytes = Buffer.byteLength(task.ct, 'utf8');
+    if (runtime.revocations.blocked(task.ownerId)) throw new AirError('capacity');
+    const { message, bytes } = sessionMessage(randomUUID(), task);
     if (bytes > SESSION_BYTES) throw new AirError('capacity');
     if (!runtime.child.connected) throw new AirError('stale');
-    const id = randomUUID();
-    const usage = this.ipcUsage[task.trafficClass];
+    const usage = this.ipcUsage[message.trafficClass];
     if (usage.bytes + bytes > HOST_IPC_BYTES_PER_CLASS || usage.tasks >= HOST_IPC_TASKS_PER_CLASS) throw new AirError('capacity');
+    // 队列持有自己的快照，不让上层变更或转移 backing 导致在途消息失效。
+    if ('upload' in message) message.upload.bytes = new Uint8Array(message.upload.bytes);
     const result = deferred<string | undefined>();
     runtime.queue.enqueue({
-      id, ownerId: task.ownerId, ct: task.ct, trafficClass: task.trafficClass, heartbeat: task.heartbeat, bytes, settled: false,
+      ...message, heartbeat: task.heartbeat, bytes, settled: false,
       ...(task.onOutput !== undefined ? { onOutput: task.onOutput } : {}),
       admitted: false, outputNext: 0, outputClosed: false,
       resolve: (value) => { usage.tasks--; usage.bytes -= bytes; result.resolve(value); },
+      reject: result.reject,
     });
     usage.tasks++;
     usage.bytes += bytes;
@@ -487,7 +510,9 @@ export class Supervisor {
       }
       // 父进程只知道许可和轮次，不能凭在途状态断言是拒绝退出的私有操作。
       // 由同一有序管道通知 Worker 收口私有资源，不因撤权超时停止已获准的工作。
-      if (!sendToWorker(runtime.child, { type: 'revoke', ownerId }, () => this.safeOnError())) this.safeOnError();
+      runtime.revocations.begin(ownerId, message => {
+        if (!sendToWorker(runtime.child, message, () => this.safeOnError())) this.safeOnError();
+      });
     }
   }
 
@@ -614,7 +639,7 @@ export class Supervisor {
     const env: NodeJS.ProcessEnv = { ...this.childEnv, PI_CODING_AGENT_DIR: this.agentDir };
     let child: ReturnType<typeof spawnWorker>;
     try {
-      child = spawnWorker(this.workerEntry, plan.workspace?.cwd ?? plan.project.cwd, env);
+      child = spawnWorker(this.workerEntry, plan.workspace?.cwd ?? plan.project.cwd, env, [], 'advanced');
     } catch {
       throw new AirError('runtime_error');
     }
@@ -626,6 +651,7 @@ export class Supervisor {
       ownerId: source.ownerId,
       startKind: source.kind,
       admittedOwners: new Set(),
+      revocations: new SessionRevocations(),
       child,
       pid: child.pid,
       queue: new TaskQueue(),
@@ -927,6 +953,9 @@ export class Supervisor {
       case 'disposed':
         runtime.disposedSeen = true;
         break;
+      case 'revoke_ack':
+        runtime.revocations.acknowledge(message.ownerId, message.serial);
+        break;
       case 'admit':
         this.handleAdmit(runtime, message.id);
         break;
@@ -1090,9 +1119,16 @@ export class Supervisor {
 
   private handleAdmit(runtime: Runtime, id: string): void {
     const task = runtime.queue.inFlight;
-    const allowed = task?.id === id && !task.revoked && !task.admitted && !!this.currentRuntimeSlot(runtime) &&
-      this.journal.isOwnerAllowed(task.ownerId);
-    if (allowed) {
+    const slot = this.currentRuntimeSlot(runtime);
+    let allowed = task?.id === id && !task.revoked && !task.admitted && !!slot &&
+      !runtime.revocations.blocked(task.ownerId) && this.journal.isOwnerAllowed(task.ownerId);
+    // 块只能写入受管暂存区。沿用当前 Session permit，逐块复核运行代、会话和交接锁；
+    // Worker 再核对 Owner、通道和上传租约。真正交给 Pi 时仍由 turnStartAllowed 完整核验磁盘身份。
+    if (allowed && slot && task && 'upload' in task && (slot.workspaceLease || !slot.sessionPath)) {
+      allowed = false;
+      task.reject(new AirError('stale'));
+    }
+    if (allowed && task) {
       task.admitted = true;
       runtime.admittedOwners.add(task.ownerId);
     }
@@ -1238,15 +1274,13 @@ export class Supervisor {
     if (runtime.idle?.checking) { runtime.idle.drained(); return; }
     const task = runtime.queue.take();
     if (!task) { runtime.idle?.drained(); return; }
+    const { type, id, ownerId, trafficClass } = task;
+    const message: ParentTask = 'upload' in task
+      ? { type, id, ownerId, trafficClass: task.trafficClass, upload: task.upload }
+      : { type, id, ownerId, trafficClass, ct: task.ct };
     const sent = sendToWorker(
       runtime.child,
-      {
-        type: 'task',
-        id: task.id,
-        ownerId: task.ownerId,
-        ct: task.ct,
-        trafficClass: task.trafficClass,
-      },
+      message,
       () => {
         if (runtime.queue.settleInFlight(task.id)) this.dispatch(runtime);
       },
@@ -1261,6 +1295,7 @@ export class Supervisor {
     runtime.delivery?.receipt.reject(new AirError('stale'));
     runtime.turn = undefined;
     runtime.push = undefined;
+    runtime.revocations.dispose();
     if (this.runtimes.get(runtime.slotId) === runtime) this.runtimes.delete(runtime.slotId);
   }
 

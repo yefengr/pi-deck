@@ -13,6 +13,7 @@ import { useReaderToolDetails, type DetailsReply } from "./shared/reader-tools";
 import { useI18n } from "@/lib/i18n";
 import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 import { fileKey } from "@/lib/pwa/file-source";
+import { hashFile } from "@/lib/pwa/file-storage";
 import { useSettingsRoute } from "@/lib/pwa/settings-route";
 import { projectAttachmentMetadata } from "@/lib/pwa/timeline-attachments";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
@@ -198,10 +199,12 @@ export const referenceArchiveName = "验收材料.zip";
 const archiveBytes = "UEsDBBQAAAAAAAAAIQCj88XZJQAAACUAAAANAAAAY2hlY2tsaXN0LnR4dFdvcmtzcGFjZSBuYXZpZ2F0aW9uIGNoZWNrczogcGFzc2VkLgpQSwECFAMUAAAAAAAAACEAo/PF2SUAAAAlAAAADQAAAAAAAAAAAAAAgAEAAAAAY2hlY2tsaXN0LnR4dFBLBQYAAAAAAQABADsAAABQAAAAAAA=";
 const archiveBlob = new Blob([Uint8Array.from(atob(archiveBytes), char => char.charCodeAt(0))], { type: "application/zip" });
 const archiveMetadata = { fileName: referenceArchiveName, mimeType: archiveBlob.type, byteLength: archiveBlob.size, preview: { kind: "none" } } as const;
+const archiveSha256 = "b671e2a163c8cc33dddc32af6992880d8a25ccc698601f8276bf2c8b12720fa2";
 
 type ReaderFileMode = "ready" | "offline" | "states" | "references";
+type DownloadStage = "reconnecting" | "verifying";
 
-function ReaderFiles({ children, mode }: { children: ReactNode; mode: ReaderFileMode }) {
+function ReaderFiles({ children, mode, downloadStage }: { children: ReactNode; mode: ReaderFileMode; downloadStage?: DownloadStage }) {
   const [scopeToken] = useState(() => ({}));
   const archiveUrl = useRef<string | undefined>(undefined);
   const [files, setFiles] = useState(() => new Map<string, PublishedFileViewState>(mode === "states" ? [
@@ -235,9 +238,11 @@ function ReaderFiles({ children, mode }: { children: ReactNode; mode: ReaderFile
     });
     return () => { active = false; dispose?.(); };
   }, [mode]);
+  const activeKey = [...files].find(([, state]) => state.intent === "download" && state.phase === "reading")?.[0];
   const view = useMemo<PublishedFilesView>(() => ({
-    scopeToken, canFetch: mode !== "offline", active: false, getState: id => files.get(id),
-    refreshReference: async (file, intent) => {
+    scopeToken, canFetch: mode !== "offline", active: activeKey !== undefined, activeKey,
+    activeIntent: activeKey === undefined ? undefined : "download", getState: id => files.get(id),
+    refreshReference: async file => {
       const id = fileKey(file);
       const { event_id } = file.reference;
       if (event_id === "loading" || event_id === "metadata" || event_id === "image-loading") {
@@ -247,12 +252,7 @@ function ReaderFiles({ children, mode }: { children: ReactNode; mode: ReaderFile
       }
       if (event_id === "missing") files.set(id, { phase: "error", error: "not_available", receivedBytes: 0 });
       else if (event_id === "archive") {
-        if (intent === "download") {
-          const url = (archiveUrl.current ??= URL.createObjectURL(archiveBlob));
-          files.set(id, { ...archiveMetadata, phase: "ready", receivedBytes: archiveBlob.size, url });
-        } else {
-          files.set(id, { ...archiveMetadata, phase: "manual", receivedBytes: 0 });
-        }
+        if (files.get(id)?.phase !== "ready") files.set(id, { ...archiveMetadata, phase: "manual", receivedBytes: 0 });
       } else {
         const source = files.get(publishedCode.publication_id);
         if (!source) throw new Error("示例文件尚未就绪");
@@ -260,22 +260,39 @@ function ReaderFiles({ children, mode }: { children: ReactNode; mode: ReaderFile
       }
       setFiles(new Map(files));
     },
-    open: async (file, intent) => {
-      if (intent === "download" && "publication_id" in file) {
-        const failed = file.publication_id === "missing-archive";
-        files.set(file.publication_id, failed ? { phase: "error", receivedBytes: 0, error: "not_available" }
-          : { phase: "reading", receivedBytes: file.byte_length / 2, byteLength: file.byte_length });
-        setFiles(new Map(files));
-        if (!failed) return new Promise<void>(() => {});
-        return;
+    download: async file => {
+      const id = fileKey(file);
+      if ("reference" in file && file.reference.event_id === "archive") {
+        // 只有校验通过的 ZIP 才进入可保存态；这里不触发任何原生保存。
+        if (await hashFile(archiveBlob) !== archiveSha256) throw new Error("示例 ZIP 摘要不匹配");
+        const url = (archiveUrl.current ??= URL.createObjectURL(archiveBlob));
+        setFiles(current => new Map(current).set(id, { ...archiveMetadata, phase: "ready", intent: "download",
+          stage: "save_ready", receivedBytes: archiveBlob.size, sha256: archiveSha256, url }));
+      } else if ("publication_id" in file) {
+        // 只注入在途 UI 状态，不创建大文件，也不给未校验状态保存 URL。
+        const state: PublishedFileViewState = id === "missing-archive"
+          ? { phase: "error", intent: "download", receivedBytes: 0, error: "not_available" }
+          : { phase: "reading", intent: "download", stage: downloadStage, byteLength: file.byte_length,
+            receivedBytes: downloadStage === "verifying" ? file.byte_length : Math.floor(file.byte_length / 2) };
+        setFiles(current => new Map(current).set(id, state));
       }
+    },
+    open: async (file, intent) => {
       // 已发送附件只在点击后取得现成内存内容，模拟原件状态交接，不下载任何文件。
       if (intent !== "view" || !("attachment_id" in file)) return;
       const source = files.get(file.mime_type.startsWith("image/") ? publishedImage.publication_id : publishedMarkdown.publication_id);
       if (source) { files.set(fileKey(file), source); setFiles(new Map(files)); }
     },
-    cancel: NOOP, pin: NOOP, unpin: NOOP,
-  }), [scopeToken, mode, files]);
+    cancel: (id, consumer) => {
+      if (!id || consumer !== "card") return;
+      setFiles(current => {
+        if (current.get(id)?.intent !== "download" || current.get(id)?.phase !== "reading") return current;
+        const next = new Map(current);
+        next.delete(id);
+        return next;
+      });
+    }, pin: NOOP, unpin: NOOP,
+  }), [scopeToken, mode, files, activeKey, downloadStage]);
   return <PublishedFilesProvider value={view}>{children}</PublishedFilesProvider>;
 }
 
@@ -284,9 +301,10 @@ export type ReaderSceneOptions = {
   running?: boolean;
   detailsReply?: DetailsReply;
   files?: ReaderFileMode;
+  downloadStage?: DownloadStage;
 };
 
-export function ReaderWorkspace({ items: initialItems, running = false, detailsReply, files }: ReaderSceneOptions) {
+export function ReaderWorkspace({ items: initialItems, running = false, detailsReply, files, downloadStage }: ReaderSceneOptions) {
   const { t } = useI18n();
   const { route, openSettings, closeSettings } = useSettingsRoute();
   const items = useAttachmentThumbnail(initialItems);
@@ -318,6 +336,6 @@ export function ReaderWorkspace({ items: initialItems, running = false, detailsR
     } } } : undefined}
     connectionState={online ? "online" : "offline"} settingsRoute={route} onOpenSettings={openSettings} onSettingsBack={closeSettings}
     toast={null} overlays={null} renderSettings={() => null} closeBackgroundOverlay={close => close()}>
-    <TimelineWorkspace timeline={files ? <ReaderFiles mode={files}>{timeline}</ReaderFiles> : timeline} footer={footer} />
+    <TimelineWorkspace timeline={files ? <ReaderFiles mode={files} downloadStage={downloadStage}>{timeline}</ReaderFiles> : timeline} footer={footer} />
   </PwaWorkspaceLayout>;
 }

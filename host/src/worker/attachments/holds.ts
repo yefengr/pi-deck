@@ -1,5 +1,5 @@
 import { idSchema } from "@pi-air/protocol/session";
-import { AttachmentStoreError, type AttachmentScope } from "./types.js";
+import { AttachmentStoreError, sameAttachmentScope, type AttachmentScope } from "./types.js";
 
 // 回包可能丢失，不能靠页面主动 discard 兜底。重握手会先关闭再重开同一通道。
 const DRAFT_LIFETIME_MS = 30 * 60_000;
@@ -52,7 +52,10 @@ export class AttachmentHolds {
     // 先整组接手再消费对应的回填引用，避免中途释放最后一个引用。
     this.messages.set(key, Object.freeze([...ids]));
     for (const id of ids) this.add(id, "message");
-    for (const id of ids) this.discard(scope, channelId, id);
+    for (const id of ids) {
+      const draft = this.matching(scope, channelId, id).next().value;
+      if (draft) this.drop(draft, id);
+    }
     return true;
   }
 
@@ -85,23 +88,24 @@ export class AttachmentHolds {
     this.drafts.delete(draft);
   }
 
-  private match(scope: AttachmentScope, channelId: string, id: string): Draft | undefined {
+  private *matching(scope: AttachmentScope, channelId: string, id: string) {
     for (const draft of this.drafts) {
-      if (draft.channelId === channelId && draft.scope.ownerId === scope.ownerId && draft.scope.sessionId === scope.sessionId &&
-          draft.scope.uploadScope === scope.uploadScope && draft.ids.has(id) && Date.now() < draft.expires) return draft;
+      if (draft.channelId === channelId && sameAttachmentScope(draft.scope, scope) &&
+          draft.ids.has(id) && Date.now() < draft.expires) yield draft;
     }
-    return undefined;
   }
 
   granted(scope: AttachmentScope, channelId: string, id: string): boolean {
-    return !!this.match(scope, channelId, id);
+    return !this.matching(scope, channelId, id).next().done;
   }
 
   discard(scope: AttachmentScope, channelId: string, id: string): boolean {
-    const draft = this.match(scope, channelId, id);
-    if (!draft) return false;
-    this.drop(draft, id);
-    return true;
+    let released = false;
+    for (const draft of this.matching(scope, channelId, id)) {
+      this.drop(draft, id);
+      released = true;
+    }
+    return released;
   }
 
   closeChannel(channelId: string, valid: (id: string, owner: string) => boolean): void {

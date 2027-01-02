@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -10,7 +10,7 @@ import { ATTACHMENT_METADATA_TYPE, decodeServerFrameV2, PUBLISHED_FILE_TYPE } fr
 import { WorkerConversation } from '../dist/worker/conversation.js';
 import { TIMELINE_MARKER_NAME } from '../dist/worker/timeline/marker.js';
 import { TimelineRuntime } from '../dist/worker/timeline/runtime.js';
-import { Client, control, eventually, fixture, pair, session, sessionFrame, subscribe } from './fixture.mjs';
+import { Client, control, eventually, fixture, pair, readFileRange, session, sessionFrame, subscribe } from './fixture.mjs';
 import { assertQueueResult, smallQueueSnapshot } from './queue-fixture.mjs';
 
 const extension = `import { existsSync, writeFileSync } from 'node:fs'; import { join } from 'node:path';
@@ -465,15 +465,25 @@ test('真实 SDK publish_file 通过成功 toolResult 确认，由 Daemon 提供
   assert.equal(content.source, 'session');
   assert.equal(content.tool, 'publish_file');
   assert.ok(!JSON.stringify(content).includes(actualPath));
-  const open = { protocol_version: 2, type: 'file_open', id: randomUUID(), channel_id: 'healthy', session_id: slot.session_id, publication_id: publication.event_id };
+  const open = { protocol_version: 3, type: 'file_open', id: randomUUID(), channel_id: 'healthy', session_id: slot.session_id, publication_id: publication.event_id };
   assert.partialDeepStrictEqual(await session(owner, f, slot, open), { type: 'protocol_error', code: 'unsupported_type' });
   const { frame: opened } = await resource(open);
   assert.equal(opened.type, 'file_opened');
   assert.ok(!JSON.stringify(opened).includes(actualPath));
-  const read = { protocol_version: 2, type: 'file_read', id: randomUUID(), channel_id: 'healthy', session_id: slot.session_id, transfer_id: opened.transfer_id, offset: 0 };
-  const { frame: chunk } = await resource(read);
-  assert.equal(chunk.type, 'file_chunk');
-  assert.equal(Buffer.from(chunk.data_base64, 'base64').toString(), fileContents);
+  const { transfer_id, file_version, resume_anchor } = opened;
+  const length = Buffer.byteLength(fileContents);
+  assert.ok(file_version && resume_anchor);
+  const file = type => resource({ protocol_version: open.protocol_version, channel_id: open.channel_id,
+    session_id: open.session_id, id: randomUUID(), type, transfer_id });
+  const { frame: digest } = await file('file_digest');
+  assert.partialDeepStrictEqual(digest, { type: 'file_digest_result', transfer_id, file_version, byte_length: length,
+    sha256: createHash('sha256').update(fileContents).digest('hex') });
+  const { header, bytes } = await readFileRange(owner, f, generation, slot, { transfer_id, length });
+  assert.equal(header.type, 'data');
+  assert.equal(Buffer.from(bytes).toString(), fileContents);
+  const { frame: closed } = await file('file_close');
+  assert.partialDeepStrictEqual(closed, { type: 'file_closed', transfer_id });
+  assert.equal(readFileSync(actualPath, 'utf8'), fileContents);
 });
 
 test('真实 Worker 直接返回模型档位；另一 Owner 切换后拒绝写入旧模型的档位', async (t) => {
@@ -492,7 +502,7 @@ test('真实 Worker 直接返回模型档位；另一 Owner 切换后拒绝写�
   const send = (frame) => session(owner, f, slot, frame, { trafficClass: 'normal' });
   const list = () => send(scoped('list_models'));
   const ping = scoped('ping');
-  assert.deepEqual(await send(ping), { protocol_version: 2, type: 'pong', in_reply_to: ping.id, target_channel_id: channel_id });
+  assert.deepEqual(await send(ping), { protocol_version: 3, type: 'pong', in_reply_to: ping.id, target_channel_id: channel_id });
 
   const initial = await list();
   assert.equal(initial.type, 'models_list');
@@ -524,14 +534,14 @@ test('真实 Worker 直接返回模型档位；另一 Owner 切换后拒绝写�
   assert.deepEqual(active.available_thinking_levels, supported);
 
   const request = scoped('thinking_set', { ...target, level: 'xhigh' });
-  assert.deepEqual(await send(request), { protocol_version: 2, type: 'action_ok', action: 'thinking_set', thinking_level: 'high',
+  assert.deepEqual(await send(request), { protocol_version: 3, type: 'action_ok', action: 'thinking_set', thinking_level: 'high',
     target_channel_id: channel_id, in_reply_to: request.id });
   assert.equal((await list()).thinking_level, 'high');
 
   const minimal = { channel_id: 'minimal-model-thinking-levels' };
   assert.equal((await send(sessionFrame(slot, 'session_hello', minimal))).type, 'session_ready');
   const minimalPing = sessionFrame(slot, 'ping', minimal);
-  assert.deepEqual(await send(minimalPing), { protocol_version: 2, type: 'pong',
+  assert.deepEqual(await send(minimalPing), { protocol_version: 3, type: 'pong',
     in_reply_to: minimalPing.id, target_channel_id: minimalPing.channel_id });
   for (const [type, fields] of [['list_models', {}], ['thinking_set', { ...target, level: 'low' }]]) {
     assert.partialDeepStrictEqual(await send(sessionFrame(slot, type, { ...minimal, ...fields })),
@@ -584,7 +594,7 @@ test('切换模型刷新状态订阅；手动压缩不会堵住 ping 和历史�
     assert.equal(owner.frames.map(inner).some((frame) => frame?.type === 'compaction_activity' && frame.status === 'completed'), false);
   } finally { writeFileSync(join(f.agentDir, 'release-compaction'), 'release'); }
   const terminal = await waitPush(owner, (frame) => frame.in_reply_to === compact.id);
-  assert.deepEqual(terminal, { protocol_version: 2, type: 'action_ok', action: 'session_compact', phase: 'completed',
+  assert.deepEqual(terminal, { protocol_version: 3, type: 'action_ok', action: 'session_compact', phase: 'completed',
     in_reply_to: compact.id, target_channel_id: compact.channel_id });
   const frames = owner.frames.map(inner);
   const formal = frames.find((frame) => frame?.type === 'timeline_event' && frame.event.kind === 'compaction');
@@ -611,7 +621,7 @@ test('真实 SDK 手动压缩将修剪后的自定义指令发送给摘要模型
   const { request, response } = await startCompaction(owner, f, slot, { leaf_id: leaf, instructions: ` \t${focus}\n ` });
   assert.equal(response.phase, 'accepted');
   const terminal = await waitPush(owner, (frame) => frame.in_reply_to === request.id);
-  assert.deepEqual(terminal, { protocol_version: 2, type: 'action_ok', action: 'session_compact', phase: 'completed',
+  assert.deepEqual(terminal, { protocol_version: 3, type: 'action_ok', action: 'session_compact', phase: 'completed',
     in_reply_to: request.id, target_channel_id: request.channel_id });
   const summaries = f.inputs.slice(2);
   assert.ok(summaries.length > 0);
@@ -631,7 +641,7 @@ test('空会话手动压缩先受理，再向原请求返回失败终态', async
   const compact = sessionFrame(slot, 'session_compact', { leaf_id: ready.leaf_id, channel_id: hello.channel_id });
   assert.equal((await session(owner, f, slot, compact, { trafficClass: 'normal' })).phase, 'accepted');
   const terminal = await waitPush(owner, (frame) => frame.in_reply_to === compact.id);
-  assert.deepEqual(terminal, { protocol_version: 2, type: 'action_error', action: 'session_compact', error: '压缩未完成',
+  assert.deepEqual(terminal, { protocol_version: 3, type: 'action_error', action: 'session_compact', error: '压缩未完成',
     in_reply_to: compact.id, target_channel_id: compact.channel_id });
   assert.ok(owner.frames.map(inner).some((frame) => frame?.type === 'compaction_activity' && frame.reason === 'manual' && frame.status === 'failed'));
   assert.equal((await session(owner, f, slot, sessionFrame(slot, 'session_reload', { leaf_id: ready.leaf_id, channel_id: hello.channel_id }))).phase, 'accepted');
@@ -654,7 +664,7 @@ test('扩展取消手动压缩时只向发起方返回关联的取消终态', as
   const { request: compact, response } = await startCompaction(owner, f, slot, { leaf_id: leaf }, { trafficClass: 'normal' });
   assert.equal(response.phase, 'accepted');
   const terminal = await waitPush(owner, (frame) => frame.in_reply_to === compact.id);
-  assert.deepEqual(terminal, { protocol_version: 2, type: 'action_ok', action: 'session_compact', phase: 'cancelled',
+  assert.deepEqual(terminal, { protocol_version: 3, type: 'action_ok', action: 'session_compact', phase: 'cancelled',
     in_reply_to: compact.id, target_channel_id: compact.channel_id });
   const activity = (frame) => frame.type === 'compaction_activity' && frame.reason === 'manual' && frame.status === 'cancelled';
   assert.ok(owner.frames.map(inner).some((frame) => frame && activity(frame)));
@@ -679,7 +689,7 @@ test('手动压缩未获回合许可时不调用 SDK，并返回关联取消终�
   const terminal = await eventually(() => pushed.find(({ frame }) => frame.in_reply_to === compact.id));
   assert.equal(sdkCalled, false);
   assert.equal(terminal.owner, 'owner');
-  assert.deepEqual(terminal.frame, { protocol_version: 2, type: 'action_ok', action: 'session_compact', phase: 'cancelled',
+  assert.deepEqual(terminal.frame, { protocol_version: 3, type: 'action_ok', action: 'session_compact', phase: 'cancelled',
     in_reply_to: compact.id, target_channel_id: compact.channel_id });
   assert.ok(pushed.some(({ frame }) => frame.type === 'compaction_activity' && frame.status === 'cancelled'));
 });

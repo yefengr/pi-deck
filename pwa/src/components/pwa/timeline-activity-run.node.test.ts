@@ -10,11 +10,11 @@ const tool = (id: string, group = "g1", status: "complete" | "error" = "complete
   return { kind: "event", event: status === "error" ? { ...call, status, error: "failed" } : { ...call, status, result: "ok" } };
 };
 const running = (id: string, group = "g1"): TimelineViewItem => ({
-  kind: "partial", createdAt: 0, partial: { protocol_version: 2, type: "timeline_partial", ...scope, group_id: group, partial_id: `tool:${id}`, kind: "tool", tool_call_id: id, tool: "bash", args: { command: id }, status: "running" },
+  kind: "partial", createdAt: 0, partial: { protocol_version: 3, type: "timeline_partial", ...scope, group_id: group, partial_id: `tool:${id}`, kind: "tool", tool_call_id: id, tool: "bash", args: { command: id }, status: "running" },
 });
 const text = (id: string, group = "g1"): TimelineViewItem => ({ kind: "event", event: { ...scope, event_id: id, group_id: group, timestamp: 1, kind: "assistant", status: "complete", blocks: [{ type: "text", text: id }] } });
 const streaming = (id: string, group = "g1"): TimelineViewItem => ({
-  kind: "partial", createdAt: 0, partial: { protocol_version: 2, type: "timeline_partial", ...scope, group_id: group, partial_id: `${id}:assistant:0`, kind: "assistant", status: "delta", delta: id } satisfies TimelinePartial,
+  kind: "partial", createdAt: 0, partial: { protocol_version: 3, type: "timeline_partial", ...scope, group_id: group, partial_id: `${id}:assistant:0`, kind: "assistant", status: "delta", delta: id } satisfies TimelinePartial,
 });
 const runEnd = (group: string): TimelineEvent => ({ ...scope, event_id: `end-${group}`, group_id: group, timestamp: 2, kind: "run_end", status: "complete" });
 const entries = (items: TimelineViewItem[]): PresentationEntry[] => projectTimeline(items).entries;

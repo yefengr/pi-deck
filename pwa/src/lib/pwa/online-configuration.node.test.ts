@@ -19,7 +19,7 @@ const pm = model("a", "pm");
 const oldGroup: ProviderBinding = { groupId: "old", channel: "old-line", stale: false };
 const nextGroup: ProviderBinding = { groupId: "new", channel: "new-line", stale: false };
 const selection = { groupId: nextGroup.groupId!, revision: "catalog-revision" };
-const reply = (request: ClientFrame) => ({ protocol_version: 2 as const, target_channel_id: scope.channelId, in_reply_to: request.id });
+const reply = (request: ClientFrame) => ({ protocol_version: 3 as const, target_channel_id: scope.channelId, in_reply_to: request.id });
 function list(request: ClientFrame, current: WireModel | undefined, thinking: ThinkingLevel, binding?: ProviderBinding): LaunchConfigReply {
   return { ...reply(request), type: "models_list", models: catalog, truncated: false, current, thinking_level: thinking,
     available_thinking_levels: levels, provider_binding: binding };

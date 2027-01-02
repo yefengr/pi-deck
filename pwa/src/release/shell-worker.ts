@@ -1,7 +1,10 @@
 import {
-  confirmedCacheKey, isAppPath, isFrozenAsset, isResourcePath, LEGACY_WINDOW_MESSAGE, RELEASE_SHELL_MESSAGE,
+  confirmedCacheKey, isAppPath, isFrozenAsset, isResourcePath, RELEASE_SHELL_MESSAGE,
   releaseCachePrefix, ROOT_ICONS,
 } from "./resource-paths";
+
+import { interceptMedia } from "./media-range";
+import { installWorkerUpdateHandler } from "./worker-update-handler";
 
 declare const self: ServiceWorkerGlobalScope;
 
@@ -89,29 +92,14 @@ self.addEventListener("activate", (event) => {
       const staged = await cache.match(WAITING_SHELL_KEY);
       if (staged) await cache.put("/app", staged);
     }).catch(() => {});
-    await self.clients.claim();
+    // 无法证明未受控产品页没有正在处理的任务，不主动 claim。
   })());
 });
 
-self.addEventListener("message", (event) => {
-  const source = event.source;
-  if (!source || !("type" in source) || source.type !== "window") return;
-  const url = new URL(source.url);
-  if (url.origin !== self.location.origin || !isAppPath(url.pathname)) return;
-  const type: unknown = event.data?.type;
-  if (type === "SKIP_WAITING") {
-    event.waitUntil(self.skipWaiting());
-  } else if (type === RELEASE_SHELL_MESSAGE) {
-    event.ports[0]?.postMessage(true);
-  } else if (type === LEGACY_WINDOW_MESSAGE) {
-    event.waitUntil((async () => {
-      const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-      event.ports[0]?.postMessage(windows.length === 1 && windows[0].id === source.id);
-    })());
-  }
-});
+installWorkerUpdateHandler(self, true);
 
 self.addEventListener("fetch", (event) => {
+  if (interceptMedia(self, event)) return;
   const { request } = event;
   const url = new URL(request.url);
   if (request.method !== "GET" || url.origin !== self.location.origin) return;

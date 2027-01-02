@@ -74,7 +74,13 @@ export function authorizeActiveBranch(ctx: ControlContext, owner: string, reques
   return authorizeBranch(ctx, owner, request, signal, runtimeId);
 }
 
-function authorizeBranch(ctx: ControlContext, owner: string, request: BranchTarget, signal?: AbortSignal, runtimeId?: string) {
+export function authorizeFileBranch(ctx: ControlContext, owner: string, request: BranchTarget, signal: AbortSignal,
+  grant: string, runtimeId?: string) {
+  if (!ctx.fileAccess?.valid(owner, grant)) throw new AirError('unauthorized');
+  return authorizeBranch(ctx, owner, request, signal, runtimeId, grant);
+}
+
+function authorizeBranch(ctx: ControlContext, owner: string, request: BranchTarget, signal?: AbortSignal, runtimeId?: string, grant?: string) {
   // Store 更新会替换对象；测试或调用方也可能原地变更，必须保存值快照。
   const slot = structuredClone(authorizedSlot(ctx, owner, request, signal, runtimeId));
   const { aclRevision, deviceId } = ctx.store.state;
@@ -88,7 +94,8 @@ function authorizeBranch(ctx: ControlContext, owner: string, request: BranchTarg
   const cwd = slot.workspace?.cwd ?? project.cwd;
   const check = () => {
     const current = authorizedSlot(ctx, owner, request, signal, runtimeId);
-    if (ctx.store.state.aclRevision !== aclRevision || ctx.store.state.deviceId !== deviceId) throw new AirError('unauthorized');
+    const permitted = grant === undefined ? ctx.store.state.aclRevision === aclRevision : ctx.fileAccess?.valid(owner, grant);
+    if (!permitted || ctx.store.state.deviceId !== deviceId) throw new AirError('unauthorized');
     // 同一运行代的 ready/running 转换不改变原件归属。
     if (!sameSlotIgnoringPin(runtimeId ? { ...current, state: slot.state } : current, slot)) throw stale();
     const registered = ctx.store.state.projects.find((entry) => entry.project_id === slot.project_id);

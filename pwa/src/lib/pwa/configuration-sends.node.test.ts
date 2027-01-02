@@ -62,8 +62,8 @@ function setup() {
   let hello = 0;
   function handshake(target: TimelineScope, channel: PeerChannel) {
     const id = `hello-${++hello}`;
-    expect(channel.send({ protocol_version: 2, id, type: "session_hello", channel_id: target.channelId, tool_details: 1 })).toBe(true);
-    const readyFrame = { protocol_version: 2, type: "session_ready", target_channel_id: target.channelId, in_reply_to: id,
+    expect(channel.send({ protocol_version: 3, id, type: "session_hello", channel_id: target.channelId, tool_details: 1 })).toBe(true);
+    const readyFrame = { protocol_version: 3, type: "session_ready", target_channel_id: target.channelId, in_reply_to: id,
       session_id: target.sessionId, leaf_id: target.leafId, head_seq: 0, tool_details: 1, self_sender_ref: target.selfSenderRef } as const;
     emit(target, readyFrame);
     expect(background.handshakeFor(channel)).toBe(id);
@@ -331,6 +331,36 @@ test.each(['configuration', 'upload'])('cancelling a held attachment during %s f
   expect(h.textFor()).toBe('M2');
   expect(first.restoreText).not.toHaveBeenCalled();
   expect(h.userFrames()).toEqual([]);
+});
+
+test.each(["rebind", "revoke"] as const)("a configured upload after transport loss handles %s without replaying the readback", async outcome => {
+  const h = setup();
+  const { channel } = h.original;
+  const uploaded = Promise.withResolvers<AttachmentDescriptor>();
+  h.upload.mockReturnValueOnce(uploaded.promise);
+  h.attachments.addFiles([originalFile()]);
+  const m1 = h.enqueue("M1", scope, channel);
+  h.sends.settle(channel, true);
+  expect(h.upload).toHaveBeenCalledTimes(1);
+  channel.close();
+  h.attachments.disconnect();
+  h.capability({ status: "unknown" });
+  h.sends.settle(channel, false);
+  expect(h.sends.snapshot()).toEqual({ pending: [m1.pending], failed: [] });
+  if (outcome === "rebind") {
+    const next = h.open(scope);
+    h.show(next);
+    expect(h.attachments.rebind(scope, frame => next.channel.send(frame), next.channel.sendUpload, "foreground")).toBe(true);
+  } else {
+    h.update(new Map([[scope.deviceId, "new-pairing"]]));
+    expect(h.attachments.rebind(scope, () => true, undefined, "foreground")).toBe(false);
+  }
+  uploaded.resolve(descriptor);
+  await uploaded.promise;
+  expect(h.upload).toHaveBeenCalledTimes(1);
+  expect(h.sends.snapshot()).toEqual({ pending: [], failed: [] });
+  expect(m1.finish).toHaveBeenCalledTimes(1);
+  expect(h.userFrames().map(frame => frame.client_request_id)).toEqual(outcome === "rebind" ? [m1.pending.id] : []);
 });
 
 test("a parked descriptor batch resolves once on its original channel without touching the next draft", () => {

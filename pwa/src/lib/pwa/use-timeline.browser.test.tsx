@@ -55,7 +55,7 @@ function start(headSeq: number, target = scope) {
 function reply(frames: ClientFrame[], records: TimelineEvent[], target = scope) {
   const request = frames.findLast((frame) => frame.type === "session_sync")!;
   const first = records[0].event_seq!;
-  const frame: ServerFrame = { protocol_version: 2, type: "session_history_chunk", target_channel_id: target.channelId, in_reply_to: request.id, session_id: target.sessionId, leaf_id: target.leafId, chunk_index: 0, events: records, fragments: [], final_chunk: true, ...(first === 1 ? { eos: true } : { eos: false, next_before: first }) };
+  const frame: ServerFrame = { protocol_version: 3, type: "session_history_chunk", target_channel_id: target.channelId, in_reply_to: request.id, session_id: target.sessionId, leaf_id: target.leafId, chunk_index: 0, events: records, fragments: [], final_chunk: true, ...(first === 1 ? { eos: true } : { eos: false, next_before: first }) };
   expect(api.historyLoaderRef.current?.receive(frame)).toBe(true);
 }
 function sequences() { return api.items.flatMap((item) => item.kind === "event" ? [item.event.event_seq] : []); }
@@ -66,7 +66,7 @@ afterEach(async () => { unpinMechanismMotion(); piRunning = false; vi.useRealTim
 test("complete empty queue snapshots notify React independently of stream display changes", async () => {
   const screen = await render(<Harness />);
   const snapshot = (extra: Partial<Extract<ServerFrame, { type: "queued_message_state" }>> = {}): ServerFrame => ({
-    protocol_version: 2, type: "queued_message_state", session_id: scope.sessionId, leaf_id: scope.leafId,
+    protocol_version: 3, type: "queued_message_state", session_id: scope.sessionId, leaf_id: scope.leafId,
     snapshot_id: "1", chunk_index: 0, final: true, items: [], ...extra,
   });
   try {
@@ -98,7 +98,7 @@ test("queue gaps and assembly deadlines resubscribe once without crossing sessio
     api.startLive({ scope, headSeq: 0, send: () => true, onHistoryChanged: () => {}, onBranchMismatch: branchMismatch, onQueueResync: reconnect });
   });
   const deliver = (id: number, index: number, final = false) => flushSync(() => {
-    api.applyTimelineChange(api.runtimeRef.current.receive({ protocol_version: 2, type: "queued_message_state", session_id: scope.sessionId,
+    api.applyTimelineChange(api.runtimeRef.current.receive({ protocol_version: 3, type: "queued_message_state", session_id: scope.sessionId,
       leaf_id: scope.leafId, snapshot_id: String(id), chunk_index: index, final, items: [] }));
   });
   try {
@@ -141,7 +141,7 @@ test.each(["cancel", "insert"] as const)("missing %s result refreshes the subscr
   const runtime = api.runtimeRef.current;
   const open = (id: number) => flushSync(() => {
     api.startLive({ scope, headSeq: 0, send: () => true, onHistoryChanged: () => {}, onBranchMismatch: branchMismatch, onQueueResync: restart });
-    api.applyTimelineChange(runtime.receive({ protocol_version: 2, type: "queued_message_state", session_id: scope.sessionId,
+    api.applyTimelineChange(runtime.receive({ protocol_version: 3, type: "queued_message_state", session_id: scope.sessionId,
       leaf_id: scope.leafId, snapshot_id: String(id), chunk_index: 0, final: true,
       items: [{ id: "waiting", text: "line", sender_ref: "other", attachment_count: 0, editable: true, insertable: true, created_at: 1 }] }));
   });
@@ -174,7 +174,7 @@ test("moving-leaf model output renders before the formal message arrives", async
     setLastSyncedAt: vi.fn(),
   }));
   const partial = (delta: string, leafId: string): ServerFrame => ({
-    ...base, protocol_version: 2, type: "timeline_partial", leaf_id: leafId,
+    ...base, protocol_version: 3, type: "timeline_partial", leaf_id: leafId,
     partial_id: "stream-message:assistant:0", kind: "assistant", status: "delta", delta,
   });
   try {
@@ -193,7 +193,7 @@ test("moving-leaf model output renders before the formal message arrives", async
       ...base, event_id: "stream-message", event_seq: 1, leaf_id: "formal-message-leaf", timestamp: 1,
       kind: "assistant", status: "complete", blocks: [{ type: "text", text: "Output before completion keeps growing." }],
     };
-    receive({ protocol_version: 2, type: "timeline_event", session_id: base.session_id, leaf_id: event.leaf_id, event });
+    receive({ protocol_version: 3, type: "timeline_event", session_id: base.session_id, leaf_id: event.leaf_id, event });
     expect(list.querySelectorAll("article")).toHaveLength(1);
     expect(list.querySelector("article")?.textContent).toContain("Output before completion keeps growing.");
     expect(list.querySelector("article.partial")).toBeNull();
@@ -215,9 +215,9 @@ test.each([1280, 390])("same-run tool/reply cycles preserve DOM order and readin
   const settle = async () => { for (let i = 0; i < 4; i += 1) await new Promise<void>(resolve => requestAnimationFrame(() => resolve())); };
   const receive = (frame: ServerFrame) => flushSync(() => api.applyTimelineChange(api.runtimeRef.current.receive(frame)));
   const commit = (event: TimelineEvent) => flushSync(() => api.applyTimelineChange(api.runtimeRef.current.commit(event)));
-  const text = (id: string, delta: string): ServerFrame => ({ ...base, protocol_version: 2, type: "timeline_partial", partial_id: `${id}:assistant:0`, kind: "assistant", status: "delta", delta });
+  const text = (id: string, delta: string): ServerFrame => ({ ...base, protocol_version: 3, type: "timeline_partial", partial_id: `${id}:assistant:0`, kind: "assistant", status: "delta", delta });
   const formal = (id: string, seq: number, value: string): TimelineEvent => ({ ...base, event_id: id, event_seq: seq, timestamp: 10_000 - seq, kind: "assistant", status: "complete", blocks: [{ type: "text", text: value }] });
-  const tool = (id: string): ServerFrame => ({ ...base, protocol_version: 2, type: "timeline_partial", partial_id: `tool:${id}`, kind: "tool", tool_call_id: id, tool: "read", args: { path: `${id}.txt` }, status: "running" });
+  const tool = (id: string): ServerFrame => ({ ...base, protocol_version: 3, type: "timeline_partial", partial_id: `tool:${id}`, kind: "tool", tool_call_id: id, tool: "read", args: { path: `${id}.txt` }, status: "running" });
   const done = (id: string, seq: number): TimelineEvent => ({ ...base, event_id: `event:${id}`, event_seq: seq, timestamp: 10_000 - seq, kind: "tool", tool_call_id: id, tool: "read", args: { path: `${id}.txt` }, status: "complete", truncated: false, result: "ok" });
   try {
     flushSync(() => { start(0); });
@@ -333,8 +333,8 @@ test.each(["missing run_end", "run_end", "run_end with residual partial"] as con
     setError: report,
     setLastSyncedAt: api.setLastSyncedAt,
   }));
-  const formal = (event: TimelineEvent) => receive({ protocol_version: 2, type: "timeline_event", session_id: event.session_id, leaf_id: event.leaf_id, event });
-  const partial = (id: string): ServerFrame => ({ ...base, protocol_version: 2, type: "timeline_partial", partial_id: `tool:${id}`, kind: "tool", tool_call_id: id, tool: "read", args: { path: `${id}.ts` }, status: "running" });
+  const formal = (event: TimelineEvent) => receive({ protocol_version: 3, type: "timeline_event", session_id: event.session_id, leaf_id: event.leaf_id, event });
+  const partial = (id: string): ServerFrame => ({ ...base, protocol_version: 3, type: "timeline_partial", partial_id: `tool:${id}`, kind: "tool", tool_call_id: id, tool: "read", args: { path: `${id}.ts` }, status: "running" });
   const done = (id: string, seq: number): TimelineEvent => ({ ...base, event_id: `event:${id}`, event_seq: seq, timestamp: seq, kind: "tool", tool_call_id: id, tool: "read", args: { path: `${id}.ts` }, status: "complete", truncated: false, result: "ok" });
   try {
     flushSync(() => { expect(start(0)).toEqual([]); });
@@ -376,7 +376,7 @@ test.each(["missing run_end", "run_end", "run_end with residual partial"] as con
     expect(list.querySelector(".pwa-turn-meta")).toBeNull();
 
     if (mode === "run_end with residual partial") {
-      receive({ ...base, protocol_version: 2, type: "timeline_partial", partial_id: "unfinished:assistant:0", kind: "assistant", status: "delta", delta: "Still streaming" });
+      receive({ ...base, protocol_version: 3, type: "timeline_partial", partial_id: "unfinished:assistant:0", kind: "assistant", status: "delta", delta: "Still streaming" });
       await expect.poll(() => list.querySelector("article.partial")?.textContent).toContain("Still streaming");
       // 正文出现即隐藏 Working；它只在末尾活动区出现，不挂回较早的过程组。
       expect(headWorking()).toBeNull();
@@ -412,7 +412,7 @@ test("an oversized queue reports capacity without replacing existing messages", 
     const existing = api.runtimeRef.current.sendUser("Keep this request")!;
     flushSync(() => api.applyTimelineChange(existing.change));
     const snapshot: Extract<ServerFrame, { type: "queued_message_state" }> = {
-      protocol_version: 2, type: "queued_message_state", session_id: scope.sessionId,
+      protocol_version: 3, type: "queued_message_state", session_id: scope.sessionId,
       leaf_id: scope.leafId, snapshot_id: "1", chunk_index: 0, final: true,
       items: Array.from({ length: 129 }, (_, index) => ({ id: `queued-${index}`, text: "Queued", attachment_count: 0, sender_ref: scope.selfSenderRef, editable: true, insertable: true, created_at: index })),
     };
@@ -506,7 +506,7 @@ test.each([390, 1440])("at %ipx A → B → A uses the saved preview, isolates u
     expect(api.runtimeRef.current.currentScope).toBeNull();
     // 早于握手的队列快照也会携带当前投影，不得抢先展示预热缓存。
     flushSync(() => api.applyTimelineChange(api.runtimeRef.current.receive({
-      protocol_version: 2, type: "queued_message_state", session_id: scope.sessionId, leaf_id: scope.leafId,
+      protocol_version: 3, type: "queued_message_state", session_id: scope.sessionId, leaf_id: scope.leafId,
       snapshot_id: "1", chunk_index: 0, final: true, items: [],
     })));
     expect(sequences()).toEqual([]);
@@ -694,7 +694,7 @@ test.each(["latest", "read", "conflict"] as const)("a large gap bridges back fro
     expect(api.unreadOutput).toBe(0);
     await expect.poll(() => api.latestEntryVisible).toBe(true);
     expect(api.followingOutput).toBe(false);
-    api.historyLoaderRef.current!.receive({ protocol_version: 2, type: "protocol_error", target_channel_id: scope.channelId, in_reply_to: frames[1]!.id, code: "internal_error", message: "unavailable" });
+    api.historyLoaderRef.current!.receive({ protocol_version: 3, type: "protocol_error", target_channel_id: scope.channelId, in_reply_to: frames[1]!.id, code: "internal_error", message: "unavailable" });
     await expect.poll(() => api.catchupFailed).toBe(true);
     expect(sequences().at(-1)).toBe(30);
     const retry = api.retryCatchup();
@@ -707,7 +707,7 @@ test.each(["latest", "read", "conflict"] as const)("a large gap bridges back fro
       expect(await retry).toBe(true);
       await expect.poll(() => sequences().at(-1)).toBe(241);
       expect(api.followingOutput).toBe(true);
-      expect(api.historyLoaderRef.current!.receive({ protocol_version: 2, type: "protocol_error", target_channel_id: scope.channelId, in_reply_to: frames[2]!.id, code: "internal_error", message: "late" })).toBe(false);
+      expect(api.historyLoaderRef.current!.receive({ protocol_version: 3, type: "protocol_error", target_channel_id: scope.channelId, in_reply_to: frames[2]!.id, code: "internal_error", message: "late" })).toBe(false);
       return;
     }
     reply(frames, events(51, 210));
@@ -764,7 +764,7 @@ test("unverified append isolates live commits, unread and earlier requests acros
     receiveLive(events(33, 33)[0]!);
     expect(api.unreadOutput).toBe(0);
     api.loadEarlier();
-    api.historyLoaderRef.current!.receive({ protocol_version: 2, type: "protocol_error", target_channel_id: scope.channelId, in_reply_to: frames[0]!.id, code: "internal_error", message: "not verified" });
+    api.historyLoaderRef.current!.receive({ protocol_version: 3, type: "protocol_error", target_channel_id: scope.channelId, in_reply_to: frames[0]!.id, code: "internal_error", message: "not verified" });
     await expect.poll(() => api.catchupFailed).toBe(true);
     expect(frames).toHaveLength(1);
     flushSync(() => api.disconnect());
@@ -879,7 +879,7 @@ test("history recovery owns errors until atomic persistence succeeds and keeps u
   try {
     const frames = start(40);
     await expect.poll(() => frames.length).toBe(1);
-    api.historyLoaderRef.current!.receive({ protocol_version: 2, type: "protocol_error", in_reply_to: frames[0]!.id, code: "internal_error", message: "history failed" });
+    api.historyLoaderRef.current!.receive({ protocol_version: 3, type: "protocol_error", in_reply_to: frames[0]!.id, code: "internal_error", message: "history failed" });
     await expect.poll(() => api.catchupFailed).toBe(true);
     expect(recoveryReport).toHaveBeenLastCalledWith("history failed");
     expect(report).not.toHaveBeenCalled();
@@ -941,11 +941,11 @@ test("history recovery scope changes isolate old persistence success and failure
     const nextScope = { ...scope, sessionId: "next-recovery" };
     const next = start(2, nextScope);
     await expect.poll(() => next.length).toBe(1);
-    api.historyLoaderRef.current!.receive({ protocol_version: 2, type: "protocol_error", in_reply_to: next[0]!.id, code: "internal_error", message: "new failure" });
+    api.historyLoaderRef.current!.receive({ protocol_version: 3, type: "protocol_error", in_reply_to: next[0]!.id, code: "internal_error", message: "new failure" });
     await expect.poll(() => api.catchupFailed).toBe(true);
     const clears = recoveryClear.mock.calls.length;
     release();
-    expect(oldLoader.receive({ protocol_version: 2, type: "protocol_error", in_reply_to: old[0]!.id, code: "internal_error", message: "late failure" })).toBe(false);
+    expect(oldLoader.receive({ protocol_version: 3, type: "protocol_error", in_reply_to: old[0]!.id, code: "internal_error", message: "late failure" })).toBe(false);
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
     expect(recoveryClear).toHaveBeenCalledTimes(clears);
     expect(recoveryReport).toHaveBeenCalledTimes(1);
@@ -959,7 +959,7 @@ test("failed initial catchup can be retried once without losing concurrent outpu
   try {
     const frames = start(40);
     await expect.poll(() => frames.length).toBe(1);
-    api.historyLoaderRef.current!.receive({ protocol_version: 2, type: "protocol_error", in_reply_to: frames[0].id, code: "internal_error", message: "history failed" });
+    api.historyLoaderRef.current!.receive({ protocol_version: 3, type: "protocol_error", in_reply_to: frames[0].id, code: "internal_error", message: "history failed" });
     await expect.poll(() => api.catchupFailed).toBe(true);
     expect(api.loadEarlierFailed).toBe(false);
     api.applyTimelineChange(api.runtimeRef.current.commit(events(41, 41)[0]));
@@ -1191,13 +1191,13 @@ test("auto-loads earlier history near the top only after the reader leaves the l
     list.scrollTop = 0;
     await expect.poll(() => syncs(frames).length).toBe(3);
     const failed = syncs(frames)[2]!;
-    expect(api.historyLoaderRef.current?.receive({ protocol_version: 2, type: "protocol_error", target_channel_id: scope.channelId, in_reply_to: failed.id, code: "internal_error", message: "History unavailable" })).toBe(true);
+    expect(api.historyLoaderRef.current?.receive({ protocol_version: 3, type: "protocol_error", target_channel_id: scope.channelId, in_reply_to: failed.id, code: "internal_error", message: "History unavailable" })).toBe(true);
     for (let attempt = 3; attempt <= 5; attempt++) {
       await expect.poll(() => syncs(frames).length).toBe(attempt + 1);
       expect(list.querySelector(".pwa-earlier")).toBeNull();
       const retry = syncs(frames)[attempt]!;
       expect([retry.before, retry.limit]).toEqual([11, 10]);
-      api.historyLoaderRef.current!.receive({ protocol_version: 2, type: "protocol_error", in_reply_to: retry.id, code: "internal_error", message: "History unavailable" });
+      api.historyLoaderRef.current!.receive({ protocol_version: 3, type: "protocol_error", in_reply_to: retry.id, code: "internal_error", message: "History unavailable" });
     }
     await expect.element(screen.getByText("Couldn't load earlier records. Scroll up again to retry.")).toBeVisible();
     expect(report).not.toHaveBeenCalled();
@@ -1210,7 +1210,7 @@ test("auto-loads earlier history near the top only after the reader leaves the l
     await expect.poll(() => syncs(frames).length).toBe(7);
     // 断线销毁 loader 后不保留失败状态。
     const retried = syncs(frames)[6]!;
-    expect(api.historyLoaderRef.current?.receive({ protocol_version: 2, type: "protocol_error", target_channel_id: scope.channelId, in_reply_to: retried.id, code: "internal_error", message: "History unavailable" })).toBe(true);
+    expect(api.historyLoaderRef.current?.receive({ protocol_version: 3, type: "protocol_error", target_channel_id: scope.channelId, in_reply_to: retried.id, code: "internal_error", message: "History unavailable" })).toBe(true);
     await expect.poll(() => api.loadEarlierFailed).toBe(true);
     api.disconnect();
     await expect.poll(() => api.loadEarlierFailed).toBe(false);
@@ -1301,7 +1301,7 @@ test("opening a history ends the live session and a failed local read is reporte
     flushSync(() => { api.openHistory(historyTarget); });
     expect(api.historyLoaderRef.current).toBeNull();
     expect(api.runtimeRef.current.currentScope).toBeNull();
-    expect(api.runtimeRef.current.acceptsTimelineFrame({ protocol_version: 2, type: "timeline_event", session_id: scope.sessionId, leaf_id: scope.leafId, event: events(201, 201)[0]! })).toBe(false);
+    expect(api.runtimeRef.current.acceptsTimelineFrame({ protocol_version: 3, type: "timeline_event", session_id: scope.sessionId, leaf_id: scope.leafId, event: events(201, 201)[0]! })).toBe(false);
     await expect.poll(() => api.history?.status).toBe("error");
     expect(api.items).toEqual([]);
     expect(api.hasEarlier).toBe(false);
@@ -1343,7 +1343,7 @@ function DisplayHarness({ onDisplay }: { onDisplay: (items: TimelineViewItem[]) 
 }
 
 function displayPartial(delta: string, mode: "assistant" | "thinking" | "blocks" | "tool" = "assistant"): ServerFrame {
-  const base = { protocol_version: 2 as const, type: "timeline_partial" as const, session_id: scope.sessionId, leaf_id: scope.leafId, group_id: "display-run", partial_id: mode === "thinking" ? "display:thinking:0" : "display:assistant:0", status: "delta" as const };
+  const base = { protocol_version: 3 as const, type: "timeline_partial" as const, session_id: scope.sessionId, leaf_id: scope.leafId, group_id: "display-run", partial_id: mode === "thinking" ? "display:thinking:0" : "display:assistant:0", status: "delta" as const };
   if (mode === "tool") return { ...base, kind: "tool", tool: "bash", tool_call_id: "display-call", delta };
   if (mode === "blocks") return { ...base, kind: "assistant", blocks: [{ type: "text", text: delta }] };
   return { ...base, kind: mode, delta };
@@ -1770,7 +1770,7 @@ test("a failed branch check keeps the authoritative page and retries verificatio
     await expect.poll(() => frames.length).toBe(2);
     flushSync(() => api.loadEarlier());
     expect(api.loadingEarlier).toBe(true);
-    expect(api.historyLoaderRef.current?.receive({ protocol_version: 2, type: "protocol_error", target_channel_id: scope.channelId, in_reply_to: frames[1]!.id, code: "internal_error", message: "History unavailable" })).toBe(true);
+    expect(api.historyLoaderRef.current?.receive({ protocol_version: 3, type: "protocol_error", target_channel_id: scope.channelId, in_reply_to: frames[1]!.id, code: "internal_error", message: "History unavailable" })).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(branchMismatch).not.toHaveBeenCalled();
     expect(vi.mocked(clearTimelineBranchCheckpoint)).not.toHaveBeenCalled();
@@ -1810,7 +1810,7 @@ test("an earlier page requested during the branch check runs after the check", a
 });
 
 function receiveLive(event: TimelineEvent) {
-  flushSync(() => receiveTimelineFrame({ protocol_version: 2, type: "timeline_event", session_id: event.session_id, leaf_id: event.leaf_id, event }, {
+  flushSync(() => receiveTimelineFrame({ protocol_version: 3, type: "timeline_event", session_id: event.session_id, leaf_id: event.leaf_id, event }, {
     runtime: api.runtimeRef.current,
     fragmentAssemblerRef: api.fragmentAssemblerRef,
     applyTimelineChange: api.applyTimelineChange,

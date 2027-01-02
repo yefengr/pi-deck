@@ -19,7 +19,7 @@ function quotaClient(owner, device, generation, project, group, channel) {
   return {
     async command(action) {
       const request_id = randomUUID();
-      const request = { type: 'provider_manage', control_version: 2, request_id, channel_id: channel, project_id: project,
+      const request = { type: 'provider_manage', control_version: 3, request_id, channel_id: channel, project_id: project,
         operation: { kind: 'quotas', action, groupId: group, subscriptionId } };
       assert.equal(await owner.route(controlRoute(device, generation, encodeControlRequest(request))), 'accepted');
       const reply = await owner.next((packet) => decodeRoute(packet, decodeControlResponse)?.in_reply_to === request_id);

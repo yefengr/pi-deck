@@ -1,7 +1,9 @@
 .pwa-root .pwa-published-file.pwa-card { width: min(100%, 560px); min-width: 0; border-radius: var(--pwa-radius-lg); color: var(--pwa-ink); }
 .pwa-root .pwa-published-file + .pwa-published-file { margin-block-start: var(--pwa-space-xs); }
 .pwa-root .pwa-published-controls { display: flex; align-items: center; gap: var(--pwa-space-pair); min-height: calc(var(--pwa-hit-target) + var(--pwa-space-sm)); padding: var(--pwa-space-2xs); }
-.pwa-root .pwa-published-controls > .pwa-published-icon-action { flex: none; }
+.pwa-root .pwa-published-controls > .pwa-published-icon-action { flex: none; min-width: var(--pwa-hit-target); min-height: var(--pwa-hit-target); }
+.pwa-root .pwa-published-audio { display: grid; gap: var(--pwa-space-xs); min-width: 0; padding: 0 var(--pwa-space-xs) var(--pwa-space-xs); }
+.pwa-root .pwa-published-audio audio { display: block; width: 100%; min-width: 0; }
 .pwa-root .pwa-published-row { display: flex; flex: 1; align-items: center; gap: var(--pwa-space-xs); min-width: 0; min-height: var(--pwa-hit-target); padding: var(--pwa-space-2xs) var(--pwa-space-xs); border-radius: var(--pwa-radius-md); line-height: 1.4; text-align: start; }
 @media (hover: hover) {
   .pwa-root button.pwa-published-row:hover { background: var(--pwa-hover); }
@@ -13,6 +15,9 @@
 .pwa-root .pwa-published-extension { flex: none; }
 .pwa-root .pwa-published-meta, .pwa-root .pwa-published-error { font-size: var(--pwa-text-meta); line-height: 1.4; color: var(--pwa-secondary); overflow-wrap: anywhere; }
 .pwa-root .pwa-published-error { color: var(--pwa-error); }
+.pwa-root .pwa-file-release { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--pwa-space-xs); padding-inline: var(--pwa-space-xs); color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }
+.pwa-root .pwa-file-release :is(button, .mantine-Button-root) { min-height: var(--pwa-hit-target); max-width: 100%; height: auto; padding-inline: var(--pwa-space-xs); }
+.pwa-root .pwa-file-release .mantine-Button-label { white-space: normal; text-align: start; }
 /* 原件下载的进度占用大小行，等宽数字避免百分比变化时抖动。 */
 .pwa-root .pwa-published-progress { display: flex; align-items: center; gap: var(--pwa-space-xs); font-variant-numeric: tabular-nums; }
 .pwa-root .pwa-published-progress-track { flex: 1; min-width: 0; max-width: 112px; height: var(--pwa-space-2xs); overflow: hidden; border-radius: var(--pwa-radius-xs); background: var(--pwa-neutral-active); }

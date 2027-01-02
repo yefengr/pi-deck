@@ -1,4 +1,5 @@
 import WebSocket from "ws";
+import { FileBackpressure } from "./file-backpressure.js";
 import type { Lane, QueuedFrame, Ticket, TransportPeer } from "./transport.js";
 
 type LaneQueue = { readonly buckets: Map<string, QueuedFrame[]>; readonly order: string[]; cursor: number };
@@ -21,13 +22,13 @@ export function enqueue(queue: LaneQueue, key: string, frame: QueuedFrame): void
 }
 
 /** 从游标开始找下一个有帧的 endpoint，不改动轮转状态。 */
-export function peekBucket(queue: LaneQueue): string | undefined {
+function peekBucket(queue: LaneQueue, matches?: (frame: QueuedFrame) => boolean): string | undefined {
   const total = queue.order.length;
   for (let offset = 0; offset < total; offset += 1) {
     const key = queue.order[(queue.cursor + offset) % total];
     if (key === undefined) continue;
-    const frames = queue.buckets.get(key);
-    if (frames !== undefined && frames.length > 0) return key;
+    const frame = queue.buckets.get(key)?.[0];
+    if (frame && (!matches || matches(frame))) return key;
   }
   return undefined;
 }
@@ -54,8 +55,50 @@ export function clearQueue(queue: LaneQueue): void {
   queue.cursor = 0;
 }
 
-export function resetLap(scheduler: SchedulerState): void {
-  for (const lane of LANES) scheduler.granted[lane] = 0;
+/** 不因文件的让出/高水位重置非文件缓冲阻塞产生的公平约束。 */
+export function selectSendable(peer: PeerState, canWrite: (frame: QueuedFrame, lane: Lane) => boolean) {
+  for (let lap = 0; lap < 2; lap++) {
+    let waitForBuffer = false;
+    for (const lane of LANES) {
+      if (peer.scheduler.granted[lane] >= LANE_QUOTAS[lane]) continue;
+      const queue = peer.queues[lane];
+      let key = peekBucket(queue);
+      if (key === undefined) continue;
+      let frame = queue.buckets.get(key)![0]!;
+      if (!canWrite(frame, lane)) {
+        if (typeof frame.payload === 'string') { waitForBuffer = true; continue; }
+        // 前一个文件桶暂停时，其它桶的文本仍可使用原有额度。
+        key = peekBucket(queue, (candidate) => typeof candidate.payload === 'string');
+        if (key === undefined) continue;
+        frame = queue.buckets.get(key)![0]!;
+        if (!canWrite(frame, lane)) { waitForBuffer = true; continue; }
+      }
+      peer.scheduler.granted[lane]++;
+      return { lane, key, frame };
+    }
+    if (waitForBuffer) return undefined;
+    for (const lane of LANES) peer.scheduler.granted[lane] = 0;
+  }
+}
+
+export function pruneDroppedFrames(peer: PeerState): void {
+  for (const lane of LANES) {
+    const queue = peer.queues[lane];
+    if (queue.buckets.size === 0) continue;
+    let changed = false;
+    for (const [key, frames] of [...queue.buckets]) {
+      const kept = frames.filter((frame) => !frame.ticket.dropped);
+      if (kept.length === frames.length) continue;
+      changed = true;
+      if (kept.length === 0) queue.buckets.delete(key);
+      else queue.buckets.set(key, kept);
+    }
+    if (!changed) continue;
+    const order = queue.order.filter((key) => queue.buckets.has(key));
+    queue.order.length = 0;
+    queue.order.push(...order);
+    if (queue.cursor >= queue.order.length) queue.cursor = 0;
+  }
 }
 
 function deadlineOf(ticket: Ticket): number {
@@ -71,8 +114,10 @@ export class PeerState {
   closeNotified = false;
   flushing = false;
   wsPendingBytes = 0;
+  readonly files: FileBackpressure;
 
-  constructor(readonly id: number, readonly socket: TransportPeer, readonly onClose: () => void) {
+  constructor(readonly id: number, readonly socket: TransportPeer, readonly onClose: () => void, fileCapacity: number) {
+    this.files = new FileBackpressure(fileCapacity);
     this.queues = { control: createQueue(), pairing: createQueue(), normal: createQueue(), bulk: createQueue() };
   }
 }

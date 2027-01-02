@@ -1,4 +1,5 @@
-import { encodeOuter, type Endpoint, type HostRoute, type OuterFrame, type OwnerRoute } from '@pi-air/protocol/outer';
+import { encodeFileRoute, encodeOuter, type Endpoint, type FileRoute, type FileRouteFrame, type HostRoute, type OuterFrame, type OwnerRoute } from '@pi-air/protocol/outer';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type WebSocket from 'ws';
 import { Pairing } from './pairing.js';
@@ -11,6 +12,9 @@ type HostFrame<T> = Extract<OuterFrame<'hostToRelay'>, { type: T }>;
 type OwnerFrame<T> = Extract<OuterFrame<'ownerToRelay'>, { type: T }>;
 type Discovery = Extract<OuterFrame<'relayToOwner'>, { type: 'device_state' | 'device_offline' | 'endpoint_upserted' | 'endpoint_removed' }>;
 type Outcome = 'accepted' | 'busy' | 'stale' | 'closed' | 'denied';
+type FileIngress = FileRoute<'ownerToRelay'> | FileRoute<'hostToRelay'>;
+// 文件读取不依附在线 endpoint；固定桶名不能与协议 UUID 相交。
+const FILE_BUCKET = 'file';
 type Device = {
   id: string;
   peer?: Peer;
@@ -18,9 +22,10 @@ type Device = {
   revision: number;
   owners: Set<string>;
   endpoints: Map<string, Endpoint>;
+  fileReturns: Map<string, Owner>;
   metadata: Pick<HostFrame<'device_snapshot'>, 'control_version' | 'session_version' | 'host_build'>;
 };
-type Owner = { peer: Peer; subscriptions: Set<string>; visible: Map<string, string> };
+type Owner = { peer: Peer; subscriptions: Set<string>; visible: Map<string, string>; fileReturns: Map<Device, string> };
 
 function stateFrame(device: Device): Extract<Discovery, { type: 'device_state' }> {
   return { type: 'device_state', device_id: device.id, online: true, control_runtime_id: device.control,
@@ -44,7 +49,7 @@ export class PeerRegistry {
 
   ready(peer: Peer): void {
     if (peer.role === 'owner') {
-      this.owners.set(peer.socket, { peer, subscriptions: new Set(), visible: new Map() });
+      this.owners.set(peer.socket, { peer, subscriptions: new Set(), visible: new Map(), fileReturns: new Map() });
       this.toOwner(peer, { type: 'relay_info', version, relay_build: this.relayBuild });
     }
   }
@@ -56,6 +61,7 @@ export class PeerRegistry {
     const replacement: Device = {
       id: peer.id, peer, control: frame.control_runtime_id, revision: frame.acl_revision, owners,
       endpoints: new Map(frame.endpoints.map((ep) => [ep.endpoint_id, ep])),
+      fileReturns: new Map(),
       metadata: { control_version, session_version, host_build },
     };
     const limit = !old && this.devices.size >= this.maxDeviceRecords;
@@ -70,6 +76,7 @@ export class PeerRegistry {
     // 在关闭旧连接之前完成替换；其清理及迟到帧只作用于旧 socket。
     this.devices.set(peer.id, replacement);
     if (old) {
+      this.clearFileReturns(old);
       for (const id of old.owners) if (!owners.has(id)) this.revoke(peer.id, id);
       old.peer?.disconnect();
     }
@@ -180,10 +187,70 @@ export class PeerRegistry {
     return busy.length ? 'busy' : 'closed';
   }
 
+  routeFileOwner(peer: Peer, frame: FileRouteFrame<'ownerToRelay'>): Outcome {
+    const { route } = frame;
+    const device = this.devices.get(route.device_id);
+    if (!device?.peer) return device?.owners.has(peer.id) ? 'closed' : 'denied';
+    const owner = this.owners.get(peer.socket);
+    if (!owner || owner.peer !== peer) return 'closed';
+    const result = this.authorize(device, route, peer.id);
+    if (typeof result === 'string') return result;
+    const host = device.peer;
+    const forwarded = route.op === 'read' ? { ...route, return_id: this.fileReturn(device, owner) } : route;
+    return this.transport.routeFile(host.socket, this.fileLane(route), (delivery_id) => encodeFileRoute('relayToHost', {
+      ...frame, route: { ...forwarded, delivery_id, source_owner_id: peer.id },
+    }), peer.socket, peer.id, this.fileDeliveryAllowed(device, host, route, owner, forwarded.op === 'read' ? forwarded.return_id : undefined));
+  }
+
+  routeFileHost(peer: Peer, frame: FileRouteFrame<'hostToRelay'>): Outcome {
+    const { return_id, ...route } = frame.route;
+    const device = this.authority(peer, route.target.control_runtime_id);
+    if (!device || route.device_id !== device.id) return 'stale';
+    const result = this.authorize(device, route, route.target_owner_id);
+    if (typeof result === 'string') return result;
+    const owner = device.fileReturns.get(return_id);
+    if (!owner) return 'closed';
+    if (owner.peer.id !== route.target_owner_id) return 'denied';
+    return this.transport.routeFile(owner.peer.socket, this.fileLane(route), (delivery_id) =>
+      encodeFileRoute('relayToOwner', { ...frame, route: { ...route, delivery_id } }), peer.socket, route.target_owner_id,
+    this.fileDeliveryAllowed(device, peer, route, owner, return_id));
+  }
+
+  private fileDeliveryAllowed(device: Device, host: Peer, route: Pick<FileIngress, 'purpose' | 'target'>, owner: Owner, returnId?: string) {
+    // 待发送帧只保留重封后的字节；复核闭包不捕获原始业务头或数据块。
+    return () => this.authority(host, device.control) === device && this.owners.get(owner.peer.socket) === owner
+      && this.authorize(device, route, owner.peer.id) === undefined
+      && (returnId === undefined || device.fileReturns.get(returnId) === owner);
+  }
+
+  private fileReturn(device: Device, owner: Owner): string {
+    const existing = owner.fileReturns.get(device);
+    if (existing) return existing;
+    const id = randomUUID();
+    owner.fileReturns.set(device, id);
+    device.fileReturns.set(id, owner);
+    return id;
+  }
+
+  private clearFileReturns(device: Device, ownerId?: string): void {
+    for (const [id, owner] of device.fileReturns) {
+      if (ownerId !== undefined && owner.peer.id !== ownerId) continue;
+      device.fileReturns.delete(id);
+      owner.fileReturns.delete(device);
+    }
+  }
+
+  private fileLane(frame: Pick<FileIngress, 'device_id' | 'target'>) {
+    return { deviceId: frame.device_id, lane: 'bulk' as const,
+      endpointId: frame.target.kind === 'session' ? frame.target.endpoint_id : FILE_BUCKET };
+  }
+
   detach(peer: Peer): void {
     this.transport.remove(peer.socket);
     this.pairing.remove(peer.socket);
     if (peer.role === 'owner') {
+      const owner = this.owners.get(peer.socket);
+      if (owner) for (const [device, id] of owner.fileReturns) device.fileReturns.delete(id);
       this.owners.delete(peer.socket);
       return;
     }
@@ -191,10 +258,11 @@ export class PeerRegistry {
     if (device?.peer !== peer) return;
     device.peer = undefined;
     device.endpoints.clear();
+    this.clearFileReturns(device);
     this.publishState(device);
   }
 
-  private authorize(device: Device, frame: OwnerRoute | HostRoute, owner: string, sender?: WebSocket): Outcome | WebSocket | undefined {
+  private authorize(device: Device, frame: OwnerRoute | HostRoute | Pick<FileIngress, 'purpose' | 'target'>, owner: string, sender?: WebSocket): Outcome | WebSocket | undefined {
     const pairing = frame.purpose === 'pairing';
     if (!pairing && !device.owners.has(owner)) return 'denied';
     const t = frame.target;
@@ -210,6 +278,8 @@ export class PeerRegistry {
   }
 
   private revoke(deviceId: string, ownerId: string): void {
+    const device = this.devices.get(deviceId);
+    if (device) this.clearFileReturns(device, ownerId);
     this.transport.revoke(deviceId, ownerId);
     this.pairing.revoke(deviceId);
   }

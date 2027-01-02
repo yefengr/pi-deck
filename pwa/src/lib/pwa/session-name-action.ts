@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from "@pi-air/protocol/session";
 import { canonicalBase64Bytes, displayNameSchema, type RouteToOwner } from "@pi-air/protocol/outer";
 import { sessionNameChangedFrameSchema, TOOL_DETAILS_CAPABILITY } from "@pi-air/protocol/session";
 import { PeerChannel, type EndpointRouteIdentity } from "@/lib/pi-air/peer-channel";
@@ -77,7 +78,7 @@ export async function requestSessionName({ relay, target, name, channelId, nextI
         if (frame.session_id !== target.sessionId || frame.tool_details !== TOOL_DETAILS_CAPABILITY) { finish(); return; }
         reply = { id: nextId(), leafId: frame.leaf_id };
         onSend?.();
-        if (!channel.send({ protocol_version: 2, type: "session_name_set", id: reply.id, channel_id: channel.channelId,
+        if (!channel.send({ protocol_version: WIRE_SESSION_VERSION, type: "session_name_set", id: reply.id, channel_id: channel.channelId,
           session_id: target.sessionId, leaf_id: reply.leafId, session_name: requestedName })) finish();
         return;
       }
@@ -91,6 +92,6 @@ export async function requestSessionName({ relay, target, name, channelId, nextI
     const unsubscribe = relay.on("state", (state) => { if (state !== "open") finish(); });
     const timer = setTimeout(abort, timeoutMs);
     signal?.addEventListener("abort", abort, { once: true });
-    if (!channel.send({ protocol_version: 2, type: "session_hello", id: helloId, channel_id: channel.channelId, tool_details: TOOL_DETAILS_CAPABILITY })) finish();
+    if (!channel.send({ protocol_version: WIRE_SESSION_VERSION, type: "session_hello", id: helloId, channel_id: channel.channelId, tool_details: TOOL_DETAILS_CAPABILITY })) finish();
   });
 }

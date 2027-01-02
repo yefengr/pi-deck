@@ -6,7 +6,7 @@ import type { TimelinePartial } from "../pi-air/protocol-v2/schema";
 import type { TimelineViewItem } from "./timeline-runtime";
 
 function partial(text: string, mode: "assistant" | "thinking" | "blocks" | "tool" = "assistant", status: "delta" | "running" = "delta"): TimelineViewItem {
-  const base = { protocol_version: 2 as const, type: "timeline_partial" as const, session_id: "s", leaf_id: "l", group_id: "g", partial_id: "message:assistant:0", status };
+  const base = { protocol_version: 3 as const, type: "timeline_partial" as const, session_id: "s", leaf_id: "l", group_id: "g", partial_id: "message:assistant:0", status };
   const value: TimelinePartial = mode === "tool"
     ? { ...base, kind: "tool", tool_call_id: "call", tool: "bash", delta: text }
     : mode === "blocks"

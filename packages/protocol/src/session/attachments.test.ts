@@ -22,7 +22,7 @@ import {
   type ClientFrame,
 } from "./index.js";
 
-const version = { protocol_version: 2 as const };
+const version = { protocol_version: 3 as const };
 const direct = { target_channel_id: "channel-1" };
 const channel = { channel_id: "channel-1", session_id: "session-1", leaf_id: "generation-1" };
 const upload = { channel_id: "channel-1", session_id: "session-1", upload_scope: "scope-1" };
@@ -56,11 +56,11 @@ function expectCode(action: () => unknown, code: DecodeError["code"]): void {
 
 describe("attachment constants and metadata payloads", () => {
   test("pins the shared attachment limits and custom types", () => {
-    expect(ATTACHMENT_MAX_FILE_BYTES).toBe(50 * 1024 * 1024);
-    expect(ATTACHMENT_MAX_MESSAGE_BYTES).toBe(100 * 1024 * 1024);
-    expect(ATTACHMENT_MAX_COUNT).toBe(10);
-    expect(ATTACHMENT_CHUNK_BYTES).toBe(64 * 1024);
-    expect(ATTACHMENT_MAX_IN_FLIGHT).toBe(2);
+    expect(ATTACHMENT_MAX_FILE_BYTES).toBe(200 * 1024 * 1024);
+    expect(ATTACHMENT_MAX_MESSAGE_BYTES).toBe(400 * 1024 * 1024);
+    expect(ATTACHMENT_MAX_COUNT).toBe(20);
+    expect(ATTACHMENT_CHUNK_BYTES).toBe(256 * 1024);
+    expect(ATTACHMENT_MAX_IN_FLIGHT).toBe(4);
     expect(ATTACHMENT_PREVIEW_MAX_BYTES).toBe(32 * 1024);
     expect(ATTACHMENT_PREVIEW_MAX_DIMENSION).toBe(320);
     expect(ATTACHMENT_METADATA_TYPE).toBe("pi-air:attachments-v1");
@@ -112,6 +112,9 @@ describe("attachment constants and metadata payloads", () => {
     });
     expect(attachmentDescriptorSchema.safeParse(descriptor({ preview: preview() })).success).toBe(true);
     expect(attachmentDescriptorSchema.safeParse(descriptor({ preview: preview({ byte_length: 3 }) })).success).toBe(false);
+    for (const data of ['aGl=', 'aGk=\n', 'aGk', 'aG_=', 'aG==', '!!!!']) {
+      expect(attachmentDescriptorSchema.safeParse(descriptor({ preview: preview({ data, byte_length: data === 'aG==' ? 1 : 2 }) })).success).toBe(false);
+    }
     expect(attachmentDescriptorSchema.safeParse(descriptor({ preview: preview({ data: base64OfBytes(ATTACHMENT_PREVIEW_MAX_BYTES + 1), byte_length: ATTACHMENT_PREVIEW_MAX_BYTES + 1 }) })).success).toBe(false);
     expect(attachmentDescriptorSchema.safeParse(descriptor({ preview: preview({ width: ATTACHMENT_PREVIEW_MAX_DIMENSION + 1 }) })).success).toBe(false);
     expect(attachmentDescriptorSchema.safeParse(descriptor({ preview: preview({ height: 0 }) })).success).toBe(false);
@@ -168,12 +171,11 @@ describe("attachment client frames", () => {
       sha256,
       preview: { mime_type: "image/jpeg" as const, data: "aGk=", byte_length: 2, width: 1, height: 1 },
     };
-    const chunk = { ...version, type: "attachment_chunk" as const, id: "chunk-1", ...upload, upload_id: "upload-1", offset: 0, data_base64: "aGk=" };
     const finish = { ...version, type: "attachment_finish" as const, id: "finish-1", ...upload, upload_id: "upload-1" };
     const status = { ...version, type: "attachment_status_request" as const, id: "status-1", ...upload, upload_id: "upload-1" };
     const cancel = { ...version, type: "attachment_cancel" as const, id: "cancel-1", ...upload, upload_id: "upload-1" };
 
-    for (const frame of [capabilitiesRequest, begin, chunk, finish, status, cancel] as const) {
+    for (const frame of [capabilitiesRequest, begin, finish, status, cancel] as const) {
       expect(decodeClientFrameV2(frame)).toEqual(frame);
     }
   });
@@ -189,26 +191,9 @@ describe("attachment client frames", () => {
     expectCode(() => decodeClientFrameV2({ ...version, type: "attachment_future" }), "unsupported");
   });
 
-  test("rejects non-canonical chunk payloads and enforces 1..64 KiB decoded bytes", () => {
-    const chunk = (overrides: Record<string, unknown> = {}) => ({
-      ...version,
-      type: "attachment_chunk" as const,
-      id: "chunk-1",
-      ...upload,
-      upload_id: "upload-1",
-      offset: 0,
-      data_base64: "aGk=",
-      ...overrides,
-    });
-    expect(decodeClientFrameV2(chunk())).toMatchObject({ data_base64: "aGk=" });
-    expect(decodeClientFrameV2(chunk({ data_base64: base64OfBytes(ATTACHMENT_CHUNK_BYTES) }))).toMatchObject({ offset: 0 });
-    expectCode(() => decodeClientFrameV2(chunk({ data_base64: base64OfBytes(ATTACHMENT_CHUNK_BYTES + 1) })), "schema");
-    // "aGl=" is valid Base64 but not canonical: its trailing bits would re-encode as "aGk=".
-    expectCode(() => decodeClientFrameV2(chunk({ data_base64: "aGl=" })), "schema");
-    expectCode(() => decodeClientFrameV2(chunk({ data_base64: "aGk" })), "schema");
-    expectCode(() => decodeClientFrameV2(chunk({ data_base64: "" })), "schema");
-    expectCode(() => decodeClientFrameV2(chunk({ offset: -1 })), "schema");
-    expectCode(() => decodeClientFrameV2(chunk({ offset: Number.MAX_SAFE_INTEGER + 1 })), "schema");
+  test("rejects the retired text attachment_chunk even with a canonical small payload", () => {
+    expectCode(() => decodeClientFrameV2({ ...version, type: "attachment_chunk", id: "chunk-1", ...upload,
+      upload_id: "upload-1", offset: 0, data_base64: "aGk=" }), "unsupported");
   });
 
   test("keeps user_message images and attachment_ids mutually exclusive", () => {
@@ -313,7 +298,7 @@ describe("legacy wire compatibility", () => {
     expect(encodeClientFrameTextV2(userMessage)).toBe(JSON.stringify(userMessage));
     expect(encodeClientFrameTextV2(userMessage)).not.toContain("attachment_ids");
 
-    const pong = { protocol_version: 2 as const, target_channel_id: "channel-1", type: "pong" as const, in_reply_to: "ping-1" };
+    const pong = { protocol_version: 3 as const, target_channel_id: "channel-1", type: "pong" as const, in_reply_to: "ping-1" };
     expect(encodeServerFrameTextV2(pong)).toBe(JSON.stringify(pong));
 
     const queued: ClientFrame = { ...version, type: "queued_message_set", id: "queue-1", ...channel, text: "queued" };

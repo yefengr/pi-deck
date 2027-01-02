@@ -1,10 +1,11 @@
+import { createHash } from 'node:crypto';
 import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, readSync, realpathSync, symlinkSync, unlinkSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { AIR_RELAY, SYSTEM_PATH, must, rcNumber } from './air-mac.mjs';
-import { cliScript, readManifest } from './channel-mac-format.mjs';
+import { cliScript, fileSummary, readManifest } from './channel-mac-format.mjs';
 import { HostReleaseError } from './release-host.mjs';
 
 const LABEL = 'com.pi-air.host';
@@ -15,8 +16,14 @@ const RUNTIME = 'runtime/bin/node';
 const PRIVATE_DIR = 0o700;
 const PRIVATE_FILE = 0o600;
 const MAX_PLIST = 64 * 1024;
+const MAX_IDENTITY = 64 * 1024;
 const MAX_STATE = 4 * 1024 * 1024;
 const MAX_PACKAGE_JSON = 1024 * 1024;
+const MAX_INDEX = 16 * 1024 * 1024;
+const sha256 = data => createHash('sha256').update(data).digest('hex');
+const RECEIPT = 'state.channel-migration.json';
+const RESIDUE = '存在残留登记写入文件，无法确认停稳';
+const FORMAT_ERROR = '程序与实际数据格式不符，请保留现场，核对迁移记录，停稳后用原升级包恢复，勿降级';
 const MAX_COMMAND = 8 * 1024;
 const MAX_RESERVATION = 4096;
 const RESERVATION_NAME = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.(json|pending)$/u;
@@ -121,10 +128,46 @@ function inspectRc2(ctx, legacy) {
   ownedFile(ctx, join(pkg, WORKER), TARGET_ERROR);
   const link = stat(command);
   must(link?.isSymbolicLink() && link.uid === ctx.uid && link.dev === ctx.dev && realpath(command) === entry, TARGET_ERROR);
-  const packageJson = join(pkg, 'package.json');
-  const installed = JSON.parse(readChecked(packageJson, ownedFile(ctx, packageJson, TARGET_ERROR), MAX_PACKAGE_JSON, TARGET_ERROR));
-  must(installed?.name === PACKAGE && rcNumber(installed.version) === 2 && installed.bin?.['pi-air'] === `./${ENTRY}`, TARGET_ERROR);
+  checkRc2Package(ctx, pkg);
   return { kind: 'rc2', node, entry, command };
+}
+
+function checkRc2Package(ctx, pkg) {
+  const path = join(pkg, 'package.json');
+  const installed = JSON.parse(readChecked(path, ownedFile(ctx, path, TARGET_ERROR), MAX_PACKAGE_JSON, TARGET_ERROR));
+  must(installed?.name === PACKAGE && rcNumber(installed.version) === 2 && installed.bin?.['pi-air'] === `./${ENTRY}` &&
+    (installed.piAirDataFormat === undefined || installed.piAirDataFormat === 1), TARGET_ERROR);
+}
+
+// 老包可能自带搜索工具，不按新版目录重建索引。核对原索引、构建和将执行的入口。
+export function installedManifest(ctx, app) {
+  ownedFile(ctx, join(app, 'manifest.json'), TARGET_ERROR, { privateMode: true });
+  const manifest = readManifest(app);
+  const path = join(app, 'files.json');
+  const text = readChecked(path, ownedFile(ctx, path, TARGET_ERROR, { privateMode: true }), MAX_INDEX, TARGET_ERROR);
+  const index = JSON.parse(text);
+  const { schema, site, build, data, arch } = manifest;
+  must(manifest.files === sha256(text) && isDeepStrictEqual(index.core, { schema, site, build, data, arch }), TARGET_ERROR);
+  for (const key of [RUNTIME, `host/${ENTRY}`, 'host/package.json']) {
+    const file = join(app, key);
+    ownedFile(ctx, file, TARGET_ERROR);
+    const rows = index.app.filter(row => row[0] === key);
+    must(rows.length === 1 && rows[0][2] === fileSummary(file).sha256, TARGET_ERROR);
+  }
+  const pkg = join(app, 'host/package.json');
+  const host = JSON.parse(readChecked(pkg, ownedFile(ctx, pkg, TARGET_ERROR), MAX_PACKAGE_JSON, TARGET_ERROR));
+  must(host.name === PACKAGE && host.piAirBuild === build &&
+    (host.piAirDataFormat === data || (data === 1 && host.piAirDataFormat === undefined)), FORMAT_ERROR);
+  return manifest;
+}
+
+export function assertPreviousData(ctx, record, app) {
+  const info = ownedDirectory(ctx, app, { privateMode: record.kind === 'managed' });
+  must(info.ino === record.oldApp, CHANGE_ERROR);
+  if (record.kind === 'rc2') {
+    checkRc2Package(ctx, app);
+    must(record.priorData === 1, FORMAT_ERROR);
+  } else must(record.kind === 'managed' && installedManifest(ctx, app).data === record.priorData, FORMAT_ERROR);
 }
 
 function inspectManaged(ctx, app, bin) {
@@ -140,15 +183,23 @@ function inspectManaged(ctx, app, bin) {
   ownedFile(ctx, node, TARGET_ERROR, { executable: true });
   ownedFile(ctx, entry, TARGET_ERROR);
   ownedFile(ctx, worker, TARGET_ERROR);
-  ownedFile(ctx, join(app, 'manifest.json'), TARGET_ERROR, { privateMode: true });
-  ownedFile(ctx, join(app, 'files.json'), TARGET_ERROR, { privateMode: true });
   checkManagedCommand(ctx);
-  return { kind: 'managed', node, entry, command, manifest: readManifest(app) };
+  return { kind: 'managed', node, entry, command, manifest: installedManifest(ctx, app) };
 }
 
-function checkManagedCommand(ctx) {
-  const info = ownedFile(ctx, ctx.command, TARGET_ERROR, { executable: true });
-  must(readChecked(ctx.command, info, MAX_COMMAND, TARGET_ERROR) === cliScript(ctx.productRoot), TARGET_ERROR);
+function checkManagedCommand(ctx, command = ctx.command) {
+  const info = ownedFile(ctx, command, TARGET_ERROR, { executable: true });
+  must(readChecked(command, info, MAX_COMMAND, TARGET_ERROR) === cliScript(ctx.productRoot), TARGET_ERROR);
+}
+
+export function assertPreviousEntries(ctx, record, target, command, plist) {
+  const info = stat(command);
+  must(info?.ino === record.oldCli && info.uid === ctx.uid && info.dev === ctx.dev, CHANGE_ERROR);
+  if (record.kind === 'managed') checkManagedCommand(ctx, command);
+  else must(info.isSymbolicLink(), CHANGE_ERROR);
+  const file = ownedFile(ctx, plist, TARGET_ERROR, { privateMode: true });
+  must(file.ino === record.oldPlist && readChecked(plist, file, MAX_PLIST, TARGET_ERROR) ===
+    expectedPlist(ctx, serviceArgs(ctx, target)), CHANGE_ERROR);
 }
 
 const localCommandPath = ctx => join(ctx.home, '.local/bin/pi-air');
@@ -414,7 +465,8 @@ export async function inspectTarget(ctx, { beforeStop = false } = {}) {
     const text = readChecked(ctx.plist, ownedFile(ctx, ctx.plist, TARGET_ERROR, { privateMode: true }), MAX_PLIST, TARGET_ERROR);
     must(text === expectedPlist(ctx, args), TARGET_ERROR);
     if (job.loaded) {
-      // 在线不核对动态登记、租约或上传预约；正常任务由 Host 停服时处理。
+      // 在线只核对静态格式，不检查动态槽位、租约或上传预约；正常任务由 Host 停服时处理。
+      if (beforeStop) assertLiveFormat(ctx, target);
       const rows = await processRows(ctx);
       checkIndependent(ctx, rows, { ...target, ...job });
       must(job.pid === undefined || rows.get(job.pid)?.command === args.slice(4).join(' '), JOB_ERROR);
@@ -427,23 +479,65 @@ export async function inspectTarget(ctx, { beforeStop = false } = {}) {
   }
 }
 
+export function identity(ctx, root = ctx.root) {
+  ownedDirectory(ctx, root, { privateMode: true });
+  const path = join(root, 'identity.json');
+  return sha256(readChecked(path, ownedFile(ctx, path, STATE_ERROR, { privateMode: true }), MAX_IDENTITY, STATE_ERROR));
+}
+
+const dataOf = target => target.kind === 'rc2' ? 1 : target.manifest.data;
+const migrationFile = name => /^\.?(?:format-|state\..*migration)/iu.test(name);
+
+export function assertLiveFormat(ctx, target) {
+  must(JSON.parse(readState(ctx))?.format === dataOf(target) && !readdirSync(ctx.root).some(migrationFile), FORMAT_ERROR);
+}
+
 // 中断恢复时旧程序或 plist 可能已被暂存，不能执行旧 CLI。先独立核对停服和文件登记。
-export async function assertRecoveryIdle(ctx) {
+export async function assertRecoveryIdle(ctx, record) {
   validatePaths(ctx);
   ownedDirectory(ctx, ctx.productRoot, { privateMode: true });
   ownedDirectory(ctx, ctx.root, { privateMode: true });
   must(!(await launchJob(ctx, true)).loaded, STOP_ERROR);
   await confirmNoWriters(ctx, { kind: 'managed' });
-  stoppedFiles(ctx);
-  inactiveState(readState(ctx));
+  must(!(await launchJob(ctx)).loaded && !stat(ctx.serviceLock), STOP_ERROR);
+  must(identity(ctx) === record.identity, CHANGE_ERROR);
+  const bytes = readState(ctx);
+  stoppedFiles(ctx, bytes);
+  inactiveState(bytes, record.priorData);
 }
 
-function stoppedFiles(ctx) {
+function checkReceipt(ctx, bytes, record, names) {
+  must(record && names.includes(RECEIPT) && identity(ctx) === record.identity, RESIDUE);
+  const path = join(ctx.root, RECEIPT);
+  const receipt = JSON.parse(readChecked(path, ownedFile(ctx, path, RESIDUE, { privateMode: true }), MAX_RESERVATION, RESIDUE));
+  const { operationId } = record;
+  const source = JSON.parse(bytes).format === 1;
+  must(receipt?.schema === 1 && Object.keys(receipt).length === 6 && receipt.kind === 'channel' &&
+    receipt.operationId === operationId && receipt.identity === record.identity &&
+    [receipt.source, receipt.target].every(hash => typeof hash === 'string' && /^[a-f0-9]{64}$/u.test(hash)) &&
+    sha256(bytes) === (source ? receipt.source : receipt.target), RESIDUE);
+  for (const name of names) {
+    if (name === RECEIPT) continue;
+    must(source && name === `.format-2-${operationId}.tmp`, RESIDUE);
+    must(ownedFile(ctx, join(ctx.root, name), RESIDUE, { privateMode: true }).size <= MAX_STATE, RESIDUE);
+  }
+  const backup = join(ctx.root, `state.before-format-2-${operationId}.json`);
+  if (!source || names.length > 1 || stat(backup)) {
+    must(sha256(readChecked(backup, ownedFile(ctx, backup, RESIDUE, { privateMode: true }), MAX_STATE, RESIDUE)) === receipt.source, RESIDUE);
+  }
+}
+
+function stoppedFiles(ctx, bytes, migrating) {
   must(!stat(join(ctx.root, 'air.sock')), STOP_ERROR);
   const lock = ownedFile(ctx, join(ctx.root, 'lock.db'), '既有 Host 登记锁缺失或无效', { privateMode: true });
   // 离线 status 会尝试打开既有锁；不允许借核对创建锁或触发 SQLite 日志恢复。
-  must(!readdirSync(ctx.root).some(name => /^lock\.db-(?:journal|wal|shm)$/u.test(name) ||
-    /^\.(?:state|identity)\.json\..+\.tmp$/u.test(name)), '存在残留登记写入文件，无法确认停稳');
+  const entries = readdirSync(ctx.root);
+  const names = entries.filter(name => migrationFile(name) || /^lock\.db-/iu.test(name) || /\.tmp$/iu.test(name));
+  if (JSON.parse(bytes).format === 1) {
+    must(entries.every(name => !/^state\.before-format-2-/iu.test(name) || (migrating && names.includes(RECEIPT) &&
+      name === `state.before-format-2-${migrating.operationId}.json`)), RESIDUE);
+  }
+  if (names.length) checkReceipt(ctx, bytes, migrating, names);
   return lock;
 }
 
@@ -452,9 +546,10 @@ function readState(ctx) {
   return readChecked(path, ownedFile(ctx, path, STATE_ERROR, { privateMode: true }), MAX_STATE, STATE_ERROR);
 }
 
-function inactiveState(bytes) {
+function inactiveState(bytes, data, migrating) {
   const state = JSON.parse(bytes);
-  must(state?.format === 1 && typeof state.deviceId === 'string' && state.deviceId.length > 0 &&
+  must([1, 2].includes(data) && (state?.format === data || migrating && state?.format === 1), FORMAT_ERROR);
+  must(typeof state.deviceId === 'string' && state.deviceId.length > 0 &&
     Number.isSafeInteger(state.aclRevision) && state.aclRevision >= 0 &&
     [state.slots, state.owners, state.projects, state.operations].every(Array.isArray), STATE_ERROR);
   must(state.slots.every(slot => INACTIVE.has(slot?.state) && slot.workerGroup === undefined &&
@@ -463,23 +558,24 @@ function inactiveState(bytes) {
   return state;
 }
 
-async function checkOfflineState(ctx, prior) {
-  const lock = stoppedFiles(ctx);
+async function checkOfflineState(ctx, prior, migrating) {
   const bytes = readState(ctx);
-  const state = inactiveState(bytes);
+  const lock = stoppedFiles(ctx, bytes, migrating);
+  const state = inactiveState(bytes, dataOf(prior), migrating);
   // 中断的请求仍可留在幂等台账；只拒绝实际或无法排除的写入者，不要求所有请求已结算。
   let status;
   try {
     status = JSON.parse(await ctx.run(prior.node, ['--no-warnings', prior.entry, 'status',
       '--data-dir', ctx.root, '--agent-dir', ctx.agent]));
   } catch { throw new HostReleaseError(STATE_ERROR); }
+  must(status?.state_format === state.format || (dataOf(prior) === 1 && !Object.hasOwn(status, 'state_format')), FORMAT_ERROR);
   must(status?.host_running === false && status.relay_online === false && status.acl_revision === state.aclRevision &&
     status.registered_slots === state.slots.length && status.active_workers === 0 && status.unknown_slots === 0, STATE_ERROR);
   return { bytes, lock };
 }
 
 // 旧入口、程序、plist 仍在原位时调用；离线 status 必须由该安装自己的 CLI 执行。
-export async function assertStopped(ctx, prior) {
+export async function assertStopped(ctx, prior, migrating) {
   try {
     const latest = await inspectTarget(ctx);
     must(latest.loaded !== true, STOP_ERROR);
@@ -487,9 +583,12 @@ export async function assertStopped(ctx, prior) {
       latest.command === prior.command && isDeepStrictEqual(latest.manifest, prior.manifest))), CHANGE_ERROR);
     await confirmNoWriters(ctx, prior);
     if (prior.kind !== 'new') {
-      const { bytes, lock } = await checkOfflineState(ctx, prior);
+      const original = identity(ctx);
+      if (migrating) must(migrating.phase === 'starting' && migrating.priorData === 1 && migrating.identity === original &&
+        prior.kind === 'managed' && prior.manifest.data === 2 && isDeepStrictEqual(migrating.manifest, prior.manifest), CHANGE_ERROR);
+      const { bytes, lock } = await checkOfflineState(ctx, prior, migrating);
       await confirmNoWriters(ctx, prior);
-      must(readState(ctx) === bytes && sameFile(lock, stoppedFiles(ctx)), CHANGE_ERROR);
+      must(identity(ctx) === original && readState(ctx) === bytes && sameFile(lock, stoppedFiles(ctx, bytes, migrating)), CHANGE_ERROR);
     }
     must(!(await launchJob(ctx)).loaded && !stat(ctx.serviceLock), STOP_ERROR);
     if (prior.kind === 'new') must(!stat(ctx.productRoot) && !stat(ctx.plist), CHANGE_ERROR);

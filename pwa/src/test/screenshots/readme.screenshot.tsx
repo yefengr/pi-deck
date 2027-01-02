@@ -193,7 +193,7 @@ async function capture(lang: Lang, width: number, height: number, appearance: Ap
     device_id: DEVICE,
     online: true,
     control_runtime_id: "11111111-1111-4111-8111-111111111111",
-    control_version: 2, session_version: 2, host_build: 0,
+    control_version: 3, session_version: 3, host_build: 0,
     endpoints: [
       { endpoint_id: SHOP, runtime_instance_id: "runtime-shop", metadata: { name: copy[lang].shopName, working: false } },
       { endpoint_id: API, runtime_instance_id: "runtime-api", metadata: { name: copy[lang].apiName, working: true } },
@@ -203,12 +203,12 @@ async function capture(lang: Lang, width: number, height: number, appearance: Ap
   const channel = harness.channels[0]!;
   await vi.waitFor(() => expect(channel.frames.some((frame) => frame.type === "session_hello")).toBe(true));
   channel.emit({
-    protocol_version: 2, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: lastFrameId(channel.frames, "session_hello"),
+    protocol_version: 3, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: lastFrameId(channel.frames, "session_hello"),
     session_id: SESSION, leaf_id: LEAF, self_sender_ref: SENDER, head_seq: 9,
   });
   await vi.waitFor(() => expect(channel.frames.some((frame) => frame.type === "session_sync")).toBe(true));
   channel.emit({
-    protocol_version: 2, type: "session_history_chunk", target_channel_id: channel.channelId, in_reply_to: lastFrameId(channel.frames, "session_sync"),
+    protocol_version: 3, type: "session_history_chunk", target_channel_id: channel.channelId, in_reply_to: lastFrameId(channel.frames, "session_sync"),
     session_id: SESSION, leaf_id: LEAF, chunk_index: 0, events: conversation(lang, Date.now() - 6 * 60 * 1000), fragments: [], final_chunk: true, eos: true,
   });
   await vi.waitFor(() => expect(document.body.textContent).toContain(copy[lang].finalMarker), { timeout: 10_000 });

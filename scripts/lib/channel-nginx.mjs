@@ -80,6 +80,12 @@ export function channelNginx(relayIds) {
     # 只开放固定入口，允许它们跟随挂载卷内的 current 指针。
 ${shell.join('\n\n')}
 
+    location ^~ /_air_media/ {
+        access_log off;
+        add_header Cache-Control "no-store" always;
+        return 404;
+    }
+
     location = ${PUSH_SCOPE.slice(0, -1)} { return 404; }
     location ^~ ${PUSH_SCOPE} { return 404; }
 

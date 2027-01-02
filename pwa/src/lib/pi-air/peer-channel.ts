@@ -3,6 +3,7 @@ import type { OwnerRoute, RouteToOwner } from "@pi-air/protocol/outer";
 import { decodeUtf8, encodeBase64 } from "./encoding";
 import { decodeServerFrameV2, encodeClientFrameV2 } from "./protocol-v2";
 import type { ClientFrame, ServerFrame } from "./protocol-v2/frames";
+import type { SendUpload, UploadHeader } from "./file-route";
 import type { RelayClient } from "./relay-client";
 
 export type EndpointRouteIdentity = { deviceId: string; endpointId: string; runtimeInstanceId: string };
@@ -12,7 +13,7 @@ export interface PeerChannelOptions {
   endpoint: EndpointRouteIdentity;
   channelId?: string;
   onFrame?: (frame: ServerFrame) => void;
-  canSend?: (frame: ClientFrame) => boolean;
+  canSend?: (frame: ClientFrame | UploadHeader) => boolean;
   onMalformed?: (reason: string) => void;
 }
 
@@ -64,6 +65,15 @@ export class PeerChannel {
       return false;
     }
   }
+  readonly sendUpload: SendUpload = (header, bytes, callbacks) => {
+    const endpoint = this.endpoint;
+    if (header.channel_id !== this.channel) return false;
+    return this.options.relay.sendFile({
+      route: { type: "route", op: "upload", purpose: "session", traffic_class: "bulk", device_id: endpoint.deviceId,
+        route_id: makeUuid(), target: { kind: "session", endpoint_id: endpoint.endpointId, runtime_instance_id: endpoint.runtimeInstanceId } },
+      header, bytes,
+    }, callbacks, () => !this.hasClosed && this.options.canSend?.(header) !== false);
+  };
   close(): void {
     if (this.hasClosed) return;
     this.hasClosed = true;

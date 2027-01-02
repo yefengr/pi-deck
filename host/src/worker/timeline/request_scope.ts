@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from '@pi-air/protocol/session';
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ServerFrame } from "@pi-air/protocol/session";
 
@@ -28,7 +29,7 @@ export class TimelineRequestScope {
 
   resetFrame(channelId: string, reason: InvalidReason | 'conflict'): ServerFrame {
     return {
-      protocol_version: 2,
+      protocol_version: WIRE_SESSION_VERSION,
       type: "reset",
       target_channel_id: channelId,
       session_id: this.sessionManager.getSessionId(),

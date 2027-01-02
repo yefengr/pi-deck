@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { FILE_AUTO_IMAGE_BYTES, type ClientFrame, type FilePreview, type PublishedFileDescriptor } from "@pi-air/protocol/session";
@@ -39,20 +39,31 @@ function stubVisibility() {
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-async function harness(files: PublishedFileDescriptor[]) {
+async function harness(files: PublishedFileDescriptor[], cacheBytes?: number) {
   const visible = stubVisibility();
-  const controller = new FileTransferController();
+  const controller = new FileTransferController({ cacheBytes });
+  let showSource!: (show: boolean) => void;
+  let sourceVisible = true;
+  const canShowSource = () => sourceVisible;
   const frames: ClientFrame[] = [];
   const scope = { deviceId: "device", endpointId: "endpoint", sessionId: "session", channelId: "channel", selfSenderRef: "owner" };
-  controller.connect(scope, frame => { frames.push(frame); });
+  let data = new Uint8Array();
+  let release = Promise.withResolvers<void>();
+  controller.connect(scope, frame => { frames.push(frame); }, undefined, async (_id, offset, length) => {
+    if (offset) await release.promise;
+    return data.slice(offset, offset + length);
+  });
   const opens = () => frames.filter(frame => frame.type === "file_open");
   const cardState = (file: PublishedFileDescriptor) => controller.snapshot().files.get(file.publication_id);
   const pin = vi.spyOn(controller, "pin");
   const unpin = vi.spyOn(controller, "unpin");
-  const view = () => publishedFilesView(controller, controller.snapshot(), true);
+  const view = () => publishedFilesView(controller, controller.snapshot(), true, undefined, undefined, canShowSource);
   function Cards() {
     const state = useSyncExternalStore(controller.subscribe, controller.snapshot);
-    const facade = publishedFilesView(controller, state, true);
+    const [, setVisible] = useState(true);
+    showSource = show => flushSync(() => { sourceVisible = show; setVisible(show); });
+    const facade = publishedFilesView(controller, state, true, undefined, undefined, canShowSource);
+    if (!sourceVisible) return <h2>Other conversation</h2>;
     return <PublishedFilesProvider value={facade}>{files.map(file => <div key={file.publication_id} data-testid={file.publication_id}>
       <PublishedFile file={file} live onRead={source => { void facade.open(source, "view"); }} />
     </div>)}</PublishedFilesProvider>;
@@ -63,23 +74,26 @@ async function harness(files: PublishedFileDescriptor[]) {
     await expect.poll(() => opens().at(-1)?.publication_id).toBe(file.publication_id);
     const request = opens().at(-1)!;
     expect(controller.receive({
-      protocol_version: 2, type: "file_opened", in_reply_to: request.id, target_channel_id: scope.channelId,
+      protocol_version: 3, type: "file_opened", in_reply_to: request.id, target_channel_id: scope.channelId,
       session_id: scope.sessionId, publication_id: file.publication_id, transfer_id: request.id,
+      file_version: "f".repeat(64), resume_anchor: crypto.randomUUID(),
       file_name: fileName, mime_type: mimeType, byte_length: file.byte_length, preview,
     })).toBe(true);
-    await expect.poll(() => frames.some(frame => frame.type === "file_read" && frame.transfer_id === request.id)).toBe(true);
+    await expect.poll(() => frames.some(frame => frame.type === "file_digest" && frame.transfer_id === request.id)).toBe(true);
   };
-  const chunkFromHost = async (data: string, final: boolean, original = data) => {
-    const request = frames.filter(frame => frame.type === "file_read").at(-1)!;
-    const hash = final ? [...new Uint8Array(await crypto.subtle.digest("SHA-256", Uint8Array.from(original, char => char.charCodeAt(0))))].map(byte => byte.toString(16).padStart(2, "0")).join("") : "";
+  const chunkFromHost = async (original: string, final: boolean) => {
+    const request = frames.filter(frame => frame.type === "file_digest").at(-1)!;
+    data = Uint8Array.from(original, char => char.charCodeAt(0));
+    release = Promise.withResolvers<void>();
+    if (final) release.resolve();
+    const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", data))].map(byte => byte.toString(16).padStart(2, "0")).join("");
     expect(controller.receive({
-      protocol_version: 2, type: "file_chunk", in_reply_to: request.id, target_channel_id: scope.channelId,
-      session_id: scope.sessionId, transfer_id: request.transfer_id, offset: request.offset, data_base64: btoa(data),
-      ...(final ? { final: true as const, total_bytes: request.offset + data.length, sha256: hash } : { final: false as const }),
+      protocol_version: 3, type: "file_digest_result", in_reply_to: request.id, target_channel_id: scope.channelId,
+      session_id: scope.sessionId, transfer_id: request.transfer_id, file_version: "f".repeat(64), byte_length: data.length, sha256: hash,
     })).toBe(true);
   };
   const cleanup = async () => { await screen.unmount(); controller.dispose(); };
-  return { visible, opens, view, card, pin, unpin, cardState, openFromHost, chunkFromHost, cleanup };
+  return { screen, visible, opens, view, card, pin, unpin, cardState, openFromHost, chunkFromHost, showSource, resume: () => release.resolve(), cleanup };
 }
 
 test("visible small images auto-fetch one at a time; known large images stay manual and even visible thumbnails are evictable", async () => {
@@ -108,7 +122,8 @@ test("visible small images auto-fetch one at a time; known large images stay man
 });
 
 test("another explicit transfer blocks unready downloads but not ready links; same-file download outlives reader close and serves complete bytes", async () => {
-  const first = note("first");
+  const original = "hello".repeat(128 * 1024);
+  const first = { ...note("first"), byte_length: original.length };
   const blocked = note("blocked");
   const ready = note("ready");
   const h = await harness([first, blocked, ready]);
@@ -129,7 +144,7 @@ test("another explicit transfer blocks unready downloads but not ready links; sa
     h.view().cancel(first.publication_id, "reader");
     expect(h.view().activeIntent).toBe("download");
     await h.openFromHost(first, { kind: "none" }, "actual.zip", "application/zip");
-    await h.chunkFromHost("he", false);
+    await h.chunkFromHost(original, false);
     await expect.element(h.card(first).getByRole("status")).toHaveTextContent("40%");
     const track = h.card(first).element().querySelector<HTMLElement>(".pwa-published-progress-track")!;
     const bar = track.firstElementChild as HTMLElement;
@@ -147,12 +162,81 @@ test("another explicit transfer blocks unready downloads but not ready links; sa
     await expect.element(h.card(first).getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
     expect(h.card(first).getByRole("button", { name: "View", exact: true }).query()).toBeNull();
     expect(save).not.toHaveBeenCalled();
-    await h.chunkFromHost("llo", true, "hello");
+    h.resume();
     await expect.poll(() => save.mock.calls.length).toBe(1);
     const anchor = save.mock.contexts[0] as HTMLAnchorElement;
     expect(anchor.download).toBe("actual.zip");
-    expect(await (await fetch(anchor.href)).text()).toBe("hello");
+    expect(await (await fetch(anchor.href)).text()).toBe(original);
+    h.showSource(false);
+    h.showSource(true);
+    await expect.element(h.card(first).getByRole("link", { name: "Save file", exact: true })).toHaveAttribute("href", anchor.href);
+    expect(save).toHaveBeenCalledTimes(1);
     expect(h.opens().map(request => request.publication_id)).toEqual(["ready", "first"]);
+  } finally { await h.cleanup(); }
+});
+
+test("a temporary original completed away is saved and explicitly released only from the original card", async () => {
+  const file = { ...note("background", "background.zip"), mime_type: "application/zip" };
+  const h = await harness([file], 0);
+  const automaticSave = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  try {
+    await h.card(file).getByRole("button", { name: "Download", exact: true }).click();
+    await h.openFromHost(file, { kind: "none" });
+    h.showSource(false);
+    await h.chunkFromHost("hello", true);
+    await expect.poll(() => h.cardState(file)?.stage).toBe("save_ready");
+    expect(h.cardState(file)?.result?.temporary).toBe(true);
+    await expect.element(h.screen.getByRole("heading", { name: "Other conversation" })).toBeVisible();
+    expect(h.screen.getByRole("link", { name: "Save file" }).query()).toBeNull();
+    expect(automaticSave).not.toHaveBeenCalled();
+
+    h.showSource(true);
+    const save = h.card(file).getByRole("link", { name: "Save file", exact: true });
+    await expect.element(save).toHaveAttribute("download", file.file_name);
+    const anchor = save.element() as HTMLAnchorElement;
+    const url = anchor.href;
+    expect(await (await fetch(url)).text()).toBe("hello");
+    anchor.addEventListener("click", event => event.preventDefault(), { once: true });
+    await save.click();
+    await expect.poll(() => h.cardState(file)?.stage).toBe("handed_off");
+    expect(await (await fetch(url)).text()).toBe("hello");
+    expect(h.opens()).toHaveLength(1);
+    expect(automaticSave).not.toHaveBeenCalled();
+
+    const release = h.card(file).getByRole("button", { name: "File saved — release temporary copy" });
+    await expect.element(release).toBeVisible();
+    await release.click();
+    await expect.poll(() => h.cardState(file)?.phase).toBe("idle");
+    await expect.poll(async () => await fetch(url).then(() => true, () => false)).toBe(false);
+    expect(save.query()).toBeNull();
+    expect(release.query()).toBeNull();
+    await expect.element(h.card(file).getByRole("button", { name: "Download", exact: true })).toBeVisible();
+    expect(h.opens()).toHaveLength(1);
+  } finally { await h.cleanup(); }
+});
+
+test("returning to the original card allows canceling a transfer already in progress", async () => {
+  const original = "hello".repeat(128 * 1024);
+  const file = { ...note("cancel"), byte_length: original.length };
+  const h = await harness([file]);
+  const automaticSave = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  try {
+    await h.card(file).getByRole("button", { name: "Download", exact: true }).click();
+    await h.openFromHost(file, { kind: "none" });
+    await h.chunkFromHost(original, false);
+    await expect.element(h.card(file).getByRole("status")).toHaveTextContent("40%");
+    h.showSource(false);
+    expect(h.cardState(file)?.phase).toBe("reading");
+    h.showSource(true);
+    const cancel = h.card(file).getByRole("button", { name: "Cancel", exact: true });
+    await expect.element(cancel).toBeVisible();
+    await cancel.click();
+    h.resume();
+    await expect.poll(() => h.cardState(file)?.error).toBe("cancelled");
+    expect(cancel.query()).toBeNull();
+    expect(h.card(file).getByRole("link", { name: "Save file" }).query()).toBeNull();
+    expect(automaticSave).not.toHaveBeenCalled();
+    expect(h.opens()).toHaveLength(1);
   } finally { await h.cleanup(); }
 });
 

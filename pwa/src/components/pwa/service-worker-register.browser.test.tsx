@@ -7,9 +7,9 @@ import { PwaAppShell, PwaRuntimeNoticeSlot } from "./pwa-app-shell";
 import { PwaUiProvider } from "./pwa-ui-provider";
 import { ServiceWorkerNotice, ServiceWorkerRegister } from "./service-worker-register";
 
-const { refreshPwaApp } = vi.hoisted(() => ({ refreshPwaApp: vi.fn() }));
+const { refreshPwaApp } = vi.hoisted(() => ({ refreshPwaApp: vi.fn(() => new Promise(() => {})) }));
 
-vi.mock("@/lib/pwa/service-worker-update", () => ({ refreshPwaApp }));
+vi.mock("@/lib/pwa/update-guard", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/pwa/update-guard")>(), refreshPwaApp }));
 
 function NoticeHarness({ onDismiss = () => {} }: { onDismiss?: () => void }) {
   const [visible, setVisible] = useState(true);
@@ -104,7 +104,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   vi.clearAllMocks();
-  refreshPwaApp.mockReset();
+  refreshPwaApp.mockReset().mockImplementation(() => new Promise(() => {}));
   restoreServiceWorkerApi();
   sessionStorage.removeItem(DEV_SW_CLEANUP_KEY);
   await page.viewport(1280, 900);
@@ -295,7 +295,7 @@ productionTest("keeps an existing update request while its Toast moves from the 
     await expect.poll(() => document.querySelector<HTMLElement>(".pwa-toast-fallback-root .pwa-operation-notification")).not.toBeNull();
     await refresh.click();
     expect(refreshPwaApp).toHaveBeenCalledOnce();
-    expect(refreshPwaApp).toHaveBeenCalledWith(registration);
+    expect(refreshPwaApp).toHaveBeenCalledWith({ expectedWaiting: registration.waiting, guard: expect.objectContaining({ isSafe: expect.any(Function) }) });
     await expect.element(screen.getByRole("button", { name: "Updating" })).toBeDisabled();
 
     await screen.getByRole("button", { name: "Show workspace slot" }).click();

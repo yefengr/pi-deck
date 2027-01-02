@@ -100,7 +100,7 @@ export class ExtensionPeerSimulator {
     const channelId = envelope.sourceChannelId;
     if (frame.type === "session_hello") {
       this.send(channelId, {
-        protocol_version: 2,
+        protocol_version: 3,
         type: "session_ready",
         target_channel_id: channelId,
         in_reply_to: frame.id,
@@ -158,7 +158,7 @@ export class ExtensionPeerSimulator {
   }
 
   emitEvent(event: TimelineEvent): void {
-    this.broadcast({ protocol_version: 2, type: "timeline_event", session_id: event.session_id, leaf_id: event.leaf_id, event });
+    this.broadcast({ protocol_version: 3, type: "timeline_event", session_id: event.session_id, leaf_id: event.leaf_id, event });
   }
 
   emitPartial(partial: TimelinePartial): void {
@@ -171,7 +171,7 @@ export class ExtensionPeerSimulator {
     for (let offset = 0, index = 0; offset < bytes.length; offset += chunkSize, index += 1) {
       const end = Math.min(offset + chunkSize, bytes.length);
       chunks.push({
-        protocol_version: 2,
+        protocol_version: 3,
         type: "timeline_event_fragment",
         session_id: event.session_id,
         leaf_id: event.leaf_id,
@@ -189,7 +189,7 @@ export class ExtensionPeerSimulator {
     this.leafValue = nextLeaf;
     for (const channelId of this.relay.channels()) {
       this.send(channelId, {
-        protocol_version: 2,
+        protocol_version: 3,
         type: "reset",
         target_channel_id: channelId,
         session_id: this.sessionId,
@@ -203,7 +203,7 @@ export class ExtensionPeerSimulator {
     const { channelId, request, messageId, groupId } = pending;
     this.sendStatus(channelId, request, "accepted", messageId, groupId);
     const started: Extract<ServerFrame, { type: "user_message_started" }> = {
-      protocol_version: 2,
+      protocol_version: 3,
       type: "user_message_started",
       target_channel_id: channelId,
       in_reply_to: request.id,
@@ -241,7 +241,7 @@ export class ExtensionPeerSimulator {
 
   private sendStatus(channelId: string, request: Extract<ClientFrame, { type: "user_message" }>, status: "received" | "accepted" | "committed" | "unknown_delivery", messageId?: string, groupId?: string): void {
     const frame = {
-      protocol_version: 2 as const,
+      protocol_version: 3 as const,
       type: "user_message_status" as const,
       target_channel_id: channelId,
       in_reply_to: request.id,
@@ -260,7 +260,7 @@ export class ExtensionPeerSimulator {
     const first = this.history.slice(0, Math.max(1, Math.ceil(this.history.length / 2)));
     const second = this.history.slice(first.length);
     const base = (index: number, events: TimelineEvent[]) => ({
-      protocol_version: 2 as const,
+      protocol_version: 3 as const,
       type: "session_history_chunk" as const,
       target_channel_id: channelId,
       in_reply_to: requestId,
@@ -304,7 +304,7 @@ export class PwaHarnessClient {
   }
 
   hello(): void {
-    this.sendFrame({ protocol_version: 2, type: "session_hello", id: `HELLO-${this.channelId}`, channel_id: this.channelId });
+    this.sendFrame({ protocol_version: 3, type: "session_hello", id: `HELLO-${this.channelId}`, channel_id: this.channelId });
   }
 
   sendUser(text: string, deliver = true): ReturnType<TimelineRuntime["sendUser"]> {
@@ -325,7 +325,7 @@ export class PwaHarnessClient {
     const scope = this.requireScope();
     const requestId = `SYNC-${this.channelId}`;
     this.historyAssembler = new HistoryWindowAssembler(requestId, { session_id: scope.sessionId, leaf_id: scope.leafId });
-    this.sendFrame({ protocol_version: 2, type: "session_sync", id: requestId, channel_id: this.channelId, session_id: scope.sessionId, leaf_id: scope.leafId, before: null, limit: 50 });
+    this.sendFrame({ protocol_version: 3, type: "session_sync", id: requestId, channel_id: this.channelId, session_id: scope.sessionId, leaf_id: scope.leafId, before: null, limit: 50 });
     return requestId;
   }
 
@@ -485,10 +485,10 @@ test("routes two channel hello/direct responses separately and broadcasts owner 
   const scopeBefore = second.runtime.currentScope;
   const itemsBefore = second.currentItems();
   const directFrames: ServerFrame[] = [
-    { protocol_version: 2, type: "user_message_status", target_channel_id: "C1", in_reply_to: "REQ", session_id: "SESSION", leaf_id: "G1", client_request_id: "OTHER", status: "received" },
-    { protocol_version: 2, type: "session_ready", target_channel_id: "C1", in_reply_to: "HELLO-C1", session_id: "SESSION", leaf_id: "G99", head_seq: 0, self_sender_ref: "sender-C1" },
-    { protocol_version: 2, type: "session_history_chunk", target_channel_id: "C1", in_reply_to: "SYNC-C1", session_id: "SESSION", leaf_id: "G1", chunk_index: 0, events: [userEvent("WRONG")], fragments: [], final_chunk: true, eos: true },
-    { protocol_version: 2, type: "reset", target_channel_id: "C1", session_id: "SESSION", leaf_id: "G2", reason: "branch_changed" },
+    { protocol_version: 3, type: "user_message_status", target_channel_id: "C1", in_reply_to: "REQ", session_id: "SESSION", leaf_id: "G1", client_request_id: "OTHER", status: "received" },
+    { protocol_version: 3, type: "session_ready", target_channel_id: "C1", in_reply_to: "HELLO-C1", session_id: "SESSION", leaf_id: "G99", head_seq: 0, self_sender_ref: "sender-C1" },
+    { protocol_version: 3, type: "session_history_chunk", target_channel_id: "C1", in_reply_to: "SYNC-C1", session_id: "SESSION", leaf_id: "G1", chunk_index: 0, events: [userEvent("WRONG")], fragments: [], final_chunk: true, eos: true },
+    { protocol_version: 3, type: "reset", target_channel_id: "C1", session_id: "SESSION", leaf_id: "G2", reason: "branch_changed" },
   ];
   for (const frame of directFrames) expect(second.receiveRaw(JSON.stringify(frame))).toBe(true);
   expect(second.runtime.currentScope).toStrictEqual(scopeBefore);
@@ -547,7 +547,7 @@ test("advances ordinary branch tips without a reset on every connected PWA", () 
   const { simulator, first, second } = setup();
   first.hello();
   second.hello();
-  simulator.emitPartial({ protocol_version: 2, type: "timeline_partial", session_id: "SESSION", leaf_id: "MARKER", group_id: "GROUP-PI", partial_id: "PI-ENTRY:assistant:0", kind: "assistant", status: "delta", delta: "stream" });
+  simulator.emitPartial({ protocol_version: 3, type: "timeline_partial", session_id: "SESSION", leaf_id: "MARKER", group_id: "GROUP-PI", partial_id: "PI-ENTRY:assistant:0", kind: "assistant", status: "delta", delta: "stream" });
   simulator.emitEvent({ ...assistantEvent("PI-ENTRY", "MESSAGE", 1), group_id: "GROUP-PI" });
   for (const client of [first, second]) {
     expect(client.runtime.currentScope?.leafId).toBe("MESSAGE");
@@ -562,7 +562,7 @@ test("reset clears transient scope and partial fragments, rejects old generation
   first.hello();
   const pending = first.sendUser("will reset", false);
   expect(pending).toBeTruthy();
-  simulator.emitPartial({ protocol_version: 2, type: "timeline_partial", session_id: "SESSION", leaf_id: "G1", group_id: "GROUP", partial_id: "OLD-PARTIAL:assistant:0", kind: "assistant", status: "running", delta: "old" });
+  simulator.emitPartial({ protocol_version: 3, type: "timeline_partial", session_id: "SESSION", leaf_id: "G1", group_id: "GROUP", partial_id: "OLD-PARTIAL:assistant:0", kind: "assistant", status: "running", delta: "old" });
   simulator.emitFragmentedEvent(assistantEvent("OLD-PARTIAL", "G1", 5), 8, 1);
   expect(first.currentItems().some((item) => item.kind === "partial")).toBe(true);
   simulator.resetBranch("G2");
@@ -583,7 +583,7 @@ test("reset clears transient scope and partial fragments, rejects old generation
 test("rejects unknown frames and preserves steer as an explicit v2 input", () => {
   const { simulator, first } = setup();
   first.hello();
-  expect(first.receiveRaw(JSON.stringify({ protocol_version: 2, type: "unknown" }))).toBe(false);
+  expect(first.receiveRaw(JSON.stringify({ protocol_version: 3, type: "unknown" }))).toBe(false);
   const sent = first.sendSteer("steer me", "GROUP-PI");
   expect(simulator.userFrames.at(-1)?.group_id).toBe("GROUP-PI");
   expect(sent).toBeTruthy();
@@ -599,9 +599,9 @@ test("converges broadcast thinking and tool partials to formal events on every P
   const { simulator, first, second } = setup();
   first.hello();
   second.hello();
-  simulator.emitPartial({ protocol_version: 2, type: "timeline_partial", session_id: "SESSION", leaf_id: "G1", group_id: "ASSISTANT-GROUP", partial_id: "ASSISTANT-EVENT:thinking:0", kind: "thinking", status: "delta", delta: "reasoning" });
-  simulator.emitPartial({ protocol_version: 2, type: "timeline_partial", session_id: "SESSION", leaf_id: "G1", group_id: "ASSISTANT-GROUP", partial_id: "ASSISTANT-EVENT:assistant:1", kind: "assistant", status: "delta", delta: "answer" });
-  simulator.emitPartial({ protocol_version: 2, type: "timeline_partial", session_id: "SESSION", leaf_id: "G1", group_id: "TOOL-GROUP", partial_id: "TOOL", kind: "tool", status: "running", tool_call_id: "TOOL-CALL", tool: "Read", args: { path: "/tmp/example" } });
+  simulator.emitPartial({ protocol_version: 3, type: "timeline_partial", session_id: "SESSION", leaf_id: "G1", group_id: "ASSISTANT-GROUP", partial_id: "ASSISTANT-EVENT:thinking:0", kind: "thinking", status: "delta", delta: "reasoning" });
+  simulator.emitPartial({ protocol_version: 3, type: "timeline_partial", session_id: "SESSION", leaf_id: "G1", group_id: "ASSISTANT-GROUP", partial_id: "ASSISTANT-EVENT:assistant:1", kind: "assistant", status: "delta", delta: "answer" });
+  simulator.emitPartial({ protocol_version: 3, type: "timeline_partial", session_id: "SESSION", leaf_id: "G1", group_id: "TOOL-GROUP", partial_id: "TOOL", kind: "tool", status: "running", tool_call_id: "TOOL-CALL", tool: "Read", args: { path: "/tmp/example" } });
   expect(first.currentItems().filter((item) => item.kind === "partial").length).toBe(3);
   expect(second.currentItems().filter((item) => item.kind === "partial").length).toBe(3);
 

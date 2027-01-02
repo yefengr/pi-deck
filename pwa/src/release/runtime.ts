@@ -1,12 +1,14 @@
 import type { ReleaseCatalog, ReleaseChannel } from "@pi-air/protocol/release";
 import type { Selection } from "./store-record";
+import type { AppUpdateSafety } from "./worker-update-protocol";
 
 export type ReleaseRuntime = {
   selection: Selection;
   offline: boolean;
   catalog: ReleaseCatalog | null;
   check(): Promise<ReleaseCatalog>;
-  select(channel: ReleaseChannel, version: string): Promise<void>;
+  guardedSelect?: true;
+  select(channel: ReleaseChannel, version: string, safety?: AppUpdateSafety): Promise<void>;
 };
 
 declare global {

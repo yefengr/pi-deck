@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from "@pi-air/protocol/session";
 import { MAX_FRAGMENT_BYTES, MAX_TOOL_DETAILS_BYTES, MAX_TOOL_PREVIEW_BYTES, TOOL_DETAIL_KEEPALIVE_MS, toolDetailsContentSchema, canonicalBase64ByteLength, type ServerFrame, type ToolDetailsContent, type ToolRef } from "@pi-air/protocol/session";
 import { ControlClientError } from "../control/control-client";
 import { decodeBase64 } from "../pi-air/encoding";
@@ -55,13 +56,13 @@ export class ToolDetailsController {
     } catch { /* 可回收缓存故障不影响远端阅读。 */ }
     if (this.selection !== current) return;
     if (!connection) { this.publish({ phase: "error", error: "offline" }); return; }
-    const request: ToolResourceRequest = { protocol_version: 2, type: "tool_details_open", id: current.id, channel_id: connection.channelId, session_id: connection.sessionId, leaf_id: connection.leafId, group_id: target.groupId, tool_ref: target.toolRef };
+    const request: ToolResourceRequest = { protocol_version: WIRE_SESSION_VERSION, type: "tool_details_open", id: current.id, channel_id: connection.channelId, session_id: connection.sessionId, leaf_id: connection.leafId, group_id: target.groupId, tool_ref: target.toolRef };
     current.accepted = this.send(current, request);
     if (!await current.accepted || this.selection !== current || current.ended) return;
     current.timer = setInterval(() => {
       if (this.selection !== current || current.ended || current.pingPending) return;
       current.pingPending = true;
-      void this.send(current, { protocol_version: 2, type: "ping", id: `${current.id}:${this.makeId()}`, channel_id: connection.channelId, session_id: connection.sessionId, leaf_id: connection.leafId })
+      void this.send(current, { protocol_version: WIRE_SESSION_VERSION, type: "ping", id: `${current.id}:${this.makeId()}`, channel_id: connection.channelId, session_id: connection.sessionId, leaf_id: connection.leafId })
         .then(() => { current.pingPending = false; });
     }, TOOL_DETAIL_KEEPALIVE_MS);
   }
@@ -92,7 +93,7 @@ export class ToolDetailsController {
   }
   private close(current: Selection): void {
     const connection = current.connection;
-    if (connection && current.accepted) void this.send(current, { protocol_version: 2, type: "tool_details_close", id: `${current.id}:${this.makeId()}`,
+    if (connection && current.accepted) void this.send(current, { protocol_version: WIRE_SESSION_VERSION, type: "tool_details_close", id: `${current.id}:${this.makeId()}`,
       channel_id: connection.channelId, session_id: connection.sessionId, leaf_id: connection.leafId, subscription_id: current.id });
   }
   private fail(current: Selection, error: ToolDetailsState["error"], retryable = false): void {

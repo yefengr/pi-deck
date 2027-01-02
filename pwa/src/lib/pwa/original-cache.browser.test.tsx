@@ -1,12 +1,15 @@
-import { FILE_MAX_BYTES } from "@pi-air/protocol/session";
+import { FILE_PREVIEW_MAX_BYTES } from "@pi-air/protocol/session";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { clearPwaData, getPwaDatabase, makePwaDeviceId, openPwaDatabase, removePwaDeviceData } from "./db";
 import { readOriginal, touchOriginal, writeOriginal, type OriginalFile, type OriginalScope } from "./original-cache";
+import { loadOriginal, originalKey } from "./transfer-original";
 
 const scope: OriginalScope = {
   deviceId: "originals/device", pairedAt: "2026-12-01T00:00:00.000Z", endpointId: "endpoint", sessionId: "session", selfSenderRef: "owner",
 };
 const key = JSON.stringify(["attachment", "att-1"]);
+const publication = { publication_id: "audio", tool_call_id: "publish", file_name: "delivered.bin", mime_type: "application/octet-stream", byte_length: 5 };
+const publicationKey = originalKey(publication);
 const byteBudget = 256 * 1024 * 1024;
 const entryBudget = 256;
 
@@ -24,11 +27,10 @@ async function original(content: string, version?: string): Promise<OriginalFile
 function holdNextHash() {
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const digest = crypto.subtle.digest.bind(crypto.subtle);
-  vi.spyOn(crypto.subtle, "digest").mockImplementationOnce(async (...args) => {
+  const post = Worker.prototype.postMessage;
+  vi.spyOn(Worker.prototype, "postMessage").mockImplementationOnce(function (this: Worker, message: unknown) {
     entered.resolve();
-    await release.promise;
-    return digest(...args);
+    void release.promise.then(() => post.call(this, message));
   });
   return { entered: entered.promise, release: release.resolve };
 }
@@ -50,6 +52,69 @@ test("tracks the first valid unversioned original across concurrent writes", asy
   expect(await winner?.blob.text()).toBe(await keptInput?.blob.text());
   expect(await writeOriginal(scope, key, await original("later"))).toMatchObject({ sha256: winner?.sha256 });
   expect(await getPwaDatabase().originalBlobs.count()).toBe(1);
+});
+
+test.each(["audio/mpeg", "audio/wav", "audio/mp4"])("reloads the first verified publication original as %s", async (mime_type) => {
+  const file = { ...await original("first"), mime_type, preview: { kind: "audio" } as const };
+  const later = { ...await original("later"), mime_type: "text/plain" };
+  expect(await writeOriginal(scope, publicationKey, file)).toMatchObject({ sha256: file.sha256 });
+  expect(await writeOriginal(scope, publicationKey, later)).toMatchObject({ sha256: file.sha256, mime_type, preview: { kind: "audio" } });
+  const loaded = await loadOriginal(scope, publication);
+  expect(loaded).toMatchObject({ sha256: file.sha256, mime_type, preview: { kind: "audio" } });
+  expect(await loaded?.blob.text()).toBe("first");
+});
+
+test("does not give an older download-only original eligibility based on candidate or Blob MIME", async () => {
+  const verified = await original("first");
+  const plain = { ...verified, mime_type: "audio/wav", preview: { kind: "none" } as const,
+    blob: verified.blob.slice(0, verified.byte_length, "audio/wav") };
+  await writeOriginal(scope, publicationKey, plain);
+  expect(await writeOriginal(scope, publicationKey, { ...plain, preview: { kind: "audio" } })).toMatchObject({ preview: { kind: "none" } });
+  expect(await loadOriginal(scope, { ...publication, mime_type: "audio/wav" })).toMatchObject({ preview: { kind: "none" } });
+});
+
+test.each([
+  [key, "audio/mpeg"],
+  [originalKey({ reference: { event_id: "event", block_index: 0, offset: 0 } }), "audio/wav"],
+  [JSON.stringify(["publication", "audio", "extra"]), "audio/mp4"],
+  [publicationKey, "audio/x-wav"],
+  [publicationKey, "Audio/mpeg"],
+  [publicationKey, "audio/mp4; codecs=mp4a"],
+  [publicationKey, "video/mp4"],
+])("rejects audio metadata on both cache writes and reads: %s / %s", async (sourceKey, mime_type) => {
+  const db = getPwaDatabase();
+  const file = await original("valid bytes");
+  const preview = { kind: "audio" } as const;
+  expect(await writeOriginal(scope, sourceKey, { ...file, mime_type, preview })).toBeUndefined();
+  expect(await db.originalBlobs.count()).toBe(0);
+  expect(await writeOriginal(scope, sourceKey, file)).toBeDefined();
+  const [id] = await db.originals.toCollection().primaryKeys();
+  await db.originals.update(id!, { mime_type, preview });
+  expect(await readOriginal(scope, sourceKey)).toBeUndefined();
+  expect(await db.originals.count()).toBe(0);
+  expect(await db.originalBlobs.count()).toBe(0);
+});
+
+test("only persists publication audio originals up to 50 MiB inclusive", async () => {
+  const db = getPwaDatabase();
+  const block = new Uint8Array(1024 * 1024);
+  const blob = new Blob(Array.from({ length: FILE_PREVIEW_MAX_BYTES / block.length }, () => block));
+  const digest = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+  const sha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  const exact: OriginalFile = { blob, sha256, byte_length: blob.size, preview: { kind: "audio" }, mime_type: "audio/mpeg", file_name: "boundary.mp3" };
+  const over = { ...exact, blob: new Blob([blob, new Uint8Array(1)]), byte_length: blob.size + 1 };
+  expect(await writeOriginal(scope, publicationKey, over)).toBeUndefined();
+  expect(await db.originals.count()).toBe(0);
+  expect(await writeOriginal(scope, publicationKey, exact)).toBeDefined();
+  expect(await readOriginal(scope, publicationKey)).toMatchObject({ byte_length: FILE_PREVIEW_MAX_BYTES, sha256 });
+  const [id] = await db.originals.toCollection().primaryKeys();
+  await db.originals.update(id!, { byte_length: over.byte_length });
+  await db.originalBlobs.update(id!, { blob: over.blob });
+  const workerRequest = vi.spyOn(Worker.prototype, "postMessage");
+  expect(await readOriginal(scope, publicationKey)).toBeUndefined();
+  expect(workerRequest).not.toHaveBeenCalled();
+  expect(await db.originals.count()).toBe(0);
+  expect(await db.originalBlobs.count()).toBe(0);
 });
 
 test("isolates device, endpoint, session, owner, pairing and source key", async () => {
@@ -167,9 +232,9 @@ test("also evicts on summed byte length independently of the entry limit", async
   const db = getPwaDatabase();
   const { blob, ...metadata } = await original("small");
   // 直接模拟已用配额，不为测试预算实际分配 256 MiB 原件。
-  const rows = Array.from({ length: Math.ceil(byteBudget / FILE_MAX_BYTES) }, (_, index) => ({
+  const rows = Array.from({ length: Math.ceil(byteBudget / FILE_PREVIEW_MAX_BYTES) }, (_, index) => ({
     ...metadata, id: `budget-${index}`, deviceId: scope.deviceId, usedAt: index, revision: `${index}`,
-    byte_length: Math.min(FILE_MAX_BYTES, byteBudget - index * FILE_MAX_BYTES),
+    byte_length: Math.min(FILE_PREVIEW_MAX_BYTES, byteBudget - index * FILE_PREVIEW_MAX_BYTES),
   }));
   await db.originals.bulkPut(rows);
   await db.originalBlobs.bulkPut(rows.map(({ id, deviceId }) => ({ id, deviceId, blob })));

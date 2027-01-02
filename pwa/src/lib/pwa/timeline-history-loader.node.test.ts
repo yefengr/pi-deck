@@ -55,7 +55,7 @@ function historyFrame(requestId: string, events = numberedEvents()): HistoryChun
   const firstSequence = events[0]?.event_seq ?? 1;
   const eos = firstSequence === 1;
   return {
-    protocol_version: 2,
+    protocol_version: 3,
     type: "session_history_chunk",
     target_channel_id: scope.channelId,
     in_reply_to: requestId,
@@ -164,13 +164,13 @@ test("history recovery renews the idle timeout within the shared deadline and co
   await flushMicrotasks();
   await vi.advanceTimersByTimeAsync(2_000);
   harness.loader.receive({
-    protocol_version: 2, type: "session_history_chunk", target_channel_id: scope.channelId,
+    protocol_version: 3, type: "session_history_chunk", target_channel_id: scope.channelId,
     in_reply_to: "request-1", session_id: scope.sessionId, leaf_id: scope.leafId,
     chunk_index: 0, events: numberedEvents(1, 40), fragments: [], final_chunk: false,
   });
   await vi.advanceTimersByTimeAsync(2_000);
   harness.loader.receive({
-    protocol_version: 2, type: "session_history_chunk", target_channel_id: scope.channelId,
+    protocol_version: 3, type: "session_history_chunk", target_channel_id: scope.channelId,
     in_reply_to: "request-1", session_id: scope.sessionId, leaf_id: scope.leafId,
     chunk_index: 1, events: numberedEvents(41, 40), fragments: [], final_chunk: true, eos: true,
   });
@@ -284,7 +284,7 @@ test("live recovery times out across continuations and resumes only verified res
 
 function pendingChunk(index = 0): HistoryChunkFrame {
   return {
-    protocol_version: 2, type: "session_history_chunk", target_channel_id: scope.channelId,
+    protocol_version: 3, type: "session_history_chunk", target_channel_id: scope.channelId,
     in_reply_to: "request-1", session_id: scope.sessionId, leaf_id: scope.leafId,
     chunk_index: index, events: [], fragments: [], final_chunk: false,
   };
@@ -367,7 +367,7 @@ test.each(["dispose", "synchronous completion", "synchronous failure"] as const)
   vi.useFakeTimers();
   const harness = createHarness(mode === "dispose" ? {} : { send: frame => {
     if (mode === "synchronous completion") loader.receive(historyFrame(frame.id));
-    else loader.receive({ protocol_version: 2, type: "protocol_error", in_reply_to: frame.id, code: "internal_error", message: "failed" });
+    else loader.receive({ protocol_version: 3, type: "protocol_error", in_reply_to: frame.id, code: "internal_error", message: "failed" });
     return true;
   } });
   const loader = harness.loader;
@@ -513,7 +513,7 @@ test("keeps the earlier-history boundary when a reconnect range fails", async ()
   const request = sessionSyncFrames(harness.sent)[0];
   expect(request).toBeDefined();
   expect(harness.loader.receive({
-    protocol_version: 2,
+    protocol_version: 3,
     type: "protocol_error",
     target_channel_id: scope.channelId,
     in_reply_to: request.id,
@@ -626,7 +626,7 @@ test("returns null for an event id request that fails, times out, or is out of r
 
   const failed = harness.loader.fetchEventId(10);
   await flushMicrotasks();
-  harness.loader.receive({ protocol_version: 2, type: "protocol_error", target_channel_id: scope.channelId, in_reply_to: "request-1", code: "internal_error", message: "History unavailable" });
+  harness.loader.receive({ protocol_version: 3, type: "protocol_error", target_channel_id: scope.channelId, in_reply_to: "request-1", code: "internal_error", message: "History unavailable" });
   expect(await failed).toBeNull();
 
   const timedOut = harness.loader.fetchEventId(10);
@@ -669,7 +669,7 @@ test("sends each history request with the current leaf and accepts only response
 });
 
 function upgradeRequired(requestId: string): ServerFrame {
-  return { protocol_version: 2, type: "protocol_error", target_channel_id: scope.channelId, in_reply_to: requestId, code: "protocol_upgrade_required", message: "Protocol v2 is required" };
+  return { protocol_version: 3, type: "protocol_error", target_channel_id: scope.channelId, in_reply_to: requestId, code: "protocol_upgrade_required", message: "Protocol v2 is required" };
 }
 
 test("loads a 160-event page in one request", async () => {
@@ -712,7 +712,7 @@ test("other errors and a repeated upgrade refusal still fail the page without re
   const other = createHarness({ headSeq: 200 });
   const failed = other.loader.loadEarlier();
   await flushMicrotasks();
-  other.loader.receive({ protocol_version: 2, type: "protocol_error", target_channel_id: scope.channelId, in_reply_to: "request-1", code: "invalid_cursor", message: "bad cursor" });
+  other.loader.receive({ protocol_version: 3, type: "protocol_error", target_channel_id: scope.channelId, in_reply_to: "request-1", code: "invalid_cursor", message: "bad cursor" });
   expect(await failed).toBe(false);
   expect(sessionSyncFrames(other.sent)).toHaveLength(1);
   expect(other.onError).toHaveBeenCalledWith("bad cursor");

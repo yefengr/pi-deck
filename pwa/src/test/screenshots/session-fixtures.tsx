@@ -88,7 +88,8 @@ const STATUS: SessionStatus = {
 // 沿用 README 截图的传输替身：PwaApp、IndexedDB 和各界面状态走正式代码，所有回包都留在浏览器内。
 type Listener = (value: unknown) => void;
 type DemoRelay = { state: string; subscribed: boolean; requests: ControlRequest[]; completeApiRun: () => void; emit: (event: string, value: unknown) => void; close: () => void };
-type DemoChannel = { channelId: string; endpointId: string; frames: ClientFrame[]; closed: boolean; emit: (value: ServerFrame) => void; syncHistory?: SequencedTimelineEvent[] };
+type DemoFrame = ClientFrame | import("@/lib/pi-air/file-route").UploadHeader;
+type DemoChannel = { channelId: string; endpointId: string; frames: DemoFrame[]; closed: boolean; emit: (value: ServerFrame) => void; syncHistory?: SequencedTimelineEvent[] };
 const harness = vi.hoisted(() => ({
   relays: [] as DemoRelay[], channels: [] as DemoChannel[], acceptReconnect: true,
   modelOutcome: "ready" as "ready" | "loading" | "error",
@@ -229,7 +230,14 @@ vi.mock("@/lib/pi-air/peer-channel", () => ({
   PeerChannel: class implements DemoChannel {
     readonly channelId: string;
     readonly endpointId: string;
-    readonly frames: ClientFrame[] = [];
+    readonly frames: DemoFrame[] = [];
+    readonly sendUpload: import("@/lib/pi-air/file-route").SendUpload = (header, bytes, callbacks) => {
+      if (this.closed || header.length !== bytes.byteLength) return false;
+      this.frames.push(header);
+      callbacks.sent();
+      callbacks.admitted("accepted");
+      return true;
+    };
     syncHistory?: SequencedTimelineEvent[];
     closed = false;
     private readonly settings: DemoSettings = { model: harness.providers?.model ?? MODELS[0], thinking: "medium" };
@@ -260,7 +268,7 @@ vi.mock("@/lib/pi-air/peer-channel", () => ({
 }));
 
 function replyHeader(frame: ClientFrame) {
-  return { protocol_version: 2 as const, target_channel_id: frame.channel_id, in_reply_to: frame.id };
+  return { protocol_version: 3 as const, target_channel_id: frame.channel_id, in_reply_to: frame.id };
 }
 
 function demoReply(frame: ClientFrame, settings: DemoSettings, syncHistory?: SequencedTimelineEvent[], modelOutcome = harness.modelOutcome): ServerFrame | undefined {
@@ -410,7 +418,7 @@ export function messageWithdrawConversation() {
 export function emitLoginReply(channel: DemoChannel, eventSeq: number, text: string) {
   const scope = { session_id: SESSION, leaf_id: LEAF };
   const eventId = `login-output-${eventSeq}`;
-  channel.emit({ protocol_version: 2, type: "timeline_event", ...scope, event: {
+  channel.emit({ protocol_version: 3, type: "timeline_event", ...scope, event: {
     ...scope, kind: "assistant", event_seq: eventSeq, event_id: eventId, group_id: eventId,
     timestamp: DEMO_BASE_MS + 10 * MINUTE, status: "complete", blocks: [{ type: "text", text }],
   } });
@@ -553,7 +561,7 @@ export async function mountSessionWorkspace(layout: SceneLayout, options: Sessio
 
 export function emitDiscovery(relay: DemoRelay) {
   const shop = harness.shopRuntimeId ? { ...SHOP, runtime_instance_id: harness.shopRuntimeId } : SHOP;
-  const frame: ControlFrame = { type: "device_state", device_id: DEVICE, control_runtime_id: CONTROL, online: true, control_version: CONTROL_VERSION, session_version: 2, host_build: 0, endpoints: [shop, API] };
+  const frame: ControlFrame = { type: "device_state", device_id: DEVICE, control_runtime_id: CONTROL, online: true, control_version: CONTROL_VERSION, session_version: 3, host_build: 0, endpoints: [shop, API] };
   relay.emit("control", frame);
 }
 
@@ -595,7 +603,7 @@ export async function replaceDefaultRuntime(relay: DemoRelay) {
 export function replaceDefaultSession(channel: DemoChannel, nextSessionId?: string) {
   const count = harness.channels.length;
   harness.replacedSessionId = nextSessionId;
-  channel.emit({ protocol_version: 2, type: "bye", session_id: SESSION, leaf_id: LEAF, reason: "session_replaced" });
+  channel.emit({ protocol_version: 3, type: "bye", session_id: SESSION, leaf_id: LEAF, reason: "session_replaced" });
   return waitForChannel(SHOP, count + 1);
 }
 
@@ -612,8 +620,8 @@ export async function pickSession(endpoint: typeof SHOP) {
   return waitForChannel(endpoint, count + 1);
 }
 
-export async function request<T extends ClientFrame["type"]>(channel: DemoChannel, type: T) {
-  const latest = () => channel.frames.findLast((frame): frame is Extract<ClientFrame, { type: T }> => frame.type === type);
+export async function request<T extends DemoFrame["type"]>(channel: DemoChannel, type: T) {
+  const latest = () => channel.frames.findLast((frame): frame is Extract<DemoFrame, { type: T }> => frame.type === type);
   await vi.waitFor(() => expect(latest()).toBeDefined());
   return latest()!;
 }
@@ -637,7 +645,7 @@ export async function rejectHeldModelSwitch(channel: DemoChannel, change: Extrac
 export async function ready(channel: DemoChannel, events: SequencedTimelineEvent[] = channel.syncHistory ?? [], sessionId = SESSION) {
   const hello = await request(channel, "session_hello");
   const leaf_id = events.length ? LEAF : null;
-  const envelope = { protocol_version: 2 as const, target_channel_id: channel.channelId, session_id: sessionId, leaf_id };
+  const envelope = { protocol_version: 3 as const, target_channel_id: channel.channelId, session_id: sessionId, leaf_id };
   const name = harness.unnamed && sessionId === SESSION ? undefined : SLOTS.find((slot) => slot.session_id === sessionId)?.session_name;
   channel.emit({ ...envelope, type: "session_ready", in_reply_to: hello.id, head_seq: events.at(-1)?.event_seq ?? 0, self_sender_ref: SENDER, tool_details: 1,
     background_active: false, ...(sessionId === API_SESSION && { group_id: "reply-turn" }),
@@ -654,7 +662,7 @@ export async function readyReadingWindow(channel: DemoChannel) {
     DEMO_BASE_MS + index * MINUTE, index === READING_TURN_COUNT - 2 ? READING_LATEST_QUESTION : `第 ${index + 2} 组验证`,
     index === READING_TURN_COUNT - 2 ? READING_LATEST_REPLY : "已核对刷新后的登录状态。", true, (index + 1) * 3)).flat()];
   const hello = await request(channel, "session_hello");
-  channel.emit({ protocol_version: 2, type: "session_ready", target_channel_id: channel.channelId, session_id: SESSION,
+  channel.emit({ protocol_version: 3, type: "session_ready", target_channel_id: channel.channelId, session_id: SESSION,
     leaf_id: LEAF, in_reply_to: hello.id, head_seq: harness.readingHistory.at(-1)!.event_seq,
     self_sender_ref: SENDER, tool_details: 1, background_active: false });
   await expect.element(page.getByRole("button", { name: "Pi 命令", exact: true })).toBeEnabled();
@@ -668,12 +676,12 @@ export function simulateEarlierHistory(channel: DemoChannel, response: "failed" 
 }
 
 export function emitStreaming(channel: DemoChannel) {
-  channel.emit({ protocol_version: 2, type: "timeline_partial", session_id: API_SESSION, leaf_id: LEAF,
+  channel.emit({ protocol_version: 3, type: "timeline_partial", session_id: API_SESSION, leaf_id: LEAF,
     group_id: "reply-turn", partial_id: "orders-stream:assistant:0", kind: "assistant", status: "delta", delta: `${STREAM_MARKER}\n\n下一步比对重构前后的导出结果。` });
 }
 
 export function emitQueue(channel: DemoChannel) {
-  channel.emit({ protocol_version: 2, type: "queued_message_state", session_id: API_SESSION, leaf_id: LEAF, snapshot_id: "2", chunk_index: 0, final: true,
+  channel.emit({ protocol_version: 3, type: "queued_message_state", session_id: API_SESSION, leaf_id: LEAF, snapshot_id: "2", chunk_index: 0, final: true,
     items: [
       { id: "queue-one", attachment_count: 0, text: "顺便验证 10 万行数据的导出耗时。", sender_ref: SENDER, insertable: true, editable: true, created_at: DEMO_BASE_MS },
       { id: "queue-two", attachment_count: 2, text: "检查 CSV 单元格中的逗号与换行。", sender_ref: "other-terminal", insertable: false, editable: true, created_at: DEMO_BASE_MS + 1000 },
@@ -683,14 +691,14 @@ export function emitQueue(channel: DemoChannel) {
 
 export async function requestAttachmentBegin(channel: DemoChannel) {
   const status = await request(channel, "attachment_status_request");
-  const upload = { protocol_version: 2 as const, target_channel_id: channel.channelId, session_id: status.session_id, upload_scope: status.upload_scope, upload_id: status.upload_id };
+  const upload = { protocol_version: 3 as const, target_channel_id: channel.channelId, session_id: status.session_id, upload_scope: status.upload_scope, upload_id: status.upload_id };
   channel.emit({ ...upload, type: "attachment_error", in_reply_to: status.id, code: "not_found", retryable: false });
   return { upload, begin: await request(channel, "attachment_begin") };
 }
 
 export async function emitAutoRetry(channel: DemoChannel) {
   const subscription = await request(channel, "retry_subscribe");
-  channel.emit({ protocol_version: 2, type: "retry_state", target_channel_id: channel.channelId, session_id: subscription.session_id, subscription_id: subscription.id,
+  channel.emit({ protocol_version: 3, type: "retry_state", target_channel_id: channel.channelId, session_id: subscription.session_id, subscription_id: subscription.id,
     revision: 0, status: "waiting", retry_id: "demo-retry", attempt: 2, max_attempts: 3, remaining_ms: 30_000, can_cancel: true });
 }
 

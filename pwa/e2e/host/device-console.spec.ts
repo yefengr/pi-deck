@@ -35,7 +35,7 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包重连只查询、�
     await expect.poll(() => received("start_slot_result").some((frame) => frame?.status === "ok")).toBe(true);
     const starts = sent("start_slot");
     expect(starts).toHaveLength(1);
-    expect(starts[0]).toMatchObject({ control_version: 2, project_id: project.project_id });
+    expect(starts[0]).toMatchObject({ control_version: 3, project_id: project.project_id });
     await expect(nav.getByText(/待确认操作/)).toHaveCount(0);
     // 启动请求带完整工作树预算；用真实重连触发查账，不在 E2E 中等待整个启动预算。
     wire.disconnect();
@@ -47,7 +47,7 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包重连只查询、�
     const pendingRow = page.locator(".pwa-message-list .pwa-user-row").filter({ has: page.getByText(LOST_DRAFT, { exact: true }) });
     await expect(pendingRow.getByRole("article").getByText(LOST_DRAFT, { exact: true })).toBeVisible();
     await expect(pendingRow.getByRole("status").getByText("启动结果尚未确认", { exact: true })).toBeVisible();
-    expect(sent("get_operation_result")).toEqual([expect.objectContaining({ control_version: 2, target_request_id: starts[0]?.request_id })]);
+    expect(sent("get_operation_result")).toEqual([expect.objectContaining({ control_version: 3, target_request_id: starts[0]?.request_id })]);
     expect(sent("start_slot")).toHaveLength(1);
     expect(sent("session_hello")).toHaveLength(0);
     expect(sent("user_message")).toHaveLength(0);
@@ -654,7 +654,7 @@ for (const firstDelivery of ["模板", "附件"]) test(`同一 Relay 双 Host：
     });
     await firstMessageSend(page).click();
     await expect(page.locator(".pwa-message-list").getByText(secondText, { exact: true })).toBeVisible();
-    await expect(page.locator(".pwa-message-list button.pwa-attachment-card").filter({ hasText: fileName })).toBeVisible();
+    await expect(page.locator(".pwa-message-list .pwa-attachment-card button.pwa-attachment-open").filter({ hasText: fileName })).toBeVisible();
     await expect(page.getByTestId("chat-target-project")).toHaveCount(0);
     await expect(composer(page)).toHaveValue("");
     await expect(reply(page)).toBeVisible();
@@ -681,7 +681,7 @@ for (const firstDelivery of ["模板", "附件"]) test(`同一 Relay 双 Host：
     await expect(secondPreview).toHaveAttribute("aria-current", "true");
     await expect(heading).toBeVisible();
     const timeline = page.locator(".pwa-message-list");
-    const attachment = timeline.locator("button.pwa-attachment-card").filter({ hasText: fileName });
+    const attachment = timeline.locator(".pwa-attachment-card button.pwa-attachment-open").filter({ hasText: fileName });
     const firstComputer = page.getByRole("dialog").getByRole("button", { name: "air-browser-host 在线", exact: true });
     await computers.click();
     await firstComputer.click();

@@ -129,7 +129,7 @@ for (const layout of [DESKTOP, MOBILE] as const) {
     await mountSessionWorkspace(layout, { history: false, dark: layout === MOBILE });
     const channel = await defaultSession();
     await ready(channel, messageWithdrawConversation());
-    if (layout === MOBILE) channel.emit({ protocol_version: 2, type: "execution_state", session_id: SESSION, leaf_id: LEAF, group_id: "running-demo", background_active: false });
+    if (layout === MOBILE) channel.emit({ protocol_version: 3, type: "execution_state", session_id: SESSION, leaf_id: LEAF, group_id: "running-demo", background_active: false });
     const trigger = page.getByText(WITHDRAW_QUESTION, { exact: true });
     await expect.element(trigger).toBeVisible();
     const row = trigger.element().closest<HTMLElement>(".pwa-user-row")!;
@@ -147,7 +147,7 @@ for (const layout of [DESKTOP, MOBILE] as const) {
     if (layout === DESKTOP) {
       await captureScene("desktop-message-withdraw-confirm", { settleSelector: ".pwa-confirm-dialog" });
       // 桌面保留原有的空闲确认图，再模拟确认时任务已开始运行。
-      channel.emit({ protocol_version: 2, type: "execution_state", session_id: SESSION, leaf_id: LEAF, group_id: "running-demo", background_active: false });
+      channel.emit({ protocol_version: 3, type: "execution_state", session_id: SESSION, leaf_id: LEAF, group_id: "running-demo", background_active: false });
     } else {
       await expect.element(runningNotice).toBeVisible();
       await captureScene("mobile-message-withdraw-confirm", { settleSelector: ".pwa-confirm-dialog" });
@@ -155,7 +155,7 @@ for (const layout of [DESKTOP, MOBILE] as const) {
     await expect.element(runningNotice).toBeVisible();
     await confirm.click();
     const withdraw = await request(channel, "session_message_withdraw");
-    const reply = { protocol_version: 2, type: "action_ok", action: withdraw.type, in_reply_to: withdraw.id,
+    const reply = { protocol_version: 3, type: "action_ok", action: withdraw.type, in_reply_to: withdraw.id,
       target_channel_id: withdraw.channel_id, session_id: withdraw.session_id, message_id: withdraw.message_id } as const;
     channel.emit({ ...reply, phase: "accepted" });
     await expect.poll(() => document.querySelector(".pwa-confirm-dialog")).toBeNull();
@@ -256,7 +256,7 @@ sceneTest(MOBILE, "窄屏 Pi 端切换提示不挤出空态滚动", async () => 
   await captureScene("mobile-remote-empty-session");
 });
 
-const workspaceFrame = { protocol_version: 2, type: "workspace_switch", operation_id: "switch-demo", session_id: SESSION,
+const workspaceFrame = { protocol_version: 3, type: "workspace_switch", operation_id: "switch-demo", session_id: SESSION,
   leaf_id: LEAF, workspace_name: "login-fix", created: true } as const;
 for (const layout of [DESKTOP, MOBILE] as const) {
   sceneTest(layout, `${layout} 工作区切换时暂停发送，握手后交接草稿`, async () => {
@@ -754,7 +754,7 @@ for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "withdrawal p
   if (!request) throw new Error("未发送撤回请求");
   const text = "另外，保留导出的原始列顺序。";
   await input().fill(text);
-  const scope = { protocol_version: 2, session_id: API_SESSION, leaf_id: LEAF } as const;
+  const scope = { protocol_version: 3, session_id: API_SESSION, leaf_id: LEAF } as const;
   channel.emit({ ...scope, type: "queued_message_state", snapshot_id: "3", chunk_index: 0, final: true, items: [] });
   channel.emit({ ...scope, type: "queued_message_result", target_channel_id: channel.channelId,
     in_reply_to: request.id, target_id: request.target_id, status: "cancelled" });
@@ -782,11 +782,11 @@ for (const layout of [DESKTOP, MOBILE] as const) {
     await mountSessionWorkspace(layout, { dark: layout === MOBILE });
     const channel = await defaultSession();
     await ready(channel, backgroundConversation());
-    channel.emit({ type: "execution_state", protocol_version: 2, session_id: SESSION, leaf_id: LEAF, background_active: true });
+    channel.emit({ type: "execution_state", protocol_version: 3, session_id: SESSION, leaf_id: LEAF, background_active: true });
     await stopButton().click();
     const cancel = await request(channel, "cancel");
     expect(cancel).not.toHaveProperty("group_id");
-    channel.emit({ type: "cancelled", protocol_version: 2, target_channel_id: channel.channelId, in_reply_to: cancel.id });
+    channel.emit({ type: "cancelled", protocol_version: 3, target_channel_id: channel.channelId, in_reply_to: cancel.id });
     await expect.element(stopButton()).toBeEnabled();
     if (layout === MOBILE) await captureScene("mobile-background-stop");
     else await captureScene("desktop-background-stop");
@@ -799,7 +799,7 @@ async function openRunningProcess(layout: SceneLayout) {
   const channel = await pickSession(API);
   await ready(channel, orderConversation(), API_SESSION);
   await expect.element(page.getByText(RUN_MARKER, { exact: true })).toBeVisible();
-  const scope = { protocol_version: 2, type: "timeline_partial", session_id: API_SESSION, leaf_id: LEAF, group_id: "reply-turn" } as const;
+  const scope = { protocol_version: 3, type: "timeline_partial", session_id: API_SESSION, leaf_id: LEAF, group_id: "reply-turn" } as const;
   channel.emit({ ...scope, partial_id: "process-read", kind: "tool", tool_call_id: "process-read", tool: "read", status: "running", args: { path: "src/orders/export.ts" } });
   channel.emit({ ...scope, partial_id: "process-command", kind: "tool", tool_call_id: "process-command", tool: "bash", status: "running", args: { command: "pnpm test orders-export" } });
   await expect.poll(() => document.querySelector(".pwa-process-head")?.textContent).toContain("pnpm test orders-export");
@@ -1046,7 +1046,7 @@ async function showReloadProgress(layout: SceneLayout) {
   const menu = page.getByRole("region", { name: "Pi 命令", exact: true });
   await menu.getByRole("button", { name: /^\/reload/ }).click();
   const reload = await request(channel, "session_reload");
-  channel.emit({ protocol_version: 2, type: "action_ok", action: "session_reload", phase: "accepted", session_id: reload.session_id,
+  channel.emit({ protocol_version: 3, type: "action_ok", action: "session_reload", phase: "accepted", session_id: reload.session_id,
     in_reply_to: reload.id, target_channel_id: channel.channelId });
   await expect.element(page.getByText(/^正在重载/)).toBeVisible();
   await expect.element(input()).toHaveValue(draft);
@@ -1194,8 +1194,8 @@ for (const layout of [DESKTOP, MOBILE] as const) {
     await page.getByRole("button", { name: "发送消息", exact: true }).click();
     const { upload, begin } = await requestAttachmentBegin(channel);
     channel.emit({ ...upload, type: "attachment_state", in_reply_to: begin.id, received_bytes: 0, status: "receiving" });
-    const chunk = await request(channel, "attachment_chunk");
-    channel.emit({ ...upload, type: "attachment_state", in_reply_to: chunk.id, received_bytes: atob(chunk.data_base64).length, status: "receiving" });
+    const chunk = await request(channel, "upload");
+    channel.emit({ ...upload, type: "attachment_state", in_reply_to: chunk.id, received_bytes: chunk.offset + chunk.length, status: "receiving" });
     await expect.poll(() => Number(document.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow"))).toBeGreaterThan(0);
     if (layout === MOBILE) await captureScene("mobile-image-upload");
     else await captureScene("desktop-image-upload");
@@ -1219,8 +1219,8 @@ for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "previews att
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
   const { upload, begin } = await requestAttachmentBegin(channel);
   channel.emit({ ...upload, type: "attachment_state", in_reply_to: begin.id, received_bytes: 0, status: "receiving" });
-  const chunk = await request(channel, "attachment_chunk");
-  channel.emit({ ...upload, type: "attachment_state", in_reply_to: chunk.id, received_bytes: atob(chunk.data_base64).length, status: "receiving" });
+  const chunk = await request(channel, "upload");
+  channel.emit({ ...upload, type: "attachment_state", in_reply_to: chunk.id, received_bytes: chunk.offset + chunk.length, status: "receiving" });
   const progress = page.getByRole("progressbar");
   await expect.element(progress).toBeVisible();
   await expect.poll(() => {
@@ -1243,7 +1243,7 @@ for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "previews att
 for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "queue upload stays local until submitted", async () => {
   const { channel, relay } = await openLogin(layout);
   publishWorking(relay, SHOP, true);
-  channel.emit({ protocol_version: 2, type: "execution_state", session_id: SESSION, leaf_id: LEAF, group_id: "running-demo", background_active: false });
+  channel.emit({ protocol_version: 3, type: "execution_state", session_id: SESSION, leaf_id: LEAF, group_id: "running-demo", background_active: false });
   await expect.element(stopButton()).toBeEnabled();
   await expect.element(page.getByRole("button", { name: "添加附件", exact: true })).toBeEnabled();
   await input().fill("检查这份日志。");
@@ -1252,8 +1252,8 @@ for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "queue upload
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
   const { upload, begin } = await requestAttachmentBegin(channel);
   channel.emit({ ...upload, type: "attachment_state", in_reply_to: begin.id, received_bytes: 0, status: "receiving" });
-  const chunk = await request(channel, "attachment_chunk");
-  channel.emit({ ...upload, type: "attachment_state", in_reply_to: chunk.id, received_bytes: atob(chunk.data_base64).length, status: "receiving" });
+  const chunk = await request(channel, "upload");
+  channel.emit({ ...upload, type: "attachment_state", in_reply_to: chunk.id, received_bytes: chunk.offset + chunk.length, status: "receiving" });
   await input().fill("再看一下重试策略。");
   await expect.poll(() => Number(document.querySelector('.pwa-queued-messages [role="progressbar"]')?.getAttribute("aria-valuenow"))).toBeGreaterThan(0);
   expect(document.querySelector('.pwa-user-row [role="progressbar"]')).toBeNull();
@@ -1291,7 +1291,7 @@ sceneTest(DESKTOP, "distinguishes uncertain delivery from a rejected message", a
     await page.getByRole("button", { name: "发送消息", exact: true }).click();
     const sent = await request(channel, "user_message");
     expect(sent.text).toBe(text);
-    channel.emit({ protocol_version: 2, type: "user_message_status", target_channel_id: channel.channelId,
+    channel.emit({ protocol_version: 3, type: "user_message_status", target_channel_id: channel.channelId,
       in_reply_to: sent.id, session_id: sent.session_id, leaf_id: sent.leaf_id, client_request_id: sent.client_request_id, ...outcome });
   }
   await expect.element(page.getByRole("button", { name: "核对状态", exact: true })).toBeVisible();

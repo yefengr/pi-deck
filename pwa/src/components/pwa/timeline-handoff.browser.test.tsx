@@ -26,7 +26,7 @@ const initialEvent: TimelineEvent = {
   kind: "assistant", status: "complete", blocks: [{ type: "text", text: paragraphs("Earlier", 18) }],
 };
 function partial(delta: string): ServerFrame {
-  return { protocol_version: 2, type: "timeline_partial", session_id: HANDOFF_SCOPE.sessionId,
+  return { protocol_version: 3, type: "timeline_partial", session_id: HANDOFF_SCOPE.sessionId,
     leaf_id: HANDOFF_SCOPE.leafId, group_id: "handoff-turn", partial_id: "handoff-reply:assistant:0",
     kind: "assistant", status: "delta", delta };
 }
@@ -40,13 +40,13 @@ const queuedText = "The queued follow-up";
 function startQueue(h: HandoffHarness) {
   const runtime = h.timeline().runtimeRef.current;
   runtime.sendUser(queuedText, undefined, { clientRequestId: "queued-local", requestId: "queued-send" });
-  h.receive({ protocol_version: 2, type: "queued_message_state", session_id: HANDOFF_SCOPE.sessionId,
+  h.receive({ protocol_version: 3, type: "queued_message_state", session_id: HANDOFF_SCOPE.sessionId,
     leaf_id: runtime.currentScope!.leafId, snapshot_id: "1", chunk_index: 0, final: true,
     items: [{ id: "handoff-queued", client_request_id: "queued-local", text: queuedText,
       sender_ref: HANDOFF_SCOPE.selfSenderRef, editable: true, insertable: true, attachment_count: 0, created_at: 1 }] });
 }
 function drainQueue(h: HandoffHarness) {
-  const identity = { protocol_version: 2 as const, session_id: HANDOFF_SCOPE.sessionId, leaf_id: h.timeline().runtimeRef.current.currentScope!.leafId };
+  const identity = { protocol_version: 3 as const, session_id: HANDOFF_SCOPE.sessionId, leaf_id: h.timeline().runtimeRef.current.currentScope!.leafId };
   h.receive({ ...identity, type: "user_message_started", target_channel_id: HANDOFF_SCOPE.channelId, in_reply_to: "queued-send",
     message: { id: "queued-native-message", group_id: "next-turn", blocks: [{ type: "text", text: queuedText }],
       origin: "pwa", sender_ref: HANDOFF_SCOPE.selfSenderRef, delivery: "normal" } });

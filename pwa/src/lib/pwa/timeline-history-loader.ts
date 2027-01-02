@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from "@pi-air/protocol/session";
 import type { ClientFrame, ServerFrame } from "../pi-air/protocol-v2/frames";
 import { LEGACY_SESSION_SYNC_LIMIT, MAX_SESSION_SYNC_LIMIT, type TimelineEvent } from "../pi-air/protocol-v2/schema";
 import { HistoryBudgetExceeded, HistoryReadBudget } from "./history-read-budget";
@@ -421,7 +422,7 @@ export class TimelineHistoryLoader implements TimelineEarlierSource {
     page.request = request;
 
     const frame: Extract<ClientFrame, { type: "session_sync" }> = {
-      protocol_version: 2,
+      protocol_version: WIRE_SESSION_VERSION,
       type: "session_sync",
       id: request.id,
       channel_id: this.scope.channelId,

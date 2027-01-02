@@ -45,8 +45,9 @@ const requestRoundTrip = (request: ControlRequest) =>
 const responseRoundTrip = (response: ControlResponse) =>
   expect(decodeControlResponse(encodeControlResponse(response))).toEqual(response);
 
-test("Control 2 通知操作、广播和两种配对回执独立往返，Control 1 不兼容", () => {
-  expect(CONTROL_VERSION).toBe(2);
+test("Control 3 通知操作、广播和两种配对回执独立往返，旧版不兼容", () => {
+  expect(CONTROL_VERSION).toBe(3);
+  expect(() => decodeControlRequest(raw({ ...put, control_version: 2 }))).toThrow();
   for (const request of [put, { ...put, operation: { kind: "get" } }, { ...put, operation: { kind: "delete", ...mutate } },
     probe, active, { ...active, sequence: 3, active: false }, list, { ...list, cursor: record.slot_id },
     { ...list, slot_ids: [record.slot_id] }, read] satisfies ControlRequest[]) requestRoundTrip(request);

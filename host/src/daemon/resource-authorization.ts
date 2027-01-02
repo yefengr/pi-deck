@@ -8,7 +8,8 @@ import type { FileScope } from '../worker/files/reader.js';
 import type { TimelineRuntime } from '../worker/timeline/runtime.js';
 import type { DetailResult } from '../worker/timeline/tool_detail_source.js';
 import type { ControlContext } from './control.js';
-import { authorizeActiveBranch, authorizeHistory, type HistoryAuthorization } from './history-authorization.js';
+import { fileAccess } from './file-access.js';
+import { authorizeActiveBranch, authorizeFileBranch, authorizeHistory, type HistoryAuthorization } from './history-authorization.js';
 import { AirError, type Slot } from './store-types.js';
 import { LIVE_STATES } from './supervisor-journal.js';
 import { deferred } from './supervisor-process.js';
@@ -44,13 +45,19 @@ function releaseRead(): void {
 }
 
 export function resourceScope(ctx: ControlContext, owner: string, request: ResourceRequest, signal: AbortSignal): FileScope {
-  const { slot_id, session_id, channel_id, frame } = request;
+  const { session_id, channel_id, frame } = request;
   if (frame.channel_id !== channel_id || frame.session_id !== session_id || frame.id === request.request_id) throw stale();
+  return captureScope(ctx, owner, request, signal, frame.type.startsWith('file_'));
+}
+
+export function captureScope(ctx: ControlContext, owner: string,
+  { slot_id, session_id, channel_id }: Pick<ResourceRequest, 'slot_id' | 'session_id' | 'channel_id'>,
+  signal: AbortSignal, file: boolean): FileScope {
   const { deviceId, aclRevision, slots } = ctx.store.state;
   const slot = slots.find(item => item.slot_id === slot_id);
   if (!slot) throw new AirError('not_found');
   const scope = { ownerId: owner, deviceId, channelId: channel_id, sessionId: session_id, slotId: slot_id,
-    projectId: slot.project_id, aclRevision };
+    projectId: slot.project_id, aclRevision, ...(file && { fileGrant: fileAccess(ctx).grant(owner) }) };
   checkResourceScope(ctx, scope, signal);
   return scope;
 }
@@ -60,7 +67,8 @@ export function checkResourceScope(ctx: ControlContext, scope: FileScope, signal
   if (signal.aborted) throw stale();
   if (!ctx.accepting()) throw new AirError('shutting_down');
   const state = ctx.store.state;
-  if (state.deviceId !== scope.deviceId || state.aclRevision !== scope.aclRevision ||
+  const valid = scope.fileGrant === undefined ? state.aclRevision === scope.aclRevision : ctx.fileAccess?.valid(scope.ownerId, scope.fileGrant);
+  if (state.deviceId !== scope.deviceId || !valid ||
       !state.owners.some(owner => owner.publicKey === scope.ownerId)) throw new AirError('unauthorized');
   const slot = state.slots.find(entry => entry.slot_id === scope.slotId);
   if (!slot || slot.project_id !== scope.projectId || slot.session_id !== scope.sessionId) throw stale();
@@ -98,8 +106,9 @@ export class ResourceBranch<T> {
     const target = { slot_id, session_id, channel_id };
     const active = LIVE_STATES.has(slot.state);
     if (active && !slot.runtime_instance_id) throw stale();
-    const auth = active
-      ? authorizeActiveBranch(this.ctx, ownerId, target, this.signal, slot.runtime_instance_id!)
+    const auth = this.scope.fileGrant !== undefined
+      ? authorizeFileBranch(this.ctx, ownerId, target, this.signal, this.scope.fileGrant, active ? slot.runtime_instance_id : undefined)
+      : active ? authorizeActiveBranch(this.ctx, ownerId, target, this.signal, slot.runtime_instance_id!)
       : authorizeHistory(this.ctx, ownerId, target, this.signal);
     if (!auth.expected || (previous && !sameOriginal(previous, auth))) throw stale();
     return auth;

@@ -26,7 +26,7 @@ test('固定地址同样使用安装包实际 Host 构建号，只有源码包�
 });
 
 const cli = fileURLToPath(new URL('../dist/cli/main.js', import.meta.url));
-const manifest = { schema: 1, site: 'https://air.yefengr.cn', channel: 'preview', build: 7, data: 1, arch: process.arch, files: 'a'.repeat(64) };
+const manifest = { schema: 1, site: 'https://air.yefengr.cn', channel: 'preview', build: 7, data: 2, arch: process.arch, files: 'a'.repeat(64) };
 
 function fixture(t, isolated = true) {
   const home = mkdtempSync(join(realpathSync(tmpdir()), 'air-manifest-'));
@@ -49,7 +49,7 @@ test('显式受管清单严格校验字段、架构、生产来源、规范 loop
   w.put({ ...manifest, channel: 'stable', site: 'http://127.0.0.1:5000', build: Number.MAX_SAFE_INTEGER });
   assert.equal(w.read().site, 'http://127.0.0.1:5000');
   for (const fields of [
-    { schema: 2 }, { data: 2 }, { build: 0 }, { build: 1.5 }, { build: 2 ** 53 }, { channel: 'dev' },
+    { schema: 2 }, { data: 1 }, { data: 3 }, { build: 0 }, { build: 1.5 }, { build: 2 ** 53 }, { channel: 'dev' },
     { arch: process.arch === 'arm64' ? 'x64' : 'arm64' }, { files: 'A'.repeat(64) }, { files: undefined }, { relay: 'extra' },
     ...['http://127.0.0.1:80', 'http://127.0.0.1:5000/', 'http://127.1:5000', 'http://127.0.0.1:05000',
       'http://127.0.0.1:65536', 'http://localhost:5000', 'http://127.0.0.1:5000?query', 'http://127.0.0.1:5000\n',
@@ -125,6 +125,6 @@ test('受管参数作用域与 --relay 互斥，旧离线 status 不读取坏清
   writeFileSync(paths.managedManifest, 'bad manifest');
   const result = run('status', ...data);
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout), { relay_online: false, host_running: false, acl_revision: 0,
+  assert.deepEqual(JSON.parse(result.stdout), { relay_online: false, host_running: false, state_format: 2, acl_revision: 0,
     active_workers: 0, unknown_slots: 0, registered_slots: 0 });
 });

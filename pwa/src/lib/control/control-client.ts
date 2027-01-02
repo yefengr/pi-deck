@@ -35,10 +35,13 @@ import type {
 } from "@pi-air/protocol/control";
 import { identitySchema, tokenSchema, uuidSchema } from "@pi-air/protocol/outer";
 import type { OwnerRoute, RouteToOwner } from "@pi-air/protocol/outer";
+import { FileTransferError } from "../pwa/file-transfer-types";
+import { FileReads } from "./file-reads";
 import { ProviderQuotaSubscription, QuotaTransportDisconnected, type ProviderQuotaHandle } from "./provider-quota-subscription";
 
 /** 单次控制请求的等待上限；超时只表示结果未知，调用方应通过 operation ledger 查询。 */
 export const DEFAULT_CONTROL_TIMEOUT_MS = 15_000;
+export const FILE_DIGEST_TIMEOUT_MS = 90_000;
 // 与 Host 的正常退出链路配套：60 秒清理、5 秒受控终止余量和 5 秒空闲复核。
 const STOP_COMPLETION_TIMEOUT_MS = 60_000 + 5_000;
 const HANDOFF_TIMEOUT_MS = STOP_COMPLETION_TIMEOUT_MS + 5_000;
@@ -79,6 +82,8 @@ export interface ControlClientOptions {
   controlRuntimeId: string;
   /** 默认每次实例新建；显式传入仅供测试或同一标签内复用通道。 */
   channelId?: string;
+  /** 读取任务可在重建 ControlClient 时复用；不会改变其他控制请求的通道。 */
+  fileChannelId?: string;
   timeoutMs?: number;
   onPinsChanged?: () => void;
 }
@@ -186,6 +191,8 @@ export class ControlClient {
   private readonly deviceId: string;
   private readonly controlRuntimeId: string;
   private readonly channelIdValue: string;
+  private readonly reads?: FileReads;
+  readonly fileChannelId: string;
   private readonly onPinsChanged?: () => void;
   private readonly timeoutMs: number | undefined;
   private readonly pending = new Map<string, PendingRequest>();
@@ -205,10 +212,12 @@ export class ControlClient {
     this.controlRuntimeId = options.controlRuntimeId;
     this.channelIdValue =
       options.channelId === undefined ? newToken("channel") : assertToken(options.channelId, "channelId");
+    this.fileChannelId = options.fileChannelId === undefined ? this.channelIdValue : assertToken(options.fileChannelId, "fileChannelId");
     this.timeoutMs = options.timeoutMs;
     this.onPinsChanged = options.onPinsChanged;
     this.unsubscribeRoute = this.relay.on("route", (route) => this.handleRoute(route));
     this.unsubscribeState = this.relay.on("state", (state) => this.handleState(state));
+    this.reads = FileReads.create(this.relay, this.deviceId, this.controlRuntimeId);
   }
 
   get channelId(): string {
@@ -222,6 +231,7 @@ export class ControlClient {
     this.quotaSubscriptions.clear();
     for (const subscription of subscriptions) subscription.close();
     this.closed = true;
+    this.reads?.close();
     this.resourceListeners.clear();
     this.completionListeners.clear();
     this.unsubscribeRoute();
@@ -518,11 +528,21 @@ export class ControlClient {
   async sessionResource(slotId: string, sessionId: string, frame: SessionResourceRequest): Promise<SessionResourceFrame | undefined> {
     const response = await this.send({
       type: "session_resource", control_version: CONTROL_VERSION,
-      request_id: newToken("request"), channel_id: this.channelIdValue,
+      request_id: newToken("request"), channel_id: frame.type.startsWith("file_") ? this.fileChannelId : this.channelIdValue,
       slot_id: assertUuid(slotId, "slotId"), session_id: assertUuid(sessionId, "sessionId"), frame,
     }, "session_resource_result");
     if (response.status === "error") throw new ControlResponseError(response.error.code, "session_resource failed");
     return response.result.frame;
+  }
+
+  /** 一次二进制块请求；重试和重开由读取任务发起。 */
+  async sendFile(slotId: string, sessionId: string, transferId: string, offset: number, length: number, signal: AbortSignal): Promise<Uint8Array> {
+    if (this.closed || this.relay.state !== "open") throw new FileTransferError("disconnected");
+    if (!this.reads) throw new FileTransferError("unsupported");
+    if (![slotId, sessionId, this.controlRuntimeId].every(value => uuidSchema.safeParse(value).success)
+      || !identitySchema.safeParse(this.deviceId).success) throw new FileTransferError("invalid_message");
+    return this.reads.read({ type: "read", protocol_version: CONTROL_VERSION, id: newToken("read"),
+      channel_id: this.fileChannelId, slot_id: slotId, session_id: sessionId, transfer_id: transferId, offset, length }, signal);
   }
 
   /** 仅按认证路由和通道分流；调用方继续绑定槽位、会话与当前详情订阅。 */
@@ -628,7 +648,8 @@ export class ControlClient {
       throw new ControlClientError("invalid", "resource request exceeds the relay frame budget");
     }
 
-    const timeoutMs = this.timeoutMs ?? CONTROL_TIMEOUTS[request.type] ?? DEFAULT_CONTROL_TIMEOUT_MS;
+    const timeoutMs = request.type === "session_resource" && request.frame.type === "file_digest"
+      ? FILE_DIGEST_TIMEOUT_MS : this.timeoutMs ?? CONTROL_TIMEOUTS[request.type] ?? DEFAULT_CONTROL_TIMEOUT_MS;
     const abort = () => {
       const pending = this.pending.get(request.request_id);
       if (pending?.request !== request) return;
@@ -692,14 +713,13 @@ export class ControlClient {
       }
       return;
     }
-    if (response.target_channel_id !== this.channelIdValue) return;
     const pending = this.pending.get(response.in_reply_to);
     if (pending === undefined) return;
     if (response.type !== pending.expectedType) return;
     const expected = {
       device_id: this.deviceId,
       control_runtime_id: this.controlRuntimeId,
-      channel_id: this.channelIdValue,
+      channel_id: pending.request.channel_id,
       request_id: pending.request.request_id,
     };
     const actual = {
@@ -746,6 +766,7 @@ export class ControlClient {
       return;
     }
     // 传输离开 open 后，等待中的绑定已失去意义；不自动重发单次业务请求。
+    this.reads?.reset();
     this.failPending("stale", `relay left open state (${state})`);
     for (const subscription of this.quotaSubscriptions) subscription.disconnect();
   }

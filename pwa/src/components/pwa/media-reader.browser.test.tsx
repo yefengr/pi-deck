@@ -37,17 +37,22 @@ async function harness({ videoCached = true, accessStart = "online" }: { videoCa
   const files: PublishedFilesView = {
     scopeToken, canFetch: true, get active() { return !!active; }, get activeKey() { return active; },
     get activeIntent() { return active ? "download" : undefined; }, getState: id => state.get(id),
+    async download(file, consumer) {
+      if (!('publication_id' in file)) throw new Error('unexpected source');
+      calls.push(`download:${file.publication_id}:${consumer}`);
+      await files.open(file, 'download');
+    },
     async open(file, intent) {
       if (!("publication_id" in file)) return;
       const id = file.publication_id;
       calls.push(`open:${id}:${intent}`);
       if (intent === "download") {
         active = id;
-        state.set(id, { phase: "reading", receivedBytes: 5, byteLength: file.byte_length });
+        state.set(id, { phase: "reading", intent, receivedBytes: 5, byteLength: file.byte_length });
         refresh();
         const success = await new Promise<boolean>(resolve => { finishDownload = resolve; });
         active = undefined;
-        state.set(id, success ? videoReady : { phase: "error", error: "timeout", receivedBytes: 5 });
+        state.set(id, success ? { ...videoReady, intent, stage: 'handed_off' } : { phase: "error", intent, error: "timeout", receivedBytes: 5 });
         refresh();
       } else {
         state.set(id, { phase: "opening", receivedBytes: 0 });
@@ -128,7 +133,8 @@ test("download from a video cover stays owned by the card when a different page 
   expect(h.calls).not.toContain("cancel:b:card");
   h.finishDownload();
   await expect.element(h.screen.getByRole("button", { name: "Retry" })).toBeEnabled();
-  expect(save).toHaveBeenCalledOnce();
+  expect(h.calls.filter(call => call.startsWith('download:'))).toEqual(['download:b:card']);
+  expect(save).not.toHaveBeenCalled();
   expect(h.calls).not.toContain("open:c:view");
   await h.screen.getByRole("button", { name: "Retry" }).click();
   expect(h.calls).toContain("open:c:view");
@@ -146,8 +152,9 @@ test("retry after a failed video cover download saves the original, never reques
   await h.screen.getByRole("button", { name: "Retry", exact: true }).last().click();
   expect(h.calls.filter(call => call.startsWith("open"))).toEqual(["open:b:download", "open:b:download"]);
   h.finishDownload();
-  await expect.poll(() => save.mock.calls.length).toBe(1);
   await expect.element(h.screen.getByRole("button", { name: `Play video ${b.file_name}` })).toBeVisible();
+  expect(h.calls.filter(call => call.startsWith('download:'))).toEqual(['download:b:card', 'download:b:card']);
+  expect(save).not.toHaveBeenCalled();
   expect(play).not.toHaveBeenCalled();
 });
 

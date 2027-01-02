@@ -147,6 +147,7 @@ async function checkShell(client, root, generation, ref, waitForRoutes = false) 
   for (const path of [PUSH_SCOPE.slice(0, -1), PUSH_SCOPE, `${PUSH_SCOPE}probe/settings`]) {
     await client.get(path, { status: 404, maxBytes: 8192, waitStatus: waitForRoutes ? 200 : undefined });
   }
+  await client.get('/_air_media/v1/probe', { status: 404, maxBytes: 8192, cache: 'no-store', waitStatus: waitForRoutes ? 200 : undefined });
   if (!files.has(PUSH_SCRIPT)) {
     await client.get(`/${PUSH_SCRIPT}`, { status: 404, maxBytes: 8192, type: 'text/plain', cache: 'no-cache', scope: null });
   }

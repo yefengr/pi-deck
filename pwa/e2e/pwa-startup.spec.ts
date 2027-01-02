@@ -135,15 +135,16 @@ test("hands off a legacy same-origin worker without reusing its old environment 
       await registration.update();
     });
     await expect.poll(() => page.evaluate(async () => Boolean((await navigator.serviceWorker.getRegistration("/app"))?.waiting))).toBe(true);
-    await page.evaluate(async () => {
-      const registration = await navigator.serviceWorker.getRegistration("/app");
-      await new Promise<void>((resolve) => {
-        navigator.serviceWorker.addEventListener("controllerchange", () => resolve(), { once: true });
-        registration?.waiting?.postMessage({ type: "SKIP_WAITING" });
-      });
-    });
-    await expect.poll(() => page.evaluate(async () => (await navigator.serviceWorker.getRegistration("/app"))?.active?.state), { timeout: 15_000 }).toBe("activated");
+    // 断网后从更新提示发起交接，避免刷新时联网取回新 HTML 掩盖旧环境缓存。
+    await expect(page.getByText("Pi Air update ready", { exact: true })).toBeVisible();
     await context.setOffline(true);
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await expect(page.locator('meta[name="pi-air-default-relay-url"]')).toHaveAttribute("content", nextRelay);
+    await expect.poll(() => page.evaluate(async () => {
+      const registration = await navigator.serviceWorker.getRegistration("/app");
+      return registration?.active?.state === "activated" && !registration.waiting &&
+        registration.active === navigator.serviceWorker.controller;
+    })).toBe(true);
     await page.goto(`${preview.origin}/app/settings?after-upgrade=uncached`);
     await expect(page.locator('meta[name="pi-air-default-relay-url"]')).toHaveAttribute("content", nextRelay);
     await expect(page.getByRole("textbox", { name: "Relay URL" })).toHaveValue(nextRelay);

@@ -37,7 +37,7 @@ function beginRename() {
 }
 
 const READY = {
-  protocol_version: 2, type: "session_ready", target_channel_id: CHANNEL, in_reply_to: HELLO, session_id: TARGET.sessionId,
+  protocol_version: 3, type: "session_ready", target_channel_id: CHANNEL, in_reply_to: HELLO, session_id: TARGET.sessionId,
   leaf_id: LEAF, head_seq: 0, self_sender_ref: "user", tool_details: TOOL_DETAILS_CAPABILITY,
 } satisfies ServerFrame;
 
@@ -45,16 +45,16 @@ test("uses one temporary channel and the verified leaf, accepting only a matchin
   const { result, abort, receive, frames, routes, listeners } = beginRename();
   const checked = expect(result).resolves.toEqual({ name: "Next review", leafId: LEAF });
   try {
-    expect(frames()).toEqual([{ protocol_version: 2, type: "session_hello", id: HELLO, channel_id: CHANNEL, tool_details: TOOL_DETAILS_CAPABILITY }]);
+    expect(frames()).toEqual([{ protocol_version: 3, type: "session_hello", id: HELLO, channel_id: CHANNEL, tool_details: TOOL_DETAILS_CAPABILITY }]);
     receive({ ...READY, target_channel_id: "other-channel" });
     expect(frames()).toHaveLength(1);
     receive(READY);
     receive(READY);
-    expect(frames().slice(1)).toEqual([{ protocol_version: 2, type: "session_name_set", id: RENAME, channel_id: CHANNEL,
+    expect(frames().slice(1)).toEqual([{ protocol_version: 3, type: "session_name_set", id: RENAME, channel_id: CHANNEL,
       session_id: TARGET.sessionId, leaf_id: LEAF, session_name: "Next review" }]);
     expect(routes).toEqual(routes.map(() => expect.objectContaining({ purpose: "session", device_id: TARGET.deviceId,
       target: { kind: "session", endpoint_id: TARGET.endpointId, runtime_instance_id: TARGET.runtimeInstanceId } })));
-    const ack = { protocol_version: 2, type: "action_ok", target_channel_id: CHANNEL, in_reply_to: RENAME, action: "session_name_set",
+    const ack = { protocol_version: 3, type: "action_ok", target_channel_id: CHANNEL, in_reply_to: RENAME, action: "session_name_set",
       session_id: TARGET.sessionId, session_name: "Next review" } satisfies ServerFrame;
     receive({ ...ack, session_id: "another-session", session_name: "Wrong name" });
     expect(listeners.size).toBe(1);

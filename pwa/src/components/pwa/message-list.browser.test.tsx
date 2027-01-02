@@ -31,7 +31,7 @@ const assistantEvent: Extract<TimelineEvent, { kind: "assistant" }> = {
   kind: "assistant", status: "complete", blocks: [{ type: "thinking", text: "Inspecting the request." }, { type: "text", text: "**The final answer.**" }],
 };
 const toolPartial: Extract<TimelinePartial, { kind: "tool" }> = {
-  protocol_version: 2, type: "timeline_partial", session_id: toolEvent.session_id, leaf_id: toolEvent.leaf_id,
+  protocol_version: 3, type: "timeline_partial", session_id: toolEvent.session_id, leaf_id: toolEvent.leaf_id,
   group_id: toolEvent.group_id, kind: "tool", partial_id: "tool:tool-1", tool_call_id: toolEvent.tool_call_id, tool: "read", args: { path: "README.md" }, status: "running",
   blocks: [{ type: "text", text: "Streaming output" }],
 };
@@ -342,7 +342,7 @@ test("a single gap splits reverse-completed tools without reordering or duplicat
 
 test("paced thinking parses only new characters through the real presentation and component chain", async () => {
   const buffer = new StreamDisplayBuffer();
-  const thinking: TimelinePartial = { protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: "" };
+  const thinking: TimelinePartial = { protocol_version: 3, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: "" };
   const original = ThinkingTextParser.prototype.read;
   let scanned = 0;
   const spy = vi.spyOn(ThinkingTextParser.prototype, "read").mockImplementation(function (this: ThinkingTextParser, text, epoch, streaming) {
@@ -378,7 +378,7 @@ test("paced thinking parses only new characters through the real presentation an
 
 test.each(["assistant", "thinking"] as const)("cumulative %s thinking blocks parse only new characters through the real component chain", async kind => {
   const buffer = new StreamDisplayBuffer();
-  const thought: Extract<TimelinePartial, { kind: "thinking" }> = { protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", blocks: [{ type: "thinking", text: "" }] };
+  const thought: Extract<TimelinePartial, { kind: "thinking" }> = { protocol_version: 3, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", blocks: [{ type: "thinking", text: "" }] };
   const snapshot = (text: string): TimelineViewItem[] => buffer.ingest([partialItem({ ...thought, kind, blocks: [{ type: "thinking", text }] })]).items;
   const original = ThinkingTextParser.prototype.read;
   let scanned = 0;
@@ -417,7 +417,7 @@ test.each(["assistant", "thinking"] as const)("cumulative %s thinking blocks par
 
 test("mixed cumulative blocks keep multiple thinking components incremental and rebuild at boundary replacement", async () => {
   const buffer = new StreamDisplayBuffer();
-  const assistant: Extract<TimelinePartial, { kind: "assistant" }> = { protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:assistant:0", kind: "assistant", status: "delta" };
+  const assistant: Extract<TimelinePartial, { kind: "assistant" }> = { protocol_version: 3, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:assistant:0", kind: "assistant", status: "delta" };
   const snapshot = (blocks: NonNullable<typeof assistant.blocks>): TimelineViewItem[] => buffer.ingest([partialItem({ ...assistant, blocks })]).items;
   const initial: NonNullable<typeof assistant.blocks> = [{ type: "thinking", text: "**First**\n" }, { type: "text", text: "Answer" }, { type: "thinking", text: "**Second**\n" }];
   const original = ThinkingTextParser.prototype.read;
@@ -464,7 +464,7 @@ test.each([1280, 390])("Working appears only after the page stays still and neve
   const live = { running: true, isLive: true };
   const question = eventItem({ ...assistantEvent, event_id: "before-output", blocks: [{ type: "text", text: "Before output" }] });
   const thinking: TimelinePartial = {
-    protocol_version: 2, type: "timeline_partial", session_id: toolPartial.session_id, leaf_id: toolPartial.leaf_id,
+    protocol_version: 3, type: "timeline_partial", session_id: toolPartial.session_id, leaf_id: toolPartial.leaf_id,
     group_id: toolPartial.group_id, partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: "Inspecting the request.",
   };
   const thought = eventItem({ ...assistantEvent, blocks: [{ type: "thinking", text: "Inspecting the request." }] });
@@ -561,7 +561,7 @@ test.each([1280, 390])("Working stays hidden while a member still runs, even aft
 test.each([1280, 390])("the activity slot ignores old ended and idle residuals and respects run boundaries at %ipx", async width => {
   await page.viewport(width, 844);
   const thinking: TimelinePartial = {
-    protocol_version: 2, type: "timeline_partial", session_id: toolPartial.session_id, leaf_id: toolPartial.leaf_id,
+    protocol_version: 3, type: "timeline_partial", session_id: toolPartial.session_id, leaf_id: toolPartial.leaf_id,
     group_id: toolPartial.group_id, partial_id: "old:thinking:0", kind: "thinking", status: "delta", delta: "Old thought",
   };
   const residuals = [partialItem(thinking), partialItem(toolPartial)];
@@ -637,7 +637,7 @@ test("a thinking row shows the opening summary instead of later bold lines", asy
 test.each([1280, 390])("empty thinking settles into one static historical trace per turn at %ipx", async width => {
   await page.viewport(width, 844);
   const thinking: TimelinePartial = {
-    protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1",
+    protocol_version: 3, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1",
     group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "running", delta: "",
   };
   const empty: TimelineEvent = { ...assistantEvent, blocks: [{ type: "thinking", text: "" }, { type: "thinking", text: " \t\n" }] };
@@ -672,7 +672,7 @@ test.each([1280, 390])("empty thinking settles into one static historical trace 
 
 test.each([1280, 390])("streaming thinking keeps its opening beside the live indicator at %ipx", async width => {
   await page.viewport(width, 844);
-  const thinking: TimelinePartial = { protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: "**First step**\nA." };
+  const thinking: TimelinePartial = { protocol_version: 3, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: "**First step**\nA." };
   const { screen, update } = await liveList([partialItem(thinking)], { running: true });
   await expect.element(screen.getByText("First step")).toBeVisible();
   await update([partialItem({ ...thinking, delta: `${thinking.delta}\n\n**Second step` })]);
@@ -703,7 +703,7 @@ test.each([1280, 390])("streaming thinking keeps its opening beside the live ind
 });
 
 test("thinking opening summaries show readable text before bold closes and never swap to later lines", async () => {
-  const thinking: TimelinePartial = { protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: "" };
+  const thinking: TimelinePartial = { protocol_version: 3, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: "" };
   const { update } = await liveList([partialItem(thinking)], { running: true });
   const title = () => rowHeading()?.textContent;
   for (const delta of ["*", "**"]) {
@@ -844,7 +844,7 @@ test("thinking summary uses a bounded window and cancels stale work on replaceme
 
 test.each([1280, 390])("streaming titles update in place without announcing every increment at %ipx", async width => {
   await page.viewport(width, 844);
-  const thinking: TimelinePartial = { protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: "" };
+  const thinking: TimelinePartial = { protocol_version: 3, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: "" };
   const before = eventItem({ ...assistantEvent, event_id: "before-thinking", blocks: [{ type: "text", text: "Before thinking" }] });
   const { update } = await liveList([before], { running: true });
   await update([before, partialItem(thinking)]);
@@ -879,7 +879,7 @@ test.each([1280, 390])("streaming titles update in place without announcing ever
 
 test.each([1280, 390])("streaming thinking uses a first-line summary and a running empty label at %ipx", async width => {
   await page.viewport(width, 844);
-  const thinking: TimelinePartial = { protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: "\n \t\n" };
+  const thinking: TimelinePartial = { protocol_version: 3, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: "\n \t\n" };
   const { screen, update } = await liveList([partialItem(thinking)], { running: true });
   const title = page.elementLocator(rowHeading()!);
   await expect.element(title).toBeVisible();
@@ -903,7 +903,7 @@ test.each([1280, 390])("streaming thinking uses a first-line summary and a runni
 test.each([1280, 390])("a long live thinking heading fills one line beside a fixed status slot across completion at %ipx", async width => {
   await page.viewport(width, 844);
   const longTitle = "检查工具分组与思考开头摘要 ".repeat(80);
-  const longThinking: TimelinePartial = { protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: `**${longTitle.trim()}**\nAdditional reasoning.\n**Later bold line**` };
+  const longThinking: TimelinePartial = { protocol_version: 3, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: `**${longTitle.trim()}**\nAdditional reasoning.\n**Later bold line**` };
   // 同轮的工具与思考被正文隔开，形成两个过程组；思考仍是当前运行输出。
   const reply = eventItem({ ...assistantEvent, event_id: "between", blocks: [{ type: "text", text: "Between" }] });
   const items = (last: TimelineViewItem) => [eventItem(toolEvent), reply, last];
@@ -978,7 +978,7 @@ test("manually expanded process groups and the reader merge their reading locks 
 test.each([1280, 390])("manual process choices survive live updates, the formal answer and run_end at %ipx", async width => {
   await page.viewport(width, 844);
   const reading: boolean[] = [];
-  const thinking: TimelinePartial = { protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: "**First step**\nInspecting the request." };
+  const thinking: TimelinePartial = { protocol_version: 3, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: "**First step**\nInspecting the request." };
   const onReadingChange = (value: boolean) => { reading.push(value); };
   const { screen, update } = await liveList([partialItem(thinking)], { running: true, onReadingChange });
   await expect.element(screen.getByText("First step")).toBeVisible();
@@ -1018,7 +1018,7 @@ test.each([1280, 390])("manual process choices survive live updates, the formal 
 });
 
 test("streaming text keeps its timeline identity and reserved rows when it becomes formal", async () => {
-  const partial: TimelinePartial = { protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:assistant:1", kind: "assistant", status: "delta", blocks: [{ type: "text", text: "Still writing" }] };
+  const partial: TimelinePartial = { protocol_version: 3, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:assistant:1", kind: "assistant", status: "delta", blocks: [{ type: "text", text: "Still writing" }] };
   const { screen, update } = await liveList([partialItem(partial)]);
   const row = document.querySelector<HTMLElement>("article.pwa-message[data-timeline-key]")!;
   const rowHeight = Math.round(row.getBoundingClientRect().height);
@@ -1291,7 +1291,7 @@ test.each([{ width: 1280, touch: false }, { width: 390, touch: true }])("process
   if (touch) await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
   try {
     const earlier: TimelineEvent = { ...assistantEvent, event_id: "earlier-thinking", blocks: [{ type: "thinking", text: "**Earlier thought**\nDetails." }] };
-    const thinking: TimelinePartial = { protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: "**Current thought**\nLatest details." };
+    const thinking: TimelinePartial = { protocol_version: 3, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: "**Current thought**\nLatest details." };
     await liveList([eventItem(earlier), eventItem(toolEvent), partialItem(thinking)], { running: true, isLive: true });
     const head = groupButton();
     const group = head.closest(".pwa-process-group")!;
@@ -1855,7 +1855,7 @@ test("shows the delayed earlier-records loader with a spinner matching its statu
 });
 
 test("streaming reply fades in only newly shown text and keeps each fade's start through re-renders", async () => {
-  const streaming: TimelinePartial = { protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:assistant:0", kind: "assistant", status: "delta", delta: "First paragraph." };
+  const streaming: TimelinePartial = { protocol_version: 3, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:assistant:0", kind: "assistant", status: "delta", delta: "First paragraph." };
   const { screen, update } = await liveList([partialItem(streaming)]);
   try {
     const row = () => document.querySelector<HTMLElement>(".pwa-message.assistant")!;

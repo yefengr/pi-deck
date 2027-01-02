@@ -8,8 +8,8 @@ import { captureLocalCommand, matchesLocalCommand } from "./pending-command";
 
 const scope: TimelineScope = { deviceId: "device", endpointId: "endpoint", runtimeInstanceId: "runtime-a", sessionId: "session", leafId: "generation", selfSenderRef: "self", channelId: "channel" };
 function userEvent(messageId: string): Extract<TimelineEvent, { kind: "user" }> { return { event_id: messageId, message_id: messageId, session_id: scope.sessionId, leaf_id: scope.leafId, timestamp: 2, group_id: "group", kind: "user", blocks: [{ type: "text", text: "hello" }], origin: "pwa", sender_ref: scope.selfSenderRef, delivery: "normal", status: "committed" }; }
-function partial(kind: "assistant" | "thinking", partialId: string): Extract<ServerFrame, { type: "timeline_partial" }> { return { protocol_version: 2, type: "timeline_partial", session_id: scope.sessionId, leaf_id: scope.leafId, group_id: "group", partial_id: partialId, kind, status: "delta", delta: "streaming" }; }
-function toolPartial(toolCallId: string): Extract<ServerFrame, { type: "timeline_partial" }> { return { protocol_version: 2, type: "timeline_partial", session_id: scope.sessionId, leaf_id: scope.leafId, group_id: "group", partial_id: `tool:${toolCallId}`, kind: "tool", tool_call_id: toolCallId, tool: "read", status: "running", args: { path: `${toolCallId}.txt` } }; }
+function partial(kind: "assistant" | "thinking", partialId: string): Extract<ServerFrame, { type: "timeline_partial" }> { return { protocol_version: 3, type: "timeline_partial", session_id: scope.sessionId, leaf_id: scope.leafId, group_id: "group", partial_id: partialId, kind, status: "delta", delta: "streaming" }; }
+function toolPartial(toolCallId: string): Extract<ServerFrame, { type: "timeline_partial" }> { return { protocol_version: 3, type: "timeline_partial", session_id: scope.sessionId, leaf_id: scope.leafId, group_id: "group", partial_id: `tool:${toolCallId}`, kind: "tool", tool_call_id: toolCallId, tool: "read", status: "running", args: { path: `${toolCallId}.txt` } }; }
 function toolEvent(toolCallId: string): Extract<TimelineEvent, { kind: "tool" }> { return { event_id: `event:${toolCallId}`, session_id: scope.sessionId, leaf_id: scope.leafId, timestamp: 3, group_id: "group", kind: "tool", tool_call_id: toolCallId, tool: "read", args: { path: `${toolCallId}.txt` }, truncated: false, status: "complete", result: "ok" }; }
 function numberedUserEvents(start: number, end: number): Extract<TimelineEvent, { kind: "user" }>[] {
   return Array.from({ length: end - start + 1 }, (_, index) => {
@@ -24,7 +24,7 @@ test("advances the branch tip within one session without losing pending or strea
   const sent = runtime.sendUser("hello")!;
   const markerLeaf = "marker-leaf";
   runtime.receive({
-    protocol_version: 2, type: "user_message_started", target_channel_id: scope.channelId,
+    protocol_version: 3, type: "user_message_started", target_channel_id: scope.channelId,
     in_reply_to: sent.frame.id, session_id: scope.sessionId, leaf_id: markerLeaf,
     message: { id: "pi-marker-entry", group_id: "group", blocks: [{ type: "text", text: "hello" }], origin: "pwa", sender_ref: scope.selfSenderRef, delivery: "normal" },
   });
@@ -32,7 +32,7 @@ test("advances the branch tip within one session without losing pending or strea
   expect(streaming.items).toContainEqual(expect.objectContaining({ kind: "partial", partial: expect.objectContaining({ delta: "streaming" }) }));
   const finalLeaf = "message-leaf";
   const event = { ...userEvent("pi-marker-entry"), event_seq: 1, leaf_id: finalLeaf };
-  const change = runtime.receive({ protocol_version: 2, type: "timeline_event", session_id: scope.sessionId, leaf_id: finalLeaf, event });
+  const change = runtime.receive({ protocol_version: 3, type: "timeline_event", session_id: scope.sessionId, leaf_id: finalLeaf, event });
   expect(runtime.currentScope?.leafId).toBe(finalLeaf);
   expect(change.items.filter((item) => item.kind === "pending")).toEqual([]);
   expect(change.items).toContainEqual(expect.objectContaining({ kind: "event", event: expect.objectContaining({ event_id: "pi-marker-entry" }) }));
@@ -47,7 +47,7 @@ test("keeps the current tip for partials and replaces them when a formal event a
   expect(streaming.items).toContainEqual(expect.objectContaining({ kind: "partial", partial: expect.objectContaining({ partial_id: "pi-entry:assistant:0", delta: "streaming" }) }));
   expect(runtime.currentScope?.leafId).toBe(scope.leafId);
   const formal = { event_id: "pi-entry", event_seq: 1, session_id: scope.sessionId, leaf_id: "formal-leaf", timestamp: 3, group_id: "group", kind: "assistant" as const, status: "complete" as const, blocks: [{ type: "text" as const, text: "done" }] };
-  const changed = runtime.receive({ protocol_version: 2, type: "timeline_event", session_id: scope.sessionId, leaf_id: "formal-leaf", event: formal });
+  const changed = runtime.receive({ protocol_version: 3, type: "timeline_event", session_id: scope.sessionId, leaf_id: "formal-leaf", event: formal });
   expect(changed.items.filter((item) => item.kind === "partial")).toEqual([]);
   expect(runtime.currentScope?.leafId).toBe("formal-leaf");
   expect(runtime.receive({ ...partial("assistant", "pi-entry:assistant:0"), leaf_id: "stream-leaf" }).items.filter((item) => item.kind === "partial")).toEqual([]);
@@ -81,7 +81,7 @@ test.each(["branch reset", "session change", "runtime takeover", "reconnect"] as
   expect(runtime.receive(frame).items.filter((item) => item.kind === "partial")).toHaveLength(1);
 
   if (boundary === "branch reset") {
-    runtime.receive({ protocol_version: 2, type: "reset", target_channel_id: scope.channelId, session_id: scope.sessionId, leaf_id: "new-branch-leaf", reason: "branch_changed" });
+    runtime.receive({ protocol_version: 3, type: "reset", target_channel_id: scope.channelId, session_id: scope.sessionId, leaf_id: "new-branch-leaf", reason: "branch_changed" });
     expect(runtime.receive(frame).items.filter((item) => item.kind === "partial")).toEqual([]);
     runtime.beginLive({ ...scope, leafId: "new-branch-leaf" }, 0);
   } else if (boundary === "session change") {
@@ -104,7 +104,7 @@ test("late old-leaf receipts and partials do not move the current tip backward",
   runtime.commit(advanced);
 
   runtime.receive({
-    protocol_version: 2,
+    protocol_version: 3,
     type: "user_message_status",
     target_channel_id: scope.channelId,
     in_reply_to: sent.frame.id,
@@ -147,7 +147,7 @@ test("rejects a new pending message without changing existing pending state when
 test("replaces pending output with a formal event in the matching live endpoint scope", () => {
   const runtime = new TimelineRuntime(); runtime.setScope(scope);
   const sent = runtime.sendUser("hello"); expect(sent).toBeTruthy();
-  const started: ServerFrame = { protocol_version: 2, type: "user_message_started", target_channel_id: scope.channelId, in_reply_to: sent!.frame.id, session_id: scope.sessionId, leaf_id: scope.leafId, message: { id: "message", group_id: "group", blocks: [{ type: "text", text: "hello" }], origin: "pwa", sender_ref: scope.selfSenderRef, delivery: "normal" } };
+  const started: ServerFrame = { protocol_version: 3, type: "user_message_started", target_channel_id: scope.channelId, in_reply_to: sent!.frame.id, session_id: scope.sessionId, leaf_id: scope.leafId, message: { id: "message", group_id: "group", blocks: [{ type: "text", text: "hello" }], origin: "pwa", sender_ref: scope.selfSenderRef, delivery: "normal" } };
   runtime.receive(started);
   const changed = runtime.replaceHistory([userEvent("message")]);
   expect(changed.items.some((item) => item.kind === "pending")).toBe(false);
@@ -158,7 +158,7 @@ test.each(["accepted", "started", "committed"] as const)("reconciles a late %s r
   const runtime = new TimelineRuntime(); runtime.beginLive(scope, 0);
   const first = runtime.sendUser("hello")!;
   const second = runtime.sendUser("hello")!;
-  const base = { protocol_version: 2 as const, target_channel_id: scope.channelId, in_reply_to: first.frame.id, session_id: scope.sessionId, leaf_id: scope.leafId, client_request_id: first.frame.client_request_id };
+  const base = { protocol_version: 3 as const, target_channel_id: scope.channelId, in_reply_to: first.frame.id, session_id: scope.sessionId, leaf_id: scope.leafId, client_request_id: first.frame.client_request_id };
   runtime.receive({ ...base, type: "user_message_status", status: "accepted" });
   runtime.receive({ ...base, type: "user_message_status", status: "unknown_delivery" });
   const formal = { ...userEvent("late-message"), event_seq: 1 };
@@ -180,7 +180,7 @@ test("does not attach an unknown request from another endpoint to a late receipt
   const sent = runtime.sendUser("hello")!;
   runtime.markUnknownDelivery(sent.frame.client_request_id);
   runtime.setScope({ ...scope, endpointId: "other-endpoint" });
-  const changed = runtime.receive({ protocol_version: 2, type: "user_message_status", target_channel_id: scope.channelId, in_reply_to: sent.frame.id, session_id: scope.sessionId, leaf_id: scope.leafId, client_request_id: sent.frame.client_request_id, status: "committed", message_id: "other-message" });
+  const changed = runtime.receive({ protocol_version: 3, type: "user_message_status", target_channel_id: scope.channelId, in_reply_to: sent.frame.id, session_id: scope.sessionId, leaf_id: scope.leafId, client_request_id: sent.frame.client_request_id, status: "committed", message_id: "other-message" });
   expect(changed.unknown).toHaveLength(1);
   expect(changed.unknown[0].messageId).toBeUndefined();
   expect(changed.observed).toEqual([]);
@@ -191,7 +191,7 @@ test("replaces assistant and thinking partials with a provider error", () => {
   runtime.receive(partial("assistant", "error:assistant:1"));
   runtime.receive(partial("thinking", "error:thinking:0"));
   const changed = runtime.receive({
-    protocol_version: 2,
+    protocol_version: 3,
     type: "timeline_event",
     session_id: scope.sessionId,
     leaf_id: scope.leafId,
@@ -206,7 +206,7 @@ test("completing one tool keeps other tool partials in the same group", () => {
   runtime.receive(toolPartial("call-a"));
   runtime.receive(toolPartial("call-b"));
   const changed = runtime.receive({
-    protocol_version: 2,
+    protocol_version: 3,
     type: "timeline_event",
     session_id: scope.sessionId,
     leaf_id: scope.leafId,
@@ -490,7 +490,7 @@ test("retries explicitly failed image and attachment deliveries with their origi
 });
 
 function deliveryReply(frame: { id: string; client_request_id: string }) {
-  return { protocol_version: 2 as const, type: "user_message_status" as const, target_channel_id: scope.channelId,
+  return { protocol_version: 3 as const, type: "user_message_status" as const, target_channel_id: scope.channelId,
     in_reply_to: frame.id, client_request_id: frame.client_request_id, session_id: scope.sessionId, leaf_id: scope.leafId };
 }
 
@@ -692,7 +692,7 @@ test.each(["accepted", "committed", "started"] as const)("%s evidence cannot be 
   const runtime = new TimelineRuntime(); runtime.setScope(scope);
   const sent = runtime.sendUser("hello")!;
   const query = runtime.requestDeliveryStatus(sent.frame.client_request_id)!;
-  if (evidence === "started") runtime.receive({ protocol_version: 2, type: "user_message_started", target_channel_id: scope.channelId,
+  if (evidence === "started") runtime.receive({ protocol_version: 3, type: "user_message_started", target_channel_id: scope.channelId,
     in_reply_to: sent.frame.id, session_id: scope.sessionId, leaf_id: scope.leafId,
     message: { id: "formal", group_id: "group", blocks: [{ type: "text", text: "hello" }], origin: "pwa", sender_ref: scope.selfSenderRef, delivery: "normal" } });
   else runtime.receive({ ...deliveryReply(sent.frame), status: evidence, message_id: "formal" });
@@ -735,7 +735,7 @@ test("rejected query results become explicit failures and cancelled only settles
   expect(runtime.pendingItems[0]).toMatchObject({ delivery: "failed", deliveryFailure: { code: "queue_full", retryable: true } });
   runtime.receive({ ...deliveryReply(sent.frame), status: "cancelled" });
   expect(runtime.pendingItems).toHaveLength(1);
-  runtime.receive({ protocol_version: 2, type: "queued_message_state", session_id: scope.sessionId, leaf_id: scope.leafId,
+  runtime.receive({ protocol_version: 3, type: "queued_message_state", session_id: scope.sessionId, leaf_id: scope.leafId,
     snapshot_id: "1", chunk_index: 0, final: true,
     items: [{ id: "waiting", client_request_id: sent.frame.client_request_id, sender_ref: scope.selfSenderRef, text: "hello", attachment_count: 0, editable: true, insertable: true, created_at: 1 }] });
   const action = runtime.actOnQueued(sent.frame.client_request_id, "cancel")!;
@@ -743,7 +743,7 @@ test("rejected query results become explicit failures and cancelled only settles
   expect(cancellation.cancelledQueued).toBeUndefined();
   expect(runtime.receive({ ...deliveryReply(sent.frame), status: "cancelled" }).cancelledQueued).toBeUndefined();
   expect(runtime.pendingItems).toEqual([]);
-  const result = runtime.receive({ protocol_version: 2, type: "queued_message_result", session_id: scope.sessionId, leaf_id: scope.leafId,
+  const result = runtime.receive({ protocol_version: 3, type: "queued_message_result", session_id: scope.sessionId, leaf_id: scope.leafId,
     target_channel_id: scope.channelId, in_reply_to: action.frame.id, target_id: "waiting", status: "cancelled" });
   expect(result.cancelledQueued).toEqual([{ clientRequestId: sent.frame.client_request_id, requestId: action.frame.id, text: "hello" }]);
   expect(runtime.confirmCancelledRestore([sent.frame.client_request_id]).items.filter((item) => item.kind === "pending")).toEqual([]);
@@ -754,7 +754,7 @@ test("a reconnected target can check status again after an old extension reporte
   const sent = runtime.sendUser("hello")!;
   runtime.markUnknownDelivery(sent.frame.client_request_id);
   const query = runtime.requestDeliveryStatus(sent.frame.client_request_id)!;
-  runtime.receive({ protocol_version: 2, type: "protocol_error", in_reply_to: query.frame.id,
+  runtime.receive({ protocol_version: 3, type: "protocol_error", in_reply_to: query.frame.id,
     target_channel_id: scope.channelId, code: "protocol_upgrade_required", message: "Protocol v2 is required" });
   expect(runtime.pendingItems[0].statusQueryUnsupported).toBe(true);
   runtime.markDisconnected();
@@ -768,10 +768,10 @@ test("old-extension query errors retain unknown without clearing the current sco
   const sent = runtime.sendUser("hello")!;
   runtime.markUnknownDelivery(sent.frame.client_request_id);
   const query = runtime.requestDeliveryStatus(sent.frame.client_request_id)!;
-  runtime.receive({ protocol_version: 2, type: "protocol_error", target_channel_id: scope.channelId,
+  runtime.receive({ protocol_version: 3, type: "protocol_error", target_channel_id: scope.channelId,
     in_reply_to: "unrelated", code: "protocol_upgrade_required", message: "Update required" });
   expect(runtime.pendingItems[0].statusQuery).toBeDefined();
-  runtime.receive({ protocol_version: 2, type: "protocol_error", target_channel_id: scope.channelId,
+  runtime.receive({ protocol_version: 3, type: "protocol_error", target_channel_id: scope.channelId,
     in_reply_to: query.frame.id, code: "protocol_upgrade_required", message: "Update required" });
   expect(runtime.pendingItems[0]).toMatchObject({ delivery: "unknown_delivery", statusQueryUnsupported: true });
   expect(runtime.pendingItems[0].statusQuery).toBeUndefined();
@@ -780,7 +780,7 @@ test("old-extension query errors retain unknown without clearing the current sco
 });
 
 function queryError(requestId: string): Extract<ServerFrame, { type: "protocol_error" }> {
-  return { protocol_version: 2, type: "protocol_error", target_channel_id: scope.channelId,
+  return { protocol_version: 3, type: "protocol_error", target_channel_id: scope.channelId,
     in_reply_to: requestId, code: "protocol_upgrade_required", message: "Update required" };
 }
 
@@ -985,9 +985,9 @@ test("a read-only history shows saved records with gaps and accepts nothing live
 
   const live = { ...userEvent("live"), event_seq: 9 };
   const frames: ServerFrame[] = [
-    { protocol_version: 2, type: "timeline_event", session_id: scope.sessionId, leaf_id: scope.leafId, event: live },
+    { protocol_version: 3, type: "timeline_event", session_id: scope.sessionId, leaf_id: scope.leafId, event: live },
     partial("assistant", "streaming"),
-    { protocol_version: 2, type: "reset", target_channel_id: scope.channelId, session_id: scope.sessionId, leaf_id: "other", reason: "branch_changed" },
+    { protocol_version: 3, type: "reset", target_channel_id: scope.channelId, session_id: scope.sessionId, leaf_id: "other", reason: "branch_changed" },
   ];
   for (const frame of frames) {
     expect(runtime.acceptsTimelineFrame(frame)).toBe(false);
@@ -1024,7 +1024,7 @@ test("leaving a read-only history never reuses it as the live baseline", () => {
 });
 
 function ownQueueSnapshot(snapshotId: string, items: Extract<ServerFrame, { type: "queued_message_state" }>["items"], channel = scope): Extract<ServerFrame, { type: "queued_message_state" }> {
-  return { protocol_version: 2, type: "queued_message_state", session_id: channel.sessionId, leaf_id: channel.leafId, snapshot_id: snapshotId, chunk_index: 0, final: true, items };
+  return { protocol_version: 3, type: "queued_message_state", session_id: channel.sessionId, leaf_id: channel.leafId, snapshot_id: snapshotId, chunk_index: 0, final: true, items };
 }
 
 test("disconnecting during an unfinished replacement keeps restored queue content checkable on the same target", () => {
@@ -1053,7 +1053,7 @@ test("a reset during an unfinished replacement keeps unconfirmed content read-on
   runtime.sendUser("before reset", undefined, { clientRequestId: "own", requestId: "send" });
   runtime.markDisconnected();
   runtime.prepareLive({ ...scope, channelId: "second" }, 5);
-  runtime.receive({ protocol_version: 2, type: "reset", target_channel_id: "second", session_id: scope.sessionId, leaf_id: scope.leafId, reason: "branch_changed" });
+  runtime.receive({ protocol_version: 3, type: "reset", target_channel_id: "second", session_id: scope.sessionId, leaf_id: scope.leafId, reason: "branch_changed" });
   runtime.prepareLive({ ...scope, channelId: "third" }, 5);
   const items = runtime.commitReplacement().items.filter((item) => item.kind === "pending");
   expect(items).toEqual([expect.objectContaining({ clientRequestId: "own", text: "before reset", scopeInvalid: true })]);

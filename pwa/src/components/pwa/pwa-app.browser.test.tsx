@@ -73,7 +73,8 @@ type TestRelay = {
   emit: (event: string, value: unknown) => void;
   close: () => void;
 };
-type TestChannel = { endpointId: string; channelId: string; frames: ClientFrame[]; closed: boolean; send: (frame: ClientFrame) => boolean; emit: (frame: ServerFrame) => void };
+type TestFrame = ClientFrame | import("@/lib/pi-air/file-route").UploadHeader;
+type TestChannel = { endpointId: string; channelId: string; frames: TestFrame[]; closed: boolean; send: (frame: ClientFrame) => boolean; emit: (frame: ServerFrame) => void };
 type LaunchPreview = Extract<ControlResponse, { type: "inspect_project_launch_result"; status: "ok" }>["result"];
 type ModelPage = Extract<ControlResponse, { type: "list_project_models_result"; status: "ok" }>["result"];
 const push = vi.hoisted(() => ({ receive: undefined as ((click: ReturnType<typeof startupNotification>) => void) | undefined }));
@@ -124,7 +125,7 @@ vi.mock("@/lib/pi-air/relay-client", () => ({
       this.controls.push(frame);
       if (frame.type === "resolve_pairing_code") queueMicrotask(() => this.emit("control", {
         type: "pairing_target", in_reply_to: frame.request_id, device_id: DEVICE, control_runtime_id: CONTROL, pair_attempt_id: "attempt_1",
-        control_version: CONTROL_VERSION, session_version: 2,
+        control_version: CONTROL_VERSION, session_version: 3,
       }));
       return true;
     }
@@ -206,7 +207,14 @@ vi.mock("@/lib/pi-air/relay-client", () => ({
 vi.mock("@/lib/pi-air/peer-channel", () => ({
   PeerChannel: class implements TestChannel {
     channelId: string;
-    frames: ClientFrame[] = [];
+    frames: TestFrame[] = [];
+    readonly sendUpload: import("@/lib/pi-air/file-route").SendUpload = (header, bytes, callbacks) => {
+      if (this.closed || bytes.byteLength !== header.length) return false;
+      this.frames.push(header);
+      callbacks.sent();
+      callbacks.admitted("accepted");
+      return true;
+    };
     closed = false;
     private receive: (frame: ServerFrame) => void;
     get endpointId() { return this.options.endpoint.endpointId; }
@@ -246,7 +254,7 @@ beforeEach(async () => {
 afterEach(() => { metadata.remove(); });
 
 function discovery(endpoints = false, control = CONTROL) {
-  return { type: "device_state", device_id: DEVICE, online: true, control_runtime_id: control, control_version: CONTROL_VERSION, session_version: 2, host_build: 0,
+  return { type: "device_state", device_id: DEVICE, online: true, control_runtime_id: control, control_version: CONTROL_VERSION, session_version: 3, host_build: 0,
     endpoints: endpoints ? [{ endpoint_id: SLOT, runtime_instance_id: RUNTIME, metadata: { name: "Test session" } }] : [] };
 }
 async function discoverDevice(endpoints: boolean) {
@@ -350,7 +358,7 @@ function addColdFiles(files: readonly File[]) {
 }
 function replyAttachmentCapabilities(channel: TestChannel, sessionId = SESSION) {
   const request = channel.frames.findLast((frame) => frame.type === "attachment_capabilities_request")!;
-  channel.emit({ protocol_version: 2, type: "attachment_capabilities", target_channel_id: channel.channelId, session_id: sessionId,
+  channel.emit({ protocol_version: 3, type: "attachment_capabilities", target_channel_id: channel.channelId, session_id: sessionId,
     in_reply_to: request.id, upload_scope: "launch-lease", max_file_bytes: ATTACHMENT_MAX_FILE_BYTES,
     max_message_bytes: ATTACHMENT_MAX_MESSAGE_BYTES, max_attachments: ATTACHMENT_MAX_COUNT,
     chunk_bytes: ATTACHMENT_CHUNK_BYTES, max_in_flight: ATTACHMENT_MAX_IN_FLIGHT });
@@ -378,9 +386,9 @@ function uploadReplies(channel: TestChannel, { firstChunkAcknowledged = false, f
     for (const request of channel.frames) {
       if (!("upload_id" in request) || answered.has(request.id) || request.type === hold) continue;
       answered.add(request.id);
-      const base = { protocol_version: 2 as const, target_channel_id: channel.channelId, session_id: SESSION, in_reply_to: request.id,
+      const base = { protocol_version: 3 as const, target_channel_id: channel.channelId, session_id: SESSION, in_reply_to: request.id,
         upload_id: request.upload_id, upload_scope: "launch-lease" };
-      if (firstChunkAcknowledged && (request.type === "attachment_status_request" || (request.type === "attachment_chunk" && request.offset === 0))) continue;
+      if (firstChunkAcknowledged && (request.type === "attachment_status_request" || (request.type === "upload" && request.offset === 0))) continue;
       if (request.type === "attachment_status_request") { channel.emit({ ...base, type: "attachment_error", code: "not_found", retryable: false }); continue; }
       if (request.type === "attachment_cancel") {
         channel.emit({ ...base, type: "attachment_state", status: "cancelled", received_bytes: 0 });
@@ -397,7 +405,7 @@ function uploadReplies(channel: TestChannel, { firstChunkAcknowledged = false, f
         received.set(request.upload_id, 0);
         if (firstChunkAcknowledged) continue;
       }
-      if (request.type === "attachment_chunk") received.set(request.upload_id, request.offset + atob(request.data_base64).length);
+      if (request.type === "upload") received.set(request.upload_id, request.offset + request.length);
       const bytes = received.get(request.upload_id) ?? 0;
       if (request.type === "attachment_finish") {
         const attachment = descriptors.get(request.upload_id)!;
@@ -426,7 +434,7 @@ async function waitForHello(index = 0) {
 }
 function readySession(channel: TestChannel, advanced: boolean, sessionId = SESSION, replyTo?: string, headSeq = 0, group?: string, background = false) {
   const hello = channel.frames.find((frame) => frame.type === "session_hello")!;
-  channel.emit({ protocol_version: 2, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: replyTo ?? hello.id, session_id: sessionId, leaf_id: null, head_seq: headSeq, self_sender_ref: "self", ...(group && { group_id: group }), ...(advanced ? { tool_details: 1 as const, background_active: background } : {}) });
+  channel.emit({ protocol_version: 3, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: replyTo ?? hello.id, session_id: sessionId, leaf_id: null, head_seq: headSeq, self_sender_ref: "self", ...(group && { group_id: group }), ...(advanced ? { tool_details: 1 as const, background_active: background } : {}) });
 }
 function minimalControls(screen: Awaited<ReturnType<typeof renderPwa>>) {
   return screen.getByRole("region", { name: "Basic session controls", exact: true });
@@ -443,7 +451,7 @@ const NEW_SESSION = "88888888-8888-4888-8888-888888888888";
 const REMOTE_SWITCH = "Pi switched to a new session";
 
 function replaceSession(channel: TestChannel, session_id = SESSION) {
-  channel.emit({ protocol_version: 2, type: "bye", session_id, leaf_id: null, reason: "session_replaced" });
+  channel.emit({ protocol_version: 3, type: "bye", session_id, leaf_id: null, reason: "session_replaced" });
 }
 
 function singleRecordSyncs(channel: TestChannel, event: Extract<ServerFrame, { type: "timeline_event" }>["event"]) {
@@ -452,7 +460,7 @@ function singleRecordSyncs(channel: TestChannel, event: Extract<ServerFrame, { t
     for (const frame of channel.frames) {
       if (frame.type !== "session_sync" || answered.has(frame.id)) continue;
       answered.add(frame.id);
-      channel.emit({ protocol_version: 2, type: "session_history_chunk", session_id: event.session_id, leaf_id: event.leaf_id,
+      channel.emit({ protocol_version: 3, type: "session_history_chunk", session_id: event.session_id, leaf_id: event.leaf_id,
         target_channel_id: channel.channelId, in_reply_to: frame.id, chunk_index: 0, final_chunk: true, eos: true, fragments: [], events: [event] });
     }
     verify();
@@ -460,7 +468,7 @@ function singleRecordSyncs(channel: TestChannel, event: Extract<ServerFrame, { t
 }
 
 function sendAssistantRecord(channel: TestChannel, session_id: string, text: string) {
-  channel.emit({ protocol_version: 2, type: "timeline_event", session_id, leaf_id: null, event: {
+  channel.emit({ protocol_version: 3, type: "timeline_event", session_id, leaf_id: null, event: {
     event_id: "old-answer", event_seq: 1, session_id, leaf_id: null, timestamp: 1, group_id: "old-run",
     kind: "assistant", status: "complete", blocks: [{ type: "text", text }],
   } });
@@ -473,7 +481,7 @@ test.each(["empty", "text", "attachment", "failed", "wrong target", "upload"] as
   const original = screen.getByRole("button", { name: "Remove source.txt", exact: true });
   const other = screen.getByRole("button", { name: "Remove destination.txt", exact: true });
   const progress = screen.getByText("Switching workspace…", { exact: true });
-  const frame = { type: "workspace_switch", protocol_version: 2, operation_id: "switch-a", session_id: SESSION,
+  const frame = { type: "workspace_switch", protocol_version: 3, operation_id: "switch-a", session_id: SESSION,
     leaf_id: null, workspace_name: "review", created: true } as const;
   const completed = { ...frame, status: "completed", target_session_id: NEW_SESSION } as const;
   const conflict = mode === "text" || mode === "attachment";
@@ -563,7 +571,7 @@ test.each([1440, 320])("workspace identity follows the confirmed slot, including
       const status = screen.getByRole("button", { name: "Session status", exact: true });
       await expect.element(status).not.toBeInTheDocument();
       const subscription = channel.frames.find(frame => frame.type === 'session_status_subscribe')!;
-      channel.emit({ protocol_version: 2, type: 'session_status', target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null,
+      channel.emit({ protocol_version: 3, type: 'session_status', target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null,
         subscription_id: subscription.id, in_reply_to: subscription.id, status: { context: null, branch: 'worktree', extensions: [],
           usage: { input: 1, output: 0, cache_read: 0, cache_write: 0, cost: 0, cache_hit_rate_session: null, cache_hit_rate_latest: null } } });
       await status.click();
@@ -588,7 +596,7 @@ test.each([390, 1440])("background-only stop unlocks on receipt, preserves send,
   const stop = screen.getByRole("button", { name: "Stop current task", exact: true });
   const stopping = screen.getByRole("button", { name: "Stopping current task", exact: true });
   const send = screen.getByRole("button", { name: "Send message", exact: true });
-  const background = { protocol_version: 2, type: "execution_state", session_id: SESSION, leaf_id: "native-record", background_active: true } as const;
+  const background = { protocol_version: 3, type: "execution_state", session_id: SESSION, leaf_id: "native-record", background_active: true } as const;
   try {
     channel.emit({ ...background, session_id: NEW_SESSION });
     await expect.element(send).toBeDisabled();
@@ -602,7 +610,7 @@ test.each([390, 1440])("background-only stop unlocks on receipt, preserves send,
     const cancel = channel.frames.find(f => f.type === "cancel")!;
     expect(cancel).not.toHaveProperty("group_id");
     expect(cancel).toMatchObject({ session_id: SESSION, leaf_id: null });
-    const receipt = { protocol_version: 2, type: "cancelled", target_channel_id: channel.channelId, in_reply_to: cancel.id } as const;
+    const receipt = { protocol_version: 3, type: "cancelled", target_channel_id: channel.channelId, in_reply_to: cancel.id } as const;
     channel.emit({ ...receipt, in_reply_to: "old" });
     await expect.element(stopping).toBeDisabled();
     channel.emit(receipt);
@@ -617,7 +625,7 @@ test("reconnect and immediate new turns replace old stop targets without resendi
   const { screen, channel } = await enterSession(true);
   const stop = screen.getByRole("button", { name: "Stop current task", exact: true });
   const stopping = screen.getByRole("button", { name: "Stopping current task", exact: true });
-  const background = { protocol_version: 2, type: "execution_state", session_id: SESSION, leaf_id: null, background_active: true } as const;
+  const background = { protocol_version: 3, type: "execution_state", session_id: SESSION, leaf_id: null, background_active: true } as const;
   try {
     channel.emit(background);
     await stop.click();
@@ -631,7 +639,7 @@ test("reconnect and immediate new turns replace old stop targets without resendi
     next.emit({ ...background, group_id: "first" });
     await stop.click();
     expect(cancels()[1].group_id).toBe("first");
-    const ack = (index: number) => next.emit({ protocol_version: 2, type: "cancelled", target_channel_id: next.channelId, in_reply_to: cancels()[index].id });
+    const ack = (index: number) => next.emit({ protocol_version: 3, type: "cancelled", target_channel_id: next.channelId, in_reply_to: cancels()[index].id });
     ack(1);
     await expect.element(stopping).toBeDisabled();
     next.emit({ ...background, group_id: "second" });
@@ -680,16 +688,16 @@ async function waitForSendPeer(endpointId: string) {
 
 function readySendSession(channel: TestChannel, session: { session_id: string; session_name: string }, headSeq = 0) {
   const hello = channel.frames.find(frame => frame.type === "session_hello")!;
-  channel.emit({ protocol_version: 2, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: hello.id,
+  channel.emit({ protocol_version: 3, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: hello.id,
     session_id: session.session_id, session_name: session.session_name, leaf_id: null, head_seq: headSeq, self_sender_ref: "self",
     tool_details: 1, background_active: false });
 }
 
 function acknowledgeSend(channel: TestChannel, sent: ReturnType<typeof sentUserMessages>[number], eventSeq = 1) {
   const scope = { session_id: sent.session_id, leaf_id: null, group_id: "send-source-turn", timestamp: 1 };
-  channel.emit({ protocol_version: 2, type: "user_message_status", target_channel_id: channel.channelId, in_reply_to: sent.id,
+  channel.emit({ protocol_version: 3, type: "user_message_status", target_channel_id: channel.channelId, in_reply_to: sent.id,
     ...scope, client_request_id: sent.client_request_id, message_id: "committed-send", status: "committed" });
-  channel.emit({ protocol_version: 2, type: "timeline_event", session_id: sent.session_id, leaf_id: null, event: { ...scope,
+  channel.emit({ protocol_version: 3, type: "timeline_event", session_id: sent.session_id, leaf_id: null, event: { ...scope,
     event_id: "committed-send", message_id: "committed-send", event_seq: eventSeq, kind: "user", origin: "pwa", sender_ref: "self",
     delivery: "normal", status: "committed", blocks: [{ type: "text", text: sent.text }] } });
 }
@@ -868,12 +876,12 @@ test.each([
   } finally { watchWorking.disconnect(); await screen.unmount(); }
 });
 
-test.each(["auto", "download"])("notification clicks cannot take over an active media %s transfer or its list", async intent => {
+test.each(["auto", "download"])("notifications for the same session do not reject an active media %s transfer", async intent => {
   const { screen, channel } = await enterSession(true);
   try {
     const base = { leaf_id: null, session_id: SESSION, group_id: "art", timestamp: 1 };
     const emit = (event: Extract<ServerFrame, { type: "timeline_event" }>["event"]) =>
-      channel.emit({ protocol_version: 2, type: "timeline_event", session_id: SESSION, leaf_id: null, event });
+      channel.emit({ protocol_version: 3, type: "timeline_event", session_id: SESSION, leaf_id: null, event });
     for (const seq of [1, 2]) {
       const image = intent === "auto" && seq === 1;
       emit({ ...base, event_id: `media-${seq}`, event_seq: seq, kind: "custom", truncated: false, payload: {
@@ -890,17 +898,17 @@ test.each(["auto", "download"])("notification clicks cannot take over an active 
     await expect.poll(() => history.state?.piAirMediaList).toBe(true);
     push.receive!(startupNotification());
     await waitForControl(({ request }) => request.type === "list_slots" && request.slot_ids?.[0] === SLOT);
-    await expect.element(screen.getByText("The session linked to this notification is unavailable.", { exact: true })).toBeVisible();
-    await expect.element(list).toBeVisible();
-    expect(history.state?.piAirMediaList).toBe(true);
+    await expect.element(screen.getByText("The session linked to this notification is unavailable.", { exact: true })).not.toBeInTheDocument();
+    await expect.element(list).not.toBeInTheDocument();
+    await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toBeVisible();
+    expect(controlTraffic().filter(({ request }) => request.type === 'session_resource' && request.frame.type === 'file_open'
+      && request.frame.publication_id === 'media-1')).toHaveLength(1);
     expect(controlTraffic().some(({ request }) => request.type === "session_resource" && request.frame.type === "file_close")).toBe(false);
     expect(harness.channels).toHaveLength(1);
-    await list.getByRole("button", { name: "Close", exact: true }).click();
-    await expect.element(list).not.toBeInTheDocument();
   } finally { await screen.unmount(); }
 });
 
-test.each([false, true])("independent reader transfers still require confirmation, bound to the original session (replaced=%s)", async replaced => {
+test.each([false, true])("reader preview does not block navigation and is never assigned to a replacement session (replaced=%s)", async replaced => {
   const { screen, channel } = await enterSession(true);
   const dialog = screen.getByRole("dialog", { name: "Cancel file fetching?", exact: true });
   const newChat = screen.getByTestId("chat-new");
@@ -912,42 +920,37 @@ test.each([false, true])("independent reader transfers still require confirmatio
     const transferId = "script-transfer";
     replyControl(harness.relays[0], route, { type: "session_resource_result", control_version: CONTROL_VERSION, status: "ok",
       target_channel_id: request.channel_id, in_reply_to: request.request_id, result: { slot_id: SLOT, session_id: SESSION, frame: {
-        protocol_version: 2, type: "file_opened", target_channel_id: request.frame.channel_id, in_reply_to: request.frame.id,
-        session_id: SESSION, reference: request.frame.reference, file_version: "a".repeat(64), transfer_id: transferId,
+        protocol_version: 3, type: "file_opened", target_channel_id: request.frame.channel_id, in_reply_to: request.frame.id,
+        session_id: SESSION, reference: request.frame.reference, file_version: "a".repeat(64), resume_anchor: crypto.randomUUID(), transfer_id: transferId,
         file_name: "script.py", mime_type: "text/plain", byte_length: 20, preview: { kind: "text" },
       } } });
-    await waitForControl(({ request }) => request.type === "session_resource" && request.frame.type === "file_read" && request.frame.transfer_id === transferId);
+    const { request: digest, route: digestRoute } = await waitForControl(({ request }) => request.type === "session_resource" && request.frame.type === "file_digest" && request.frame.transfer_id === transferId);
+    if (digest.type !== 'session_resource' || digest.frame.type !== 'file_digest') throw new Error('Expected a file digest');
     await expect.poll(() => document.querySelector(".pwa-file-reader")?.isConnected).toBe(true);
     const reader = document.querySelector(".pwa-file-reader")!;
     const fileCloses = () => controlTraffic().flatMap(({ request }) =>
       request.type === "session_resource" && request.frame.type === "file_close" ? [request] : []);
-    await newChat.click();
-    await expect.element(dialog).toBeVisible();
-    await dialog.getByRole("button", { name: "Stay", exact: true }).click();
-    await expect.element(dialog).not.toBeInTheDocument();
-    expect(reader.isConnected).toBe(true);
-    expect(channel.closed).toBe(false);
-    expect(fileCloses()).toHaveLength(0);
-
-    await newChat.click();
-    await expect.element(dialog).toBeVisible();
     if (replaced) {
       replaceSession(channel);
       const replacement = await waitForHello(1);
       readySession(replacement, true, NEW_SESSION);
       await expect.element(screen.getByText(REMOTE_SWITCH, { exact: true })).toBeVisible();
-      const closedByReplacement = fileCloses();
-      await dialog.getByRole("button", { name: "Cancel and switch", exact: true }).click();
-      await expect.element(dialog).not.toBeInTheDocument();
-      await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toBeVisible();
-      await expect.element(screen.getByText(REMOTE_SWITCH, { exact: true })).toBeVisible();
-      expect(fileCloses()).toEqual(closedByReplacement);
-      expect(fileCloses().some(request => request.session_id === NEW_SESSION)).toBe(false);
-    } else {
-      await dialog.getByRole("button", { name: "Cancel and switch", exact: true }).click();
-      await waitForNewTarget(screen);
-      await expect.poll(() => reader.isConnected).toBe(false);
-      expect(fileCloses()).toMatchObject([{ slot_id: SLOT, session_id: SESSION, frame: { transfer_id: transferId } }]);
+    }
+    await newChat.click();
+    await waitForNewTarget(screen);
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.poll(() => reader.isConnected).toBe(false);
+    expect(fileCloses().some(request => request.session_id === NEW_SESSION)).toBe(false);
+    if (!replaced) {
+      // 切会话只卸载阅读器；原会话中已开始的全文读取仍须等回执，终态只关闭原句柄。
+      expect(fileCloses()).toHaveLength(0);
+      replyControl(harness.relays[0], digestRoute, { type: 'session_resource_result', control_version: CONTROL_VERSION, status: 'ok',
+        target_channel_id: digest.channel_id, in_reply_to: digest.request_id, result: { slot_id: SLOT, session_id: SESSION, frame: {
+          protocol_version: 3, type: 'file_error', code: 'file_changed', transfer_id: transferId,
+          target_channel_id: digest.frame.channel_id, in_reply_to: digest.frame.id, session_id: SESSION,
+        } } });
+      await expect.poll(fileCloses).toMatchObject([{ slot_id: SLOT, session_id: SESSION, frame: { transfer_id: transferId } }]);
+      expect(document.querySelector('.pwa-file-reader')).toBeNull();
     }
   } finally { await screen.unmount(); }
 });
@@ -959,7 +962,7 @@ test.each(["bye", "reset"] as const)("remote replacement keeps source drafts sep
   try {
     replyModels(channel, modelLists(channel)[0].id, ALPHA, "medium", ALPHA_LAUNCH.available_thinking_levels);
     await input.fill("Keep this draft in its original session");
-    if (mode === "reset") channel.emit({ protocol_version: 2, type: "reset", target_channel_id: channel.channelId,
+    if (mode === "reset") channel.emit({ protocol_version: 3, type: "reset", target_channel_id: channel.channelId,
       session_id: SESSION, leaf_id: null, reason: "session_replaced" });
     else replaceSession(channel);
     const replacement = await waitForHello(1);
@@ -1174,7 +1177,7 @@ test("a real workspace migration hands off its draft without bypassing target da
   try {
     replyAttachmentCapabilities(channel);
     await input.fill("Handoff waits for B data");
-    channel.emit({ protocol_version: 2, type: "workspace_switch", operation_id: "switch-data", session_id: SESSION, leaf_id: null,
+    channel.emit({ protocol_version: 3, type: "workspace_switch", operation_id: "switch-data", session_id: SESSION, leaf_id: null,
       workspace_name: "review", status: "completed", target_session_id: NEW_SESSION, created: true });
     replaceSession(channel);
     const replacement = await waitForHello(1);
@@ -1184,7 +1187,7 @@ test("a real workspace migration hands off its draft without bypassing target da
     await expect.element(input).toHaveValue("Handoff waits for B data");
     await expect.element(send).toBeDisabled();
     expect(replacement.frames.some(frame => frame.type === "user_message")).toBe(false);
-    replacement.emit({ protocol_version: 2, target_channel_id: replacement.channelId, in_reply_to: findSync()!.id,
+    replacement.emit({ protocol_version: 3, target_channel_id: replacement.channelId, in_reply_to: findSync()!.id,
       type: "session_history_chunk", session_id: NEW_SESSION, leaf_id: null, chunk_index: 0, fragments: [], final_chunk: true, eos: true,
       events: [{ event_id: "new-record", group_id: "new-turn", event_seq: 1, session_id: NEW_SESSION, leaf_id: null,
         timestamp: 1, kind: "assistant", status: "complete", blocks: [{ type: "text", text: "Verified data in B" }] }] });
@@ -1230,7 +1233,7 @@ test("hot first send shows Working with a late association, then drops it on ver
     await screen.getByPlaceholder("Message your agent…").fill("First hot message");
     await screen.getByRole("button", { name: "Send message", exact: true }).click();
     const sent = channel.frames.find((frame) => frame.type === "user_message")!;
-    const emit = (event: Extract<ServerFrame, { type: "timeline_event" }>["event"]) => channel.emit({ protocol_version: 2, type: "timeline_event", session_id: SESSION, leaf_id: event.leaf_id, event });
+    const emit = (event: Extract<ServerFrame, { type: "timeline_event" }>["event"]) => channel.emit({ protocol_version: 3, type: "timeline_event", session_id: SESSION, leaf_id: event.leaf_id, event });
     const scope = { session_id: SESSION, leaf_id: null, group_id: "our-run", timestamp: 1 };
     emit({ ...scope, event_id: "committed-user", message_id: "committed-user", event_seq: 1, kind: "user", origin: "pwa", sender_ref: "self", delivery: "normal", status: "committed", blocks: [{ type: "text", text: "First hot message" }] });
     emit({ ...scope, event_id: "committed-reply", event_seq: 2, kind: "assistant", status: "complete", blocks: [{ type: "text", text: "Early answer, late association" }] });
@@ -1239,7 +1242,7 @@ test("hot first send shows Working with a late association, then drops it on ver
     await expect.poll(() => document.querySelector(".pwa-chat-new-mark")).toBeNull();
     expect(working()).not.toBeNull();
     expect(document.querySelector(".pwa-composer-stop")).toBeNull();
-    channel.emit({ protocol_version: 2, type: "user_message_status", target_channel_id: channel.channelId, in_reply_to: sent.id,
+    channel.emit({ protocol_version: 3, type: "user_message_status", target_channel_id: channel.channelId, in_reply_to: sent.id,
       session_id: SESSION, leaf_id: null, client_request_id: sent.client_request_id, message_id: "committed-user", group_id: "our-run", status: "committed" });
     await expect.poll(working).toBeNull();
     await expect.element(screen.getByRole("heading", { name: "Demo", exact: true })).toBeVisible();
@@ -1305,7 +1308,7 @@ test.each(["live", "stopped"] as const)("a new Worker keeps the existing %s read
     await vi.waitFor(() => expect(next.frames.some(frame => frame.type === "session_sync")).toBe(true));
     const sync = next.frames.find(frame => frame.type === "session_sync")!;
     expect(reader.isConnected, "while checking the branch").toBe(true);
-    next.emit({ protocol_version: 2, type: "session_history_chunk", session_id: SESSION, leaf_id: null, target_channel_id: next.channelId,
+    next.emit({ protocol_version: 3, type: "session_history_chunk", session_id: SESSION, leaf_id: null, target_channel_id: next.channelId,
       in_reply_to: sync.id, chunk_index: 0, final_chunk: true, eos: true, fragments: [], events: [event] });
     await expect.element(screen.getByPlaceholder(LIVE_INPUT)).not.toHaveAttribute("readonly");
     expect(reader.isConnected, "after handoff").toBe(true);
@@ -1348,9 +1351,9 @@ test.each(["online", "reconnect"] as const)("previously opened sessions keep the
       expect(controlTraffic().some(({ request }) => request.type === "resume_slot" || request.type === "start_slot")).toBe(false);
     } else {
       const [sent] = sentUserMessages(first);
-      first.emit({ protocol_version: 2, type: "user_message_status", target_channel_id: first.channelId, in_reply_to: sent.id,
+      first.emit({ protocol_version: 3, type: "user_message_status", target_channel_id: first.channelId, in_reply_to: sent.id,
         ...scope, client_request_id: sent.client_request_id, message_id: "user-a", status: "committed" });
-      first.emit({ protocol_version: 2, type: "timeline_event", session_id: SESSION, leaf_id: null, event: { ...scope,
+      first.emit({ protocol_version: 3, type: "timeline_event", session_id: SESSION, leaf_id: null, event: { ...scope,
         event_id: "user-a", message_id: "user-a", event_seq: 1, kind: "user", origin: "pwa", sender_ref: "self", delivery: "normal",
         status: "committed", blocks: [{ type: "text", text: "Submitted on A" }] } });
       expect(first.frames.filter(frame => frame.type === "user_message_observed")).toMatchObject([{ client_request_id: sent.client_request_id, message_id: "user-a" }]);
@@ -1358,7 +1361,7 @@ test.each(["online", "reconnect"] as const)("previously opened sessions keep the
     showSharedQueue(first);
     const body = JSON.stringify({ ...scope, event_id: "answer-a", event_seq: mode === "online" ? 2 : 1,
       kind: "assistant", status: "complete", blocks: [{ type: "text", text: "Split reply for A" }] });
-    const fragment = { protocol_version: 2, type: "timeline_event_fragment", session_id: SESSION, leaf_id: null, event_id: "answer-a" } as const;
+    const fragment = { protocol_version: 3, type: "timeline_event_fragment", session_id: SESSION, leaf_id: null, event_id: "answer-a" } as const;
     first.emit({ ...fragment, index: 0, data_base64: btoa(body.slice(0, 48)), final: false });
     await expect.element(input).toHaveValue("Only on B");
     expect(document.querySelector(".pwa-message-list")?.textContent).not.toContain("Queued by another device");
@@ -1387,10 +1390,10 @@ test("mobile navigation retains the failure badge until the error is uncovered o
     await userEvent.click(trigger);
     await expect.poll(() => Boolean(sheet())).toBe(true);
     await expect.poll(() => sheet()?.hasAttribute("data-pwa-moving")).toBe(false);
-    channel.emit({ protocol_version: 2, type: "timeline_event", session_id: SESSION, leaf_id: null, event: {
+    channel.emit({ protocol_version: 3, type: "timeline_event", session_id: SESSION, leaf_id: null, event: {
       ...error, kind: "provider_error", event_id: "only-error", event_seq: 1,
     } });
-    channel.emit({ protocol_version: 2, type: "timeline_event", session_id: SESSION, leaf_id: null, event: {
+    channel.emit({ protocol_version: 3, type: "timeline_event", session_id: SESSION, leaf_id: null, event: {
       ...error, kind: "run_end", status: "error", event_id: "failure-end", event_seq: 2,
     } });
     harness.failedReply = true;
@@ -1445,7 +1448,7 @@ test.each([1440, 390])("switching A → B → A retains the channel and shows ba
     for (const channel of [first, second]) expect(channel.frames.filter(frame => frame.type === "session_status_subscribe")).toHaveLength(2);
     for (const [channel, endpointId, sessionId, branch] of [[first, SLOT, SESSION, "parked"], [second, CURSOR, NEW_SESSION, "visible"]] as const) {
       const id = channel.frames.findLast(frame => frame.type === "session_status_subscribe")!.id;
-      channel.emit({ protocol_version: 2, type: "session_status", target_channel_id: channel.channelId, session_id: sessionId, leaf_id: null,
+      channel.emit({ protocol_version: 3, type: "session_status", target_channel_id: channel.channelId, session_id: sessionId, leaf_id: null,
         subscription_id: id, in_reply_to: id, status: { model: ALPHA, thinking_level: "high", context: null,
           usage: { input: 13, output: 2, cache_read: 0, cache_write: 0, cost: 0, cache_hit_rate_session: null, cache_hit_rate_latest: null }, branch, extensions: [] } });
       const key = makeTimelineScopeId({ deviceId: DEVICE, endpointId, sessionId });
@@ -1465,7 +1468,7 @@ test.each([1440, 390])("switching A → B → A retains the channel and shows ba
     expect(second.closed).toBe(false);
     // 只有后台 B 的订阅已过期：原地握手补缺，不影响 A 的通道和草稿。
     const lease = second.frames.findLast(frame => frame.type === "session_status_subscribe")!;
-    second.emit({ protocol_version: 2, type: "protocol_error", target_channel_id: second.channelId, in_reply_to: lease.id,
+    second.emit({ protocol_version: 3, type: "protocol_error", target_channel_id: second.channelId, in_reply_to: lease.id,
       code: "invalid_channel", message: "Session expired" });
     const hellos = second.frames.filter(frame => frame.type === "session_hello");
     expect(hellos).toHaveLength(2);
@@ -1474,7 +1477,7 @@ test.each([1440, 390])("switching A → B → A retains the channel and shows ba
     expect(renewed.id).not.toBe(lease.id);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const reject = (id: string) => second.emit({ protocol_version: 2, type: "protocol_error", target_channel_id: second.channelId,
+      const reject = (id: string) => second.emit({ protocol_version: 3, type: "protocol_error", target_channel_id: second.channelId,
         in_reply_to: id, code: "invalid_channel", message: "Session expired" });
       reject(renewed.id);
       const last = second.frames.findLast(frame => frame.type === "session_hello")!;
@@ -1500,7 +1503,7 @@ test("only the verified online row offers rename and its first prompt stays out 
   const { screen, channel } = await enterSession();
   try {
     const firstPrompt = "Review the example. Keep the entire user message in the sidebar label.";
-    channel.emit({ protocol_version: 2, type: "timeline_event", session_id: SESSION, leaf_id: null,
+    channel.emit({ protocol_version: 3, type: "timeline_event", session_id: SESSION, leaf_id: null,
       event: { session_id: SESSION, leaf_id: null, event_id: "initial-prompt", event_seq: 1, group_id: "initial-group",
         timestamp: Date.now(), kind: "user", message_id: "initial-prompt", origin: "extension", delivery: "normal", status: "committed",
         blocks: [{ type: "text", text: firstPrompt }] } });
@@ -1545,7 +1548,7 @@ test("/name reports usage or the confirmed name without sending a user message",
     const request = naming.frames.find((frame) => frame.type === "session_name_set")!;
     expect(request).toMatchObject({ session_id: SESSION, session_name: "Project review" });
     await expect.element(input).toHaveValue("/name   Project review  ");
-    naming.emit({ protocol_version: 2, type: "action_ok", target_channel_id: naming.channelId, in_reply_to: request.id,
+    naming.emit({ protocol_version: 3, type: "action_ok", target_channel_id: naming.channelId, in_reply_to: request.id,
       action: "session_name_set", session_id: SESSION, session_name: "Project review" });
     await expect.element(screen.getByRole("heading", { name: "Project review", exact: true })).toBeVisible();
     await expect.element(screen.getByTestId("chat-session-row").getByRole("button", { name: "Project review", exact: true })).toBeVisible();
@@ -1560,7 +1563,7 @@ test("/name reports usage or the confirmed name without sending a user message",
 });
 
 function resetSession(channel: TestChannel) {
-  channel.emit({ protocol_version: 2, type: "reset", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null, reason: "branch_changed" });
+  channel.emit({ protocol_version: 3, type: "reset", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null, reason: "branch_changed" });
 }
 const WITHDRAW_MIDDLE = "The middle original question";
 const WITHDRAW_METADATA_TEXT = "  The displayed attachment message\n";
@@ -1575,7 +1578,7 @@ function withdrawRecords(channel: TestChannel, { large = false, metadata = false
   for (const [index, text] of ["First question", invocation || WITHDRAW_MIDDLE, "Latest question"].entries()) {
     const message_id = `withdraw-${index}`;
     const middle = index === 1;
-    channel.emit({ ...anchor, protocol_version: 2, type: "timeline_event", event: {
+    channel.emit({ ...anchor, protocol_version: 3, type: "timeline_event", event: {
       ...anchor, kind: "user", status: "committed", delivery: "normal",
       ...(middle && (metadata || invocation) ? { origin: "pwa", sender_ref: "self" } : { origin: "extension" }),
       ...(middle && skill ? { skill_ref: true } : {}),
@@ -1589,7 +1592,7 @@ function withdrawRecords(channel: TestChannel, { large = false, metadata = false
     { custom_type: ATTACHMENT_METADATA_TYPE, data: { ...identity, text: WITHDRAW_METADATA_TEXT, attachments: [WITHDRAWN_ATTACHMENT] } },
     { custom_type: ATTACHMENT_MESSAGE_TYPE, data: { ...identity, message_id: "withdraw-1" } },
   ].entries()) {
-    channel.emit({ ...anchor, protocol_version: 2, type: "timeline_event", event: {
+    channel.emit({ ...anchor, protocol_version: 3, type: "timeline_event", event: {
       ...anchor, event_id: `withdraw-custom-${index}`, event_seq: 4 + index, timestamp: 3 + index, kind: "custom", payload, truncated: false,
     } });
   }
@@ -1617,9 +1620,9 @@ async function beginWithdraw(screen: Awaited<ReturnType<typeof renderPwa>>, chan
   await dialog.getByRole("button", { name: WITHDRAW_LABEL, exact: true }).click();
   await expect.poll(() => requests().length).toBe(count + 1);
   const request = requests().at(-1)!;
-  expect(request).toEqual({ protocol_version: 2, type: "session_message_withdraw", id: request.id,
+  expect(request).toEqual({ protocol_version: 3, type: "session_message_withdraw", id: request.id,
     channel_id: channel.channelId, session_id: SESSION, leaf_id: null, message_id: "withdraw-1" });
-  return { protocol_version: 2, type: "action_ok", action: "session_message_withdraw", in_reply_to: request.id,
+  return { protocol_version: 3, type: "action_ok", action: "session_message_withdraw", in_reply_to: request.id,
     target_channel_id: channel.channelId, session_id: request.session_id, message_id: request.message_id } as const;
 }
 
@@ -1632,7 +1635,7 @@ test("a middle message from Pi has a keyboard-accessible withdrawal confirmation
   try {
     withdrawRecords(channel);
     const trigger = await withdrawTrigger();
-    channel.emit({ protocol_version: 2, type: "execution_state", session_id: SESSION, leaf_id: null, group_id: "running-now", background_active: false });
+    channel.emit({ protocol_version: 3, type: "execution_state", session_id: SESSION, leaf_id: null, group_id: "running-now", background_active: false });
     const rect = trigger.element().getBoundingClientRect();
     expect(rect.width).toBeCloseTo(timelineActionHeight(), 1);
     expect(rect.height).toBeCloseTo(timelineActionHeight(), 1);
@@ -1659,7 +1662,7 @@ test.each(["cancelled", "error"] as const)("withdraw blocks duplicate stop until
   const sendSpy = vi.spyOn(channel, "send");
   try {
     withdrawRecords(channel);
-    channel.emit({ protocol_version: 2, type: "execution_state", session_id: SESSION, leaf_id: null, group_id: "running-now", background_active: false });
+    channel.emit({ protocol_version: 3, type: "execution_state", session_id: SESSION, leaf_id: null, group_id: "running-now", background_active: false });
     await expect.element(stop).toBeEnabled();
     const stopButton = stop.element() as HTMLButtonElement;
     // 在 React 把按钮渲染为禁用前触发停止，确认同步门禁也不放行。
@@ -1679,7 +1682,7 @@ test.each(["cancelled", "error"] as const)("withdraw blocks duplicate stop until
     expect(cancels()).toHaveLength(0);
 
     if (outcome === "cancelled") channel.emit({ ...reply, phase: "cancelled" });
-    else channel.emit({ protocol_version: 2, type: "action_error", action: reply.action, target_channel_id: channel.channelId,
+    else channel.emit({ protocol_version: 3, type: "action_error", action: reply.action, target_channel_id: channel.channelId,
       in_reply_to: reply.in_reply_to, error: SESSION_WITHDRAW_QUEUE_NOT_EMPTY });
     await expect.element(stop).toBeEnabled();
     await stop.click();
@@ -1700,12 +1703,12 @@ test.each(["same target", "still syncing", "gone", "other session", "other owner
       await trigger.click();
       const dialog = screen.getByRole("dialog", { name: "Withdraw this message and edit it?" });
       await expect.element(dialog).toBeVisible();
-      channel.emit({ protocol_version: 2, type: "reset", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null, reason: "conflict" });
+      channel.emit({ protocol_version: 3, type: "reset", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null, reason: "conflict" });
       const next = await waitForHello(1);
       const sessionId = mode === "other session" ? NEW_SESSION : SESSION;
       const leaf = "current-leaf";
       const hello = next.frames.find(frame => frame.type === "session_hello")!;
-      const base = { protocol_version: 2, target_channel_id: next.channelId, session_id: sessionId, leaf_id: leaf } as const;
+      const base = { protocol_version: 3, target_channel_id: next.channelId, session_id: sessionId, leaf_id: leaf } as const;
       next.emit({ ...base, type: "session_ready", in_reply_to: hello.id, head_seq: 1, tool_details: 1, background_active: false,
         group_id: "running", self_sender_ref: mode === "other owner" ? "other" : "self" });
       await vi.waitFor(() => expect(next.frames.some(frame => frame.type === "session_sync")).toBe(true));
@@ -1730,7 +1733,7 @@ test.each(["same target", "still syncing", "gone", "other session", "other owner
         return;
       }
       expect(sent).toMatchObject([{ channel_id: next.channelId, session_id: SESSION, leaf_id: leaf, message_id: messageId }]);
-      next.emit({ protocol_version: 2, target_channel_id: next.channelId, type: "action_ok", action: "session_message_withdraw",
+      next.emit({ protocol_version: 3, target_channel_id: next.channelId, type: "action_ok", action: "session_message_withdraw",
         phase: "completed", in_reply_to: sent[0]!.id, session_id: SESSION, message_id: messageId, draft: { attachments_unavailable: false } });
       await expect.element(input).toHaveValue(WITHDRAW_MIDDLE);
     } finally { await screen.unmount(); }
@@ -1831,7 +1834,7 @@ test.each(["empty", "existing text", "existing attachment", "typed while waiting
         await vi.waitFor(() => expect(next.frames.some((frame) => frame.type === "session_sync")).toBe(true));
         await expect.element(send).toBeDisabled();
         const sync = next.frames.find((frame) => frame.type === "session_sync")!;
-        next.emit({ protocol_version: 2, type: "session_history_chunk", session_id: SESSION, leaf_id: null, target_channel_id: next.channelId,
+        next.emit({ protocol_version: 3, type: "session_history_chunk", session_id: SESSION, leaf_id: null, target_channel_id: next.channelId,
           in_reply_to: sync.id, chunk_index: 0, fragments: [], final_chunk: true, eos: true, events: [{
             session_id: SESSION, leaf_id: null, kind: "user", origin: "extension", status: "committed", delivery: "normal",
             event_id: "withdraw-0", message_id: "withdraw-0", group_id: "group-0", event_seq: 1, timestamp: 0,
@@ -1869,7 +1872,7 @@ test("withdraw cancellation and queue errors release the send gate without repla
     const send = screen.getByRole("button", { name: "Send message", exact: true });
     await input.fill("keep my draft");
     const first = await beginWithdraw(screen, channel);
-    const error = { protocol_version: 2, type: "action_error", action: first.action, target_channel_id: channel.channelId, in_reply_to: "old-request", error: SESSION_WITHDRAW_QUEUE_NOT_EMPTY } as const;
+    const error = { protocol_version: 3, type: "action_error", action: first.action, target_channel_id: channel.channelId, in_reply_to: "old-request", error: SESSION_WITHDRAW_QUEUE_NOT_EMPTY } as const;
     channel.emit(error);
     await expect.element(send).toBeDisabled();
     channel.emit({ ...first, phase: "cancelled" });
@@ -1893,7 +1896,7 @@ test("withdrawal timeout only re-handshakes and invalidates the saved context", 
       cache_hit_rate_session: null, cache_hit_rate_latest: null };
     const context = { tokens: 380, window: 1000, level: "normal", auto_compact: true } as const;
     const subscription = channel.frames.find(frame => frame.type === "session_status_subscribe")!;
-    channel.emit({ protocol_version: 2, type: "session_status", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null,
+    channel.emit({ protocol_version: 3, type: "session_status", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null,
       subscription_id: subscription.id, in_reply_to: subscription.id, status: { context, usage, branch: "previous-branch", extensions: [] } });
     const key = makeTimelineScopeId({ deviceId: DEVICE, endpointId: SLOT, sessionId: SESSION });
     const record = () => getPwaDatabase().sessions.get(key).then(record => record?.lastStatus);
@@ -1974,26 +1977,26 @@ function retryCancellations(channel: TestChannel) {
 type RetryState = Extract<ServerFrame, { type: "retry_state" }>;
 type WaitingRetry = Extract<RetryState, { status: "waiting" }>;
 function retryWaiting(channel: TestChannel, overrides: Partial<WaitingRetry> = {}) {
-  channel.emit({ protocol_version: 2, type: "retry_state", target_channel_id: channel.channelId, session_id: SESSION, subscription_id: retrySubscriptions(channel)[0].id,
+  channel.emit({ protocol_version: 3, type: "retry_state", target_channel_id: channel.channelId, session_id: SESSION, subscription_id: retrySubscriptions(channel)[0].id,
     revision: 0, status: "waiting", retry_id: "retry-one", attempt: 1, max_attempts: 3, remaining_ms: 60_000, can_cancel: true, ...overrides });
 }
 function retryResult(channel: TestChannel, result: Extract<ServerFrame, { type: "retry_cancel_result" }>["result"], overrides: Partial<Extract<ServerFrame, { type: "retry_cancel_result" }>> = {}) {
   const request = retryCancellations(channel).at(-1)!;
-  channel.emit({ protocol_version: 2, type: "retry_cancel_result", target_channel_id: channel.channelId, session_id: request.session_id,
+  channel.emit({ protocol_version: 3, type: "retry_cancel_result", target_channel_id: channel.channelId, session_id: request.session_id,
     subscription_id: request.subscription_id, in_reply_to: request.id, retry_id: request.retry_id, result, ...overrides });
 }
 function replyCommands(channel: TestChannel, requestId: string, name: string, target = channel.channelId) {
-  channel.emit({ protocol_version: 2, type: "commands_list", target_channel_id: target, in_reply_to: requestId, commands: [{ name, source: "skill" }], truncated: false });
+  channel.emit({ protocol_version: 3, type: "commands_list", target_channel_id: target, in_reply_to: requestId, commands: [{ name, source: "skill" }], truncated: false });
 }
 function replyCompact(channel: TestChannel, requestId: string, phase: "accepted" | "completed" | "cancelled") {
-  channel.emit({ protocol_version: 2, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: requestId, action: "session_compact", phase });
+  channel.emit({ protocol_version: 3, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: requestId, action: "session_compact", phase });
 }
 
 function reloadRequests(channel: TestChannel) {
   return channel.frames.filter((frame) => frame.type === "session_reload");
 }
 function replyReload(channel: TestChannel, requestId: string, phase: "accepted" | "completed", sessionId = SESSION) {
-  channel.emit({ protocol_version: 2, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: requestId, action: "session_reload", phase, session_id: sessionId });
+  channel.emit({ protocol_version: 3, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: requestId, action: "session_reload", phase, session_id: sessionId });
 }
 function modelLists(channel: TestChannel) {
   return channel.frames.filter((frame) => frame.type === "list_models");
@@ -2017,15 +2020,15 @@ async function firstModelsRequest(channel: TestChannel, sessionId = SESSION) {
 }
 function replyModels(channel: TestChannel, requestId: string, current: WireModel, thinking: ThinkingLevel, levels: ThinkingLevel[],
   overrides: Partial<Pick<ModelsReply, "target_channel_id" | "models" | "truncated" | "provider_binding">> = {}) {
-  channel.emit({ protocol_version: 2, type: "models_list", target_channel_id: channel.channelId, in_reply_to: requestId, models: [LISTED_ALPHA, LISTED_BETA],
+  channel.emit({ protocol_version: 3, type: "models_list", target_channel_id: channel.channelId, in_reply_to: requestId, models: [LISTED_ALPHA, LISTED_BETA],
     current, truncated: false, thinking_level: thinking, available_thinking_levels: levels, ...overrides });
 }
 function replyModelSet(channel: TestChannel, requestId: string, model: WireModel, thinking: ThinkingLevel, levels: ThinkingLevel[]) {
-  channel.emit({ protocol_version: 2, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: requestId, action: "model_set",
+  channel.emit({ protocol_version: 3, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: requestId, action: "model_set",
     model, thinking_level: thinking, available_thinking_levels: levels });
 }
 function replyThinkingSet(channel: TestChannel, requestId: string, thinking: ThinkingLevel) {
-  channel.emit({ protocol_version: 2, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: requestId, action: "thinking_set", thinking_level: thinking });
+  channel.emit({ protocol_version: 3, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: requestId, action: "thinking_set", thinking_level: thinking });
 }
 function modelSettings(screen: Awaited<ReturnType<typeof renderPwa>>) {
   return screen.getByRole("button", { name: /^Model and thinking settings, current/ });
@@ -2288,14 +2291,14 @@ test.each(["model_set", "thinking_set"] as const)("a failed %s reads back the ot
       await vi.waitFor(() => expect(launchWrites(channel)).toMatchObject([change, thinking]));
     }
     const failed = launchWrites(channel).at(-1)!;
-    if (action === "model_set") channel.emit({ protocol_version: 2, type: "action_error", target_channel_id: channel.channelId, in_reply_to: failed.id, action, error: "Model selection rejected" });
-    else channel.emit({ protocol_version: 2, type: "protocol_error", target_channel_id: channel.channelId, in_reply_to: failed.id, code: "invalid_message", message: "Model changed" });
+    if (action === "model_set") channel.emit({ protocol_version: 3, type: "action_error", target_channel_id: channel.channelId, in_reply_to: failed.id, action, error: "Model selection rejected" });
+    else channel.emit({ protocol_version: 3, type: "protocol_error", target_channel_id: channel.channelId, in_reply_to: failed.id, code: "invalid_message", message: "Model changed" });
     await vi.waitFor(() => expect(modelLists(channel)).toMatchObject([initial, modelRequestScope(channel)]));
     const readback = modelLists(channel)[1];
     expect(readback.id).not.toBe(initial.id);
     const subscription = channel.frames.find(frame => frame.type === "session_status_subscribe")!;
     flushSync(() => {
-      channel.emit({ protocol_version: 2, type: "session_status", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null,
+      channel.emit({ protocol_version: 3, type: "session_status", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null,
         subscription_id: subscription.id, in_reply_to: subscription.id,
         status: { model: actual, thinking_level: "low", branch: null, context: null, extensions: [], usage: { input: 0, output: 0, cache_read: 0, cache_write: 0,
           cost: 0, cache_hit_rate_session: null, cache_hit_rate_latest: null } } });
@@ -2342,11 +2345,11 @@ test.each(['retry', 'refresh', 'attachment', 'two failures'] as const)('unverifi
     const original = screen.getByText(first, { exact: true }).element().closest('article');
     expect(original).not.toBeNull();
     await input.fill(next);
-    channel.emit({ protocol_version: 2, type: "action_error", target_channel_id: channel.channelId, in_reply_to: launchWrites(channel)[0].id,
+    channel.emit({ protocol_version: 3, type: "action_error", target_channel_id: channel.channelId, in_reply_to: launchWrites(channel)[0].id,
       action: "model_set", error: "Model selection rejected" });
     await vi.waitFor(() => expect(modelLists(channel)).toHaveLength(2));
     const read = modelLists(channel)[1];
-    channel.emit({ protocol_version: 2, type: "protocol_error", target_channel_id: channel.channelId, in_reply_to: read.id,
+    channel.emit({ protocol_version: 3, type: "protocol_error", target_channel_id: channel.channelId, in_reply_to: read.id,
       code: "internal_error", message: "Configuration unavailable" });
     const retry = screen.getByRole('button', { name: 'Retry send', exact: true });
     await expect.element(retry).toBeVisible();
@@ -2372,11 +2375,11 @@ test.each(['retry', 'refresh', 'attachment', 'two failures'] as const)('unverifi
       await modelChoice(screen, BETA_REASONING).click();
       await send.click();
       await expect.element(input).toHaveValue('');
-      channel.emit({ protocol_version: 2, type: 'action_error', target_channel_id: channel.channelId,
+      channel.emit({ protocol_version: 3, type: 'action_error', target_channel_id: channel.channelId,
         in_reply_to: launchWrites(channel)[1].id, action: 'model_set', error: 'Model selection rejected' });
       const failRead = async (count: number) => {
         await vi.waitFor(() => expect(modelLists(channel)).toHaveLength(count));
-        channel.emit({ protocol_version: 2, type: 'protocol_error', target_channel_id: channel.channelId,
+        channel.emit({ protocol_version: 3, type: 'protocol_error', target_channel_id: channel.channelId,
           in_reply_to: modelLists(channel)[count - 1].id, code: 'internal_error', message: 'Configuration unavailable' });
         await vi.waitFor(() => expect(retry.elements()).toHaveLength(2));
       };
@@ -2426,7 +2429,7 @@ test("matches command discovery to the ready session and ignores stale requests 
     await expect.element(item("/skill:wrong-channel")).not.toBeInTheDocument();
 
     const leaf = "user-leaf";
-    channel.emit({ protocol_version: 2, type: "timeline_event", session_id: SESSION, leaf_id: leaf, event: {
+    channel.emit({ protocol_version: 3, type: "timeline_event", session_id: SESSION, leaf_id: leaf, event: {
       kind: "user", event_id: "user-event", event_seq: 1, message_id: "user-event", group_id: "group", session_id: SESSION, leaf_id: leaf, timestamp: 2,
       blocks: [{ type: "text", text: "A new live event" }], origin: "extension", delivery: "normal", status: "committed",
     } });
@@ -2448,7 +2451,7 @@ test("matches command discovery to the ready session and ignores stale requests 
     await expect.element(item("/skill:before-reset")).not.toBeInTheDocument();
     await expect.element(item("/skill:old-channel")).not.toBeInTheDocument();
     await expect.element(item("/skill:late")).not.toBeInTheDocument();
-    replacement.emit({ protocol_version: 2, type: "protocol_error", target_channel_id: replacement.channelId, in_reply_to: newQuery.id, code: "invalid_leaf", message: "private query failure" });
+    replacement.emit({ protocol_version: 3, type: "protocol_error", target_channel_id: replacement.channelId, in_reply_to: newQuery.id, code: "invalid_leaf", message: "private query failure" });
     replyCommands(replacement, newQuery.id, "skill:after-error");
     await expect.element(item("/new New session")).not.toBeInTheDocument();
     await expect.element(item("/skill:after-error")).not.toBeInTheDocument();
@@ -2469,7 +2472,7 @@ test("reload keeps a typed draft editable and clears only its unchanged version 
     await input.fill("/reload");
     await send.click();
     const [request] = reloadRequests(channel);
-    expect(request).toEqual({ protocol_version: 2, type: "session_reload", id: request.id, channel_id: channel.channelId, session_id: SESSION, leaf_id: null });
+    expect(request).toEqual({ protocol_version: 3, type: "session_reload", id: request.id, channel_id: channel.channelId, session_id: SESSION, leaf_id: null });
     replyReload(channel, request.id, "accepted");
     replyReload(channel, request.id, "completed", "wrong-session");
     await expect.element(screen.getByText("Reloading session resources…")).toBeVisible();
@@ -2529,7 +2532,7 @@ test.each(["execution", "discovery"])("typed compact while running (%s) explains
   const { screen, channel } = await enterSession(true);
   try {
     if (signal === "execution") {
-      channel.emit({ protocol_version: 2, type: "execution_state", session_id: SESSION, leaf_id: null, group_id: "busy", background_active: false });
+      channel.emit({ protocol_version: 3, type: "execution_state", session_id: SESSION, leaf_id: null, group_id: "busy", background_active: false });
       await expect.element(screen.getByRole("button", { name: "Stop current task" })).toBeEnabled();
     } else {
       flushSync(() => harness.relays[0].emit("control", { type: "endpoint_upserted", device_id: DEVICE, control_runtime_id: CONTROL,
@@ -2548,7 +2551,7 @@ test("reload broadcasts replace command discovery, while busy menu replies prese
   const { screen, channel } = await enterSession(true);
   try {
     const queries = () => channel.frames.filter((frame) => frame.type === "list_commands");
-    const broadcast = (session_id = SESSION) => channel.emit({ protocol_version: 2, type: "session_reloaded", session_id, leaf_id: null });
+    const broadcast = (session_id = SESSION) => channel.emit({ protocol_version: 3, type: "session_reloaded", session_id, leaf_id: null });
     const trigger = screen.getByRole("button", { name: "Pi commands", exact: true });
     const input = screen.getByPlaceholder("Message your agent…");
     const send = screen.getByRole("button", { name: "Send message", exact: true });
@@ -2572,14 +2575,14 @@ test("reload broadcasts replace command discovery, while busy menu replies prese
     await reload.click();
     await vi.waitFor(() => expect(reloadRequests(channel)).toHaveLength(1));
     const [request] = reloadRequests(channel);
-    channel.emit({ protocol_version: 2, type: "action_error", action: "session_reload", target_channel_id: channel.channelId, in_reply_to: request.id, error: SESSION_RELOAD_BUSY });
+    channel.emit({ protocol_version: 3, type: "action_error", action: "session_reload", target_channel_id: channel.channelId, in_reply_to: request.id, error: SESSION_RELOAD_BUSY });
     await expect.element(screen.getByText("The session is busy. Try /reload once it is idle.")).toBeVisible();
     await expect.element(input).toHaveValue("unrelated draft");
     expect(queries()).toHaveLength(2);
     await input.fill("/reload");
     await send.click();
     const second = reloadRequests(channel)[1];
-    channel.emit({ protocol_version: 2, type: "action_error", action: "session_reload", target_channel_id: channel.channelId, in_reply_to: second.id, error: SESSION_RELOAD_FAILED });
+    channel.emit({ protocol_version: 3, type: "action_error", action: "session_reload", target_channel_id: channel.channelId, in_reply_to: second.id, error: SESSION_RELOAD_FAILED });
     await expect.element(screen.getByText("Could not reload session resources. Try again.")).toBeVisible();
     await expect.element(input).toHaveValue("/reload");
     expect(queries()).toHaveLength(3);
@@ -2636,7 +2639,7 @@ test("correlates retry snapshots and cancellation, reads the latest leaf, and wa
     retryWaiting(channel, { revision: 0, attempt: 2, can_cancel: false });
 
     const leaf = "retry-new-leaf";
-    channel.emit({ protocol_version: 2, type: "timeline_event", session_id: SESSION, leaf_id: leaf, event: {
+    channel.emit({ protocol_version: 3, type: "timeline_event", session_id: SESSION, leaf_id: leaf, event: {
       kind: "user", event_id: "retry-user-event", event_seq: 1, message_id: "retry-user-event", group_id: "retry-group", session_id: SESSION, leaf_id: leaf, timestamp: 2,
       blocks: [{ type: "text", text: "Append while waiting" }], origin: "extension", delivery: "normal", status: "committed",
     } });
@@ -2656,7 +2659,7 @@ test("correlates retry snapshots and cancellation, reads the latest leaf, and wa
     retryResult(channel, "accepted");
     await expect.element(cancel).not.toBeInTheDocument();
     await expect.element(waiting).toBeVisible();
-    channel.emit({ protocol_version: 2, type: "retry_state", target_channel_id: channel.channelId, session_id: SESSION, subscription_id: subscription.id, revision: 3, status: "idle" });
+    channel.emit({ protocol_version: 3, type: "retry_state", target_channel_id: channel.channelId, session_id: SESSION, subscription_id: subscription.id, revision: 3, status: "idle" });
     await expect.element(waiting).not.toBeInTheDocument();
   } finally { await screen.unmount(); }
 });
@@ -2678,7 +2681,7 @@ test("shows an observation-only retry and applies guarded cancellation outcomes"
     retryWaiting(channel, { revision: 3, retry_id: "retry-two", attempt: 2 });
     await cancel.click();
     const request = retryCancellations(channel).at(-1)!;
-    channel.emit({ protocol_version: 2, type: "protocol_error", target_channel_id: channel.channelId, in_reply_to: request.id, code: "invalid_message", message: "private cancel failure" });
+    channel.emit({ protocol_version: 3, type: "protocol_error", target_channel_id: channel.channelId, in_reply_to: request.id, code: "invalid_message", message: "private cancel failure" });
     await expect.element(screen.getByText("Retry cancellation not confirmed.", { exact: true })).toBeVisible();
     expect(document.querySelector(".pwa-status-error")).toBeNull();
     retryWaiting(channel, { revision: 4, retry_id: "retry-three", attempt: 3 });
@@ -2707,7 +2710,7 @@ test("clears retry state on reset and offline, then trusts only a fresh subscrip
     expect(replacement.channelId).toBe(channel.channelId);
     retryWaiting(channel, { subscription_id: next.id, revision: 99 });
     retryWaiting(replacement, { subscription_id: first.id, revision: 99 });
-    replacement.emit({ protocol_version: 2, type: "protocol_error", target_channel_id: replacement.channelId, in_reply_to: retryCancellations(channel)[0].id, code: "invalid_leaf", message: "private stale cancel" });
+    replacement.emit({ protocol_version: 3, type: "protocol_error", target_channel_id: replacement.channelId, in_reply_to: retryCancellations(channel)[0].id, code: "invalid_leaf", message: "private stale cancel" });
     await expect.element(screen.getByText(/^Automatic retry/)).not.toBeInTheDocument();
     retryWaiting(replacement, { attempt: 2, remaining_ms: 12_000 });
     retryResult(channel, "not_waiting", { subscription_id: next.id });
@@ -2733,7 +2736,7 @@ test("settles a typed compact draft only on a matching completion and preserves 
     expect(request).toMatchObject({ instructions: "Keep context\nAnd decisions" });
     replyCompact(channel, "unrelated-request", "completed");
     replyCompact(channel, request.id, "accepted");
-    channel.emit({ protocol_version: 2, type: "compaction_activity", session_id: SESSION, leaf_id: null, reason: "manual", status: "completed" });
+    channel.emit({ protocol_version: 3, type: "compaction_activity", session_id: SESSION, leaf_id: null, reason: "manual", status: "completed" });
     await expect.element(input).toHaveValue(draft);
     await send.click();
     expect(channel.frames.filter((frame) => frame.type === "session_compact")).toHaveLength(1);
@@ -2767,7 +2770,7 @@ test("hands off compaction failure in the same commit and retains its timeline a
     sendAssistantRecord(channel, SESSION, "Before compaction");
     const before = screen.getByText("Before compaction", { exact: true });
     await expect.element(before).toBeVisible();
-    const activity = { protocol_version: 2, type: "compaction_activity", session_id: SESSION, leaf_id: null, reason: "threshold" } as const;
+    const activity = { protocol_version: 3, type: "compaction_activity", session_id: SESSION, leaf_id: null, reason: "threshold" } as const;
     const running = screen.getByText(runningText, { exact: true });
     const failed = screen.getByText(failureText, { exact: true });
     channel.emit({ ...activity, status: "running" });
@@ -2780,7 +2783,7 @@ test("hands off compaction failure in the same commit and retains its timeline a
     expect(document.querySelector(".pwa-compaction-status")).toBeNull();
     expect(commits.find((commit) => !commit.running)).toEqual({ running: false, failed: true });
 
-    channel.emit({ protocol_version: 2, type: "timeline_event", session_id: SESSION, leaf_id: null, event: {
+    channel.emit({ protocol_version: 3, type: "timeline_event", session_id: SESSION, leaf_id: null, event: {
       event_id: "later-answer", event_seq: 2, session_id: SESSION, leaf_id: null, timestamp: 2, group_id: "later-run",
       kind: "assistant", status: "complete", blocks: [{ type: "text", text: "After compaction" }],
     } });
@@ -2993,7 +2996,7 @@ test.each([1280, 390])("worktree links follow the reply that created each author
   try {
     let seq = 0;
     const emit = (event: Extract<ServerFrame, { type: "timeline_event" }>["event"]) =>
-      channel.emit({ protocol_version: 2, type: "timeline_event", session_id: SESSION, leaf_id: null, event });
+      channel.emit({ protocol_version: 3, type: "timeline_event", session_id: SESSION, leaf_id: null, event });
     const turn = (group_id: string, targets: string[]) => {
       const scope = { session_id: SESSION, leaf_id: null, group_id, timestamp: Date.now() };
       for (const worktree_session_id of targets) {
@@ -3363,7 +3366,7 @@ test("an online handoff preserves the menu and status shell and shows the named 
     const first = await waitForHello();
     readySession(first, true);
     const id = first.frames.find(frame => frame.type === "session_status_subscribe")!.id;
-    first.emit({ protocol_version: 2, type: "session_status", target_channel_id: first.channelId, session_id: SESSION, leaf_id: null,
+    first.emit({ protocol_version: 3, type: "session_status", target_channel_id: first.channelId, session_id: SESSION, leaf_id: null,
       subscription_id: id, in_reply_to: id, status: { context: null, usage: { input: 111, output: 12, cache_read: 0, cache_write: 0,
         cost: 0, cache_hit_rate_session: null, cache_hit_rate_latest: null }, branch: "synthetic", extensions: [] } });
     sendAssistantRecord(first, SESSION, "Source conversation");
@@ -3496,14 +3499,14 @@ test.each(["silent", "unsupported_type"] as const)("a %s legacy retry subscripti
   const { screen, channel } = await enterSession();
   try {
     const [subscription] = retrySubscriptions(channel);
-    if (result === "unsupported_type") channel.emit({ protocol_version: 2, type: "protocol_error", target_channel_id: channel.channelId, in_reply_to: subscription.id, code: result, message: "private subscription failure" });
+    if (result === "unsupported_type") channel.emit({ protocol_version: 3, type: "protocol_error", target_channel_id: channel.channelId, in_reply_to: subscription.id, code: result, message: "private subscription failure" });
     await screen.getByPlaceholder("Message your agent…").fill("hello minimal worker");
     await screen.getByRole("button", { name: "Send message", exact: true }).click();
     const sent = channel.frames.find((frame) => frame.type === "user_message");
     expect(sent?.type).toBe("user_message");
     if (!sent || sent.type !== "user_message") throw new Error("missing user_message");
     expect(sent).not.toHaveProperty("streaming_behavior");
-    channel.emit({ protocol_version: 2, type: "user_message_status", target_channel_id: channel.channelId, in_reply_to: sent.id, session_id: SESSION, leaf_id: null, client_request_id: sent.client_request_id, status: "unknown_delivery" });
+    channel.emit({ protocol_version: 3, type: "user_message_status", target_channel_id: channel.channelId, in_reply_to: sent.id, session_id: SESSION, leaf_id: null, client_request_id: sent.client_request_id, status: "unknown_delivery" });
     await expect.element(screen.getByText("Not confirmed", { exact: true })).toBeVisible();
     await expect.element(screen.getByRole("button", { name: "Cancel retry", exact: true })).not.toBeInTheDocument();
     expect(document.querySelector(".pwa-status-error")).toBeNull();
@@ -3526,7 +3529,7 @@ test("shows basic controls only after this session confirms the legacy capabilit
     await expect.element(panel).toBeVisible();
 
     const newSession = "88888888-8888-4888-8888-888888888888";
-    channel.emit({ protocol_version: 2, type: "bye", session_id: SESSION, leaf_id: null, reason: "session_replaced" });
+    channel.emit({ protocol_version: 3, type: "bye", session_id: SESSION, leaf_id: null, reason: "session_replaced" });
     await vi.waitFor(() => expect(harness.channels).toHaveLength(2));
     const replacement = harness.channels[1];
     await expect.element(panel).not.toBeInTheDocument();
@@ -3584,13 +3587,13 @@ test("model input reflects only correlated action_ok and reports protocol failur
     await screen.getByLabelText("Model ID", { exact: true }).fill("demo");
     await screen.getByRole("button", { name: "Set model", exact: true }).click();
     const request = channel.frames.find((frame) => frame.type === "model_set")!;
-    channel.emit({ protocol_version: 2, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: "unrelated", action: "model_set", thinking_level: "off", model: { provider: "local", id: "wrong", name: "Wrong", reasoning: false, context_window: 1000, vision: false } });
+    channel.emit({ protocol_version: 3, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: "unrelated", action: "model_set", thinking_level: "off", model: { provider: "local", id: "wrong", name: "Wrong", reasoning: false, context_window: 1000, vision: false } });
     await expect.element(screen.getByText("Waiting for the model result…", { exact: true })).toBeVisible();
-    channel.emit({ protocol_version: 2, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: request.id, action: "model_set", thinking_level: "off", model: { provider: "local", id: "demo", name: "Demo", reasoning: false, context_window: 1000, vision: false } });
+    channel.emit({ protocol_version: 3, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: request.id, action: "model_set", thinking_level: "off", model: { provider: "local", id: "demo", name: "Demo", reasoning: false, context_window: 1000, vision: false } });
     await expect.element(screen.getByText("Model updated: local / demo", { exact: true })).toBeVisible();
     await screen.getByRole("button", { name: "Set model", exact: true }).click();
     const failed = channel.frames.filter((frame) => frame.type === "model_set").at(-1)!;
-    channel.emit({ protocol_version: 2, type: "protocol_error", target_channel_id: channel.channelId, in_reply_to: failed.id, code: "invalid_message", message: "private host error" });
+    channel.emit({ protocol_version: 3, type: "protocol_error", target_channel_id: channel.channelId, in_reply_to: failed.id, code: "invalid_message", message: "private host error" });
     await expect.element(screen.getByText("Model setting failed. Check provider and model_id.", { exact: true })).toBeVisible();
     expect(document.body.textContent).not.toContain("private host error");
   } finally { await screen.unmount(); }
@@ -3601,10 +3604,10 @@ test("ping requires matching channel and request and releases on device offline"
   try {
     await screen.getByRole("button", { name: "Check connection", exact: true }).click();
     const ping = channel.frames.find((frame) => frame.type === "ping")!;
-    channel.emit({ protocol_version: 2, type: "pong", target_channel_id: "wrong_channel", in_reply_to: ping.id });
-    channel.emit({ protocol_version: 2, type: "pong", target_channel_id: channel.channelId, in_reply_to: "wrong_request" });
+    channel.emit({ protocol_version: 3, type: "pong", target_channel_id: "wrong_channel", in_reply_to: ping.id });
+    channel.emit({ protocol_version: 3, type: "pong", target_channel_id: channel.channelId, in_reply_to: "wrong_request" });
     await expect.element(screen.getByText("Waiting for Pong…", { exact: true })).toBeVisible();
-    channel.emit({ protocol_version: 2, type: "pong", target_channel_id: channel.channelId, in_reply_to: ping.id });
+    channel.emit({ protocol_version: 3, type: "pong", target_channel_id: channel.channelId, in_reply_to: ping.id });
     await expect.element(screen.getByText("Pong received from this session.", { exact: true })).toBeVisible();
     harness.relays[0].emit("control", { type: "device_offline", device_id: DEVICE, control_runtime_id: CONTROL });
     await vi.waitFor(() => expect(channel.closed).toBe(true));
@@ -3731,7 +3734,7 @@ test('a fresh offline app restores the last live status, extensions, channel and
   try {
     withdrawRecords(channel);
     const subscription = channel.frames.find(frame => frame.type === 'session_status_subscribe')!;
-    channel.emit({ protocol_version: 2, type: 'session_status', target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null,
+    channel.emit({ protocol_version: 3, type: 'session_status', target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null,
       subscription_id: subscription.id, in_reply_to: subscription.id, status: { model: MANAGED_ALPHA_WIRE, thinking_level: 'high',
         context: null, usage: { input: 237, output: 31, cache_read: 0, cache_write: 0, cost: 0, cache_hit_rate_session: null, cache_hit_rate_latest: null },
         provider_binding: { groupId: MODEL_GROUP, groupName: 'Example group', channel: 'Example API', imageAccount: 'Demo images', stale: false },
@@ -3814,7 +3817,7 @@ test("desktop launch status keeps its preview and quota lease until live status 
     });
     await vi.waitFor(() => expect(sentUserMessages(channel)).toEqual([expect.objectContaining({ text })]));
     const [sent] = sentUserMessages(channel);
-    channel.emit({ protocol_version: 2, type: "user_message_status", target_channel_id: channel.channelId, in_reply_to: sent.id,
+    channel.emit({ protocol_version: 3, type: "user_message_status", target_channel_id: channel.channelId, in_reply_to: sent.id,
       session_id: SESSION, leaf_id: null, client_request_id: sent.client_request_id, message_id: "preview-first-message", group_id: "preview-turn", status: "committed" });
     await expect.element(screen.getByPlaceholder(LIVE_INPUT)).not.toHaveAttribute("readonly");
     await expect.element(screen.getByText(text, { exact: true })).toBeVisible();
@@ -3826,7 +3829,7 @@ test("desktop launch status keeps its preview and quota lease until live status 
     await vi.waitFor(() => expect(findLease()).toBeDefined());
     const lease = findLease()!;
     const liveStatus = (branch: string, provider_binding: ProviderBinding, first = false) => channel.emit({
-      protocol_version: 2, type: "session_status", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null,
+      protocol_version: 3, type: "session_status", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null,
       subscription_id: lease.id, ...(first ? { in_reply_to: lease.id } : {}),
       status: { model: { ...BETA, provider: "pm" }, thinking_level: "off", branch, context: null, extensions: [], provider_binding,
         usage: { input: 10, output: 2, cache_read: 0, cache_write: 0, cost: 0, cache_hit_rate_session: null, cache_hit_rate_latest: null } },
@@ -4713,8 +4716,9 @@ test.each(["retry", "new session", "settings"] as const)("a settled start failur
     const bubble = document.querySelector(".pwa-message.user");
     replyControl(harness.relays[0], original.route, { type: "start_slot_result", control_version: CONTROL_VERSION,
       target_channel_id: original.request.channel_id, in_reply_to: original.request.request_id, status: "error", error: { code: "runtime_error" } });
-    await expectColdFailure(screen, text);
-    await expect.element(screen.getByTestId("chat-session-row")).not.toBeInTheDocument();
+    await expectColdFailure(screen, text, { started: action !== 'retry' });
+    if (action === 'retry') await expect.element(screen.getByTestId('chat-session-row')).not.toBeInTheDocument();
+    else await expect.element(screen.getByTestId('chat-session-row')).toBeVisible();
     const retry = screen.getByRole("button", RETRY_SEND);
     expect(retry.element().querySelector("svg.lucide-refresh-cw")).not.toBeNull();
     if (action !== "retry") {
@@ -4722,11 +4726,16 @@ test.each(["retry", "new session", "settings"] as const)("a settled start failur
         await screen.getByRole("button", { name: "Open settings", exact: true }).click();
         await expect.element(screen.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
         await screen.getByRole("button", { name: "Back to workspace", exact: true }).click();
-      } else await screen.getByTestId("chat-new").click();
-      await waitForNewTarget(screen);
-      await expect.element(screen.getByTestId("chat-first-input")).toHaveValue(text);
-      await expect.element(removeFile).toBeVisible();
-      expect(document.querySelector(".pwa-message.user")).toBeNull();
+      } else {
+        await screen.getByTestId('chat-new').click();
+        await waitForNewTarget(screen);
+        await expect.element(screen.getByTestId('chat-first-input')).toHaveValue('');
+        await expect.element(removeFile).not.toBeInTheDocument();
+        expect(document.querySelector('.pwa-message.user')).toBeNull();
+        await screen.getByTestId('chat-session-row').getByRole('button').first().click();
+      }
+      await expectColdFailure(screen, text, { started: true });
+      await expect.element(screen.getByRole('group', { name: 'original.txt', exact: true })).toBeVisible();
       expect(controlTraffic().filter(({ request }) => request.type === "start_slot")).toHaveLength(1);
       expect(harness.channels).toHaveLength(0);
       return;
@@ -4740,6 +4749,56 @@ test.each(["retry", "new session", "settings"] as const)("a settled start failur
     await vi.waitFor(() => expect(channel.frames.filter(frame => frame.type === "user_message")).toEqual([expect.objectContaining({ text })]));
     expect(controlTraffic().filter(({ request }) => request.type === "start_slot")).toHaveLength(2);
     expect(document.querySelector(".pwa-message.user")).toBe(bubble);
+  } finally { await screen.unmount(); }
+});
+
+test.each(['start', 'upload', 'return during hello'] as const)('file launch in A survives selection of B without taking B over (%s)', async phase => {
+  harness.deferStart = true;
+  const screen = await mountNewWorkspace();
+  try {
+    await screen.getByTestId('chat-first-input').fill('A only');
+    addColdFiles([new File(['one'], 'one.txt', { type: 'text/plain' })]);
+    await screen.getByTestId('chat-first-send').click();
+    const { route, request } = await waitForControl(({ request }) => request.type === 'start_slot');
+    const relay = harness.relays[0];
+    const other = { endpoint_id: crypto.randomUUID(), runtime_instance_id: crypto.randomUUID(), metadata: { name: 'Another session' } };
+    const accept = () => {
+      harness.slots = [slot];
+      replyControl(relay, route, { type: 'start_slot_result', control_version: CONTROL_VERSION, target_channel_id: request.channel_id,
+        in_reply_to: request.request_id, status: 'ok', result: { operation: 'start_slot', slot } });
+      relay.emit('control', { ...discovery(true), endpoints: [...discovery(true).endpoints, other] });
+    };
+    const ready = async (channel: TestChannel) => {
+      readySession(channel, true);
+      await vi.waitFor(() => expect(channel.frames.some(frame => frame.type === 'attachment_capabilities_request')).toBe(true));
+      replyAttachmentCapabilities(channel);
+      await vi.waitFor(() => expect(channel.frames.some(frame => frame.type === 'attachment_status_request')).toBe(true));
+    };
+    if (phase === 'upload') { accept(); await ready(await waitForHello()); }
+    else relay.emit('control', { ...discovery(), endpoints: [other] });
+    const button = screen.getByRole('button', { name: 'Another session', exact: true });
+    await button.click();
+    const b = await waitForHello(phase === 'upload' ? 1 : 0);
+    readySession(b, true, crypto.randomUUID());
+    await screen.getByPlaceholder(LIVE_INPUT).fill('B next draft');
+    if (phase !== 'upload') accept();
+    const a = phase === 'upload' ? harness.channels[0] : await waitForHello(1);
+    if (phase === 'return during hello') {
+      await vi.waitFor(() => expect(screen.getByTestId('chat-session-row').all()).toHaveLength(2));
+      const row = screen.getByTestId('chat-session-row').all().find(item => !item.element().textContent?.includes('Another session'))!;
+      await row.click();
+      await expect.element(screen.getByText('A only', { exact: true })).toBeVisible();
+    }
+    if (phase !== 'upload') await ready(a);
+    await completeLaunchUploads(a);
+    expect(a.frames.filter(frame => frame.type === 'user_message')).toEqual([expect.objectContaining({ text: 'A only' })]);
+    expect(b.frames.some(frame => frame.type === 'user_message')).toBe(false);
+    expect(harness.channels).toHaveLength(2);
+    if (phase !== 'return during hello') {
+      await expect.element(button).toHaveAttribute('aria-current', 'true');
+      await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveValue('B next draft');
+    }
+    expect(controlTraffic().filter(({ request }) => request.type === 'start_slot')).toHaveLength(1);
   } finally { await screen.unmount(); }
 });
 
@@ -4800,7 +4859,7 @@ test.each(["ready", "minimal", "leave", "handshake failure"] as const)("only a m
     expect(messages()).toHaveLength(0);
     if (mode === "handshake failure") {
       const hello = channel.frames.find((frame) => frame.type === "session_hello")!;
-      channel.emit({ protocol_version: 2, type: "protocol_error", code: "internal_error", message: "Handshake failed", in_reply_to: hello.id, target_channel_id: channel.channelId });
+      channel.emit({ protocol_version: 3, type: "protocol_error", code: "internal_error", message: "Handshake failed", in_reply_to: hello.id, target_channel_id: channel.channelId });
       readySession(channel, true);
       await expectColdFailure(screen, draft, { started: true });
       expect(messages()).toHaveLength(0);
@@ -4902,13 +4961,13 @@ test("the first send immediately opens the conversation and keeps its bubble mou
       in_reply_to: request.request_id, status: "ok", result: { operation: "start_slot", slot } });
     const channel = await waitForHello();
     const hello = channel.frames.find(frame => frame.type === "session_hello")!;
-    channel.emit({ protocol_version: 2, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: hello.id,
+    channel.emit({ protocol_version: 3, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: hello.id,
       session_id: SESSION, leaf_id: null, head_seq: 1, self_sender_ref: "self", tool_details: 1 });
     await vi.waitFor(() => expect(channel.frames.some(frame => frame.type === "session_sync")).toBe(true));
     const sync = channel.frames.find(frame => frame.type === "session_sync")!;
     await expectLaunching();
     expect(channel.frames.filter(frame => frame.type === "user_message")).toHaveLength(0);
-    channel.emit({ protocol_version: 2, type: "session_history_chunk", target_channel_id: channel.channelId, in_reply_to: sync.id,
+    channel.emit({ protocol_version: 3, type: "session_history_chunk", target_channel_id: channel.channelId, in_reply_to: sync.id,
       session_id: SESSION, leaf_id: null, chunk_index: 0, fragments: [], final_chunk: true, eos: true,
       events: [{ event_id: "existing-record", event_seq: 1, session_id: SESSION, leaf_id: null, timestamp: 1, group_id: "existing-run",
         kind: "assistant", status: "complete", blocks: [{ type: "text", text: "Existing record" }] }] });
@@ -4977,7 +5036,7 @@ test.each(["success", "sync failure", "branch reset", "session replaced", "sessi
     harness.relays[0].emit("control", discovery(true));
     const channel = await waitForHello();
     const hello = channel.frames.find(frame => frame.type === "session_hello")!;
-    channel.emit({ protocol_version: 2, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: hello.id,
+    channel.emit({ protocol_version: 3, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: hello.id,
       session_id: SESSION, leaf_id: null, head_seq: 1, self_sender_ref: "self", tool_details: 1 });
     await vi.waitFor(() => expect(channel.frames.some(frame => frame.type === "session_sync")).toBe(true));
     const sync = channel.frames.find(frame => frame.type === "session_sync")!;
@@ -4990,8 +5049,8 @@ test.each(["success", "sync failure", "branch reset", "session replaced", "sessi
     const rehello = mode === "branch reset" || mode.startsWith("rehello");
     const terminalReset = mode === "session replaced reset" ? "session_replaced" : mode === "conflict reset" ? "conflict" : mode === "invalid cursor reset" ? "invalid_cursor" : null;
     if (mode === "session replaced" || terminalReset) {
-      if (mode === "session replaced") channel.emit({ protocol_version: 2, type: "bye", session_id: SESSION, leaf_id: null, reason: "session_replaced" });
-      else if (terminalReset) channel.emit({ protocol_version: 2, type: "reset", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null, reason: terminalReset });
+      if (mode === "session replaced") channel.emit({ protocol_version: 3, type: "bye", session_id: SESSION, leaf_id: null, reason: "session_replaced" });
+      else if (terminalReset) channel.emit({ protocol_version: 3, type: "reset", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null, reason: terminalReset });
       await vi.waitFor(() => expect(channel.closed).toBe(true));
       expect(harness.channels).toHaveLength(1);
     } else if (rehello) {
@@ -5011,9 +5070,9 @@ test.each(["success", "sync failure", "branch reset", "session replaced", "sessi
         expect(replacement.frames.find(frame => frame.type === "user_message")).toMatchObject({ text, session_id: SESSION });
         expect(document.body.textContent).not.toContain(LAUNCH_FAILURE);
       }
-    } else if (mode === "sync failure") channel.emit({ protocol_version: 2, type: "protocol_error", target_channel_id: channel.channelId,
+    } else if (mode === "sync failure") channel.emit({ protocol_version: 3, type: "protocol_error", target_channel_id: channel.channelId,
       in_reply_to: sync.id, code: "internal_error", message: "Could not synchronize" });
-    else channel.emit({ protocol_version: 2, type: "session_history_chunk", target_channel_id: channel.channelId, in_reply_to: sync.id,
+    else channel.emit({ protocol_version: 3, type: "session_history_chunk", target_channel_id: channel.channelId, in_reply_to: sync.id,
       session_id: SESSION, leaf_id: null, chunk_index: 0, fragments: [], final_chunk: true, eos: true,
       events: [{ event_id: "existing-record", event_seq: 1, session_id: SESSION, leaf_id: null, timestamp: 1, group_id: "existing-run",
         kind: "assistant", status: "complete", blocks: [{ type: "text", text: "Existing record" }] }] });
@@ -5269,6 +5328,60 @@ test.each(["success", "wrong model provider", "wrong thinking level"] as const)(
   } finally { await screen.unmount(); }
 });
 
+test.each(['launch', 'configuration', 'changed preset'] as const)('W47 rechecks configuration before resuming an interrupted %s upload', async mode => {
+  const kind = mode === 'changed preset' ? 'launch' : mode;
+  const screen = kind === 'launch' ? await mountNewWorkspace() : (await enterSession(true)).screen;
+  try {
+    const model = kind === 'launch' ? ALPHA : BETA_REASONING;
+    const levels = ALPHA_LAUNCH.available_thinking_levels;
+    const text = kind === 'launch' ? OVERRIDE_DRAFT : 'only after checking';
+    let original: TestChannel;
+    if (kind === 'launch') {
+      await expectLaunchPreset(screen, ALPHA, 'medium');
+      await chooseHighThinking(screen);
+      original = await prepareOverrideSession(screen, ALPHA);
+      replyModels(original, modelLists(original)[0].id, model, 'high', levels);
+    } else {
+      original = harness.channels[0];
+      replyAttachmentCapabilities(original);
+      await selectAttachmentBatch(screen, ['first.txt']);
+      const read = await firstModelsRequest(original);
+      await showLaunchModels(screen);
+      replyModels(original, read.id, ALPHA, 'medium', levels, { models: [LISTED_ALPHA, LISTED_BETA_REASONING] });
+      await modelChoice(screen, model).click();
+      await screen.getByPlaceholder(LIVE_INPUT).fill(text);
+      await screen.getByRole('button', { name: 'Send message', exact: true }).click();
+      replyModelSet(original, launchWrites(original)[0].id, model, 'medium', levels);
+    }
+    const ids = (channel: TestChannel) => channel.frames.filter(f => f.type === 'attachment_status_request').map(f => f.upload_id);
+    await vi.waitFor(() => expect(ids(original)).toHaveLength(kind === 'launch' ? 2 : 1));
+    const relay = harness.relays[0];
+    const before = relay.subscriptions.length;
+    window.dispatchEvent(new Event('offline'));
+    window.dispatchEvent(new Event('online'));
+    await vi.waitFor(() => expect(relay.subscriptions.length).toBeGreaterThan(before));
+    relay.emit('control', discovery(true));
+    const replacement = await waitForHello(1);
+    expect(replacement.channelId).toBe(original.channelId);
+    readySession(replacement, true);
+    const query = await firstModelsRequest(replacement);
+    expect(ids(replacement)).toEqual([]);
+    replyModels(replacement, query.id, model, mode === 'launch' ? 'high' : 'medium', levels);
+    if (mode === 'changed preset') {
+      await expect.element(screen.getByText(LAUNCH_FAILURE, { exact: false }).first()).toBeVisible();
+      expect(launchHandoffFrames(replacement)).toEqual([]);
+      return;
+    }
+    await vi.waitFor(() => expect(replacement.frames.some(f => f.type === 'attachment_capabilities_request')).toBe(true));
+    replyAttachmentCapabilities(replacement);
+    await vi.waitFor(() => expect(ids(replacement).sort()).toEqual(ids(original).sort()));
+    await completeLaunchUploads(replacement);
+    expect(launchWrites(replacement)).toEqual([]);
+    expect(sentUserMessages(original)).toEqual([]);
+    expect(sentUserMessages(replacement)).toMatchObject([{ text }]);
+  } finally { await screen.unmount(); }
+});
+
 test.each([0, 1_100])("cold uploads outlive the control handshake budget while each upload request stays responsive (chunk read delay: %i ms)", { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 15_000 }, async (chunkReadDelayMs) => {
   const screen = await mountNewWorkspace();
   const historyReads = vi.spyOn(HistoryReadBudget.prototype, "run");
@@ -5291,7 +5404,7 @@ test.each([0, 1_100])("cold uploads outlive the control handshake budget while e
     const delay = Math.ceil(DEFAULT_CONTROL_TIMEOUT_MS / 2) + 250;
     await vi.advanceTimersByTimeAsync(delay);
     for (const request of channel.frames.filter((frame) => frame.type === "attachment_status_request")) {
-      channel.emit({ protocol_version: 2, type: "attachment_error", target_channel_id: channel.channelId, session_id: SESSION,
+      channel.emit({ protocol_version: 3, type: "attachment_error", target_channel_id: channel.channelId, session_id: SESSION,
         in_reply_to: request.id, upload_id: request.upload_id, upload_scope: "launch-lease", code: "not_found", retryable: false });
     }
     await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_begin")).toHaveLength(2),
@@ -5318,7 +5431,7 @@ test.each([0, 1_100])("cold uploads outlive the control handshake budget while e
       const [uploaded] = await Promise.all([finish, (async () => {
         if (!slowRead) return;
         await chunkReadsReady.promise;
-        expect(channel.frames.filter((frame) => frame.type === "attachment_chunk")).toHaveLength(0);
+        expect(channel.frames.filter((frame) => frame.type === "upload")).toHaveLength(0);
         expect(Date.now()).toBe(beforeUpload);
         await vi.advanceTimersByTimeAsync(chunkReadDelayMs);
       })()]);
@@ -5408,16 +5521,18 @@ test("attachment-only launch keeps distinct same-name local previews and maps pr
     replyAttachmentCapabilities(channel);
     const requests = () => channel.frames.filter(frame => frame.type === "attachment_status_request");
     await vi.waitFor(() => expect(requests()).toHaveLength(2));
-    for (const request of requests().reverse()) channel.emit({ protocol_version: 2, type: "attachment_error", target_channel_id: channel.channelId, session_id: SESSION,
+    for (const request of requests().reverse()) channel.emit({ protocol_version: 3, type: "attachment_error", target_channel_id: channel.channelId, session_id: SESSION,
       in_reply_to: request.id, upload_id: request.upload_id, upload_scope: "launch-lease", code: "not_found", retryable: false });
     const begins = () => channel.frames.filter(frame => frame.type === "attachment_begin");
     await vi.waitFor(() => expect(begins()).toHaveLength(2));
-    for (const begin of begins()) channel.emit({ protocol_version: 2, type: "attachment_state", target_channel_id: channel.channelId, session_id: SESSION,
+    for (const begin of begins()) channel.emit({ protocol_version: 3, type: "attachment_state", target_channel_id: channel.channelId, session_id: SESSION,
       in_reply_to: begin.id, upload_id: begin.upload_id, upload_scope: "launch-lease", status: "receiving", received_bytes: 0 });
-    const chunks = () => channel.frames.filter(frame => frame.type === "attachment_chunk");
-    await vi.waitFor(() => expect(chunks()).toHaveLength(2));
-    for (const chunk of chunks()) channel.emit({ protocol_version: 2, type: "attachment_state", target_channel_id: channel.channelId, session_id: SESSION,
-      in_reply_to: chunk.id, upload_id: chunk.upload_id, upload_scope: "launch-lease", status: "receiving", received_bytes: atob(chunk.data_base64).length });
+    const chunks = () => channel.frames.filter(frame => frame.type === "upload");
+    await vi.waitFor(() => expect(chunks()).toHaveLength(ATTACHMENT_MAX_IN_FLIGHT));
+    const firstBlocks = chunks().filter(chunk => chunk.offset === 0);
+    expect(new Set(firstBlocks.map(chunk => chunk.upload_id)).size).toBe(2);
+    for (const chunk of firstBlocks) channel.emit({ protocol_version: 3, type: "attachment_state", target_channel_id: channel.channelId, session_id: SESSION,
+      in_reply_to: chunk.id, upload_id: chunk.upload_id, upload_scope: "launch-lease", status: "receiving", received_bytes: chunk.length });
     await expect.poll(() => Array.from(bubble.querySelectorAll('[role="progressbar"]'), el => el.getAttribute("aria-valuenow"))).toEqual(["50", "33"]);
     expect(sources()).toEqual(original);
     expect(bubble.querySelectorAll('button[aria-label="Cancel same.png"]:enabled')).toHaveLength(2);
@@ -5456,7 +5571,7 @@ test("cold first-message attachments stay in the same bubble while the empty com
     await expect.element(surface).toHaveTextContent("upload-branch");
     // 正式状态早于上传完成，后续气泡交接不能覆盖已确认的分支。
     const lease = channel.frames.findLast(frame => frame.type === "session_status_subscribe")!;
-    channel.emit({ protocol_version: 2, type: "session_status", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null,
+    channel.emit({ protocol_version: 3, type: "session_status", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null,
       subscription_id: lease.id, in_reply_to: lease.id, status: { context: null, usage: { input: 0, output: 0, cache_read: 0,
         cache_write: 0, cost: 0, cache_hit_rate_session: null, cache_hit_rate_latest: null }, branch: "confirmed-branch", extensions: [] } });
     await expect.element(surface).toHaveTextContent("confirmed-branch");
@@ -5478,7 +5593,7 @@ test("cold first-message attachments stay in the same bubble while the empty com
   } finally { await screen.unmount(); }
 });
 
-test.each(["unsupported", "cancel", "capability timeout"] as const)("cold launch %s rolls back only its live import",  { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 10_000 }, async (mode) => {
+test.each(["unsupported", "switch", "capability timeout"] as const)("cold launch preserves its original intent: %s",  { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 10_000 }, async (mode) => {
   const screen = await mountNewWorkspace();
   try {
     if (mode === "capability timeout") installLaunchClock();
@@ -5492,19 +5607,22 @@ test.each(["unsupported", "cancel", "capability timeout"] as const)("cold launch
         await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_status_request")).toHaveLength(2));
       }
     }
-    if (mode === "cancel") {
-      await screen.getByTestId("chat-new").click();
-      await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("  Whole batch\n ");
-      await expect.element(screen.getByRole("button", { name: "Remove one.txt", exact: true })).toBeVisible();
-      await expect.element(screen.getByRole("button", { name: "Remove two.txt", exact: true })).toBeVisible();
-      expect(document.querySelector(".pwa-message.user")).toBeNull();
+    if (mode === 'switch') {
+      await screen.getByTestId('chat-new').click();
+      const input = screen.getByTestId('chat-first-input');
+      await expect.element(input).toHaveValue('');
+      await input.fill('new draft');
+      expect(document.querySelector('.pwa-message.user')).toBeNull();
+      await completeLaunchUploads(channel);
+      await expect.element(input).toHaveValue('new draft');
+      expect(channel.frames.some(frame => frame.type === 'attachment_cancel')).toBe(false);
+      return;
     } else {
       await expectColdFailure(screen, "Whole batch", { started: true });
       await expect.element(screen.getByRole("group", { name: "one.txt", exact: true })).toBeVisible();
       await expect.element(screen.getByRole("group", { name: "two.txt", exact: true })).toBeVisible();
     }
     expect(channel.frames.some((frame) => frame.type === "user_message")).toBe(false);
-    if (mode === "cancel") expect(channel.frames.some((frame) => frame.type === "attachment_cancel")).toBe(true);
   } finally { vi.useRealTimers(); await screen.unmount(); }
 });
 
@@ -5517,7 +5635,7 @@ const sentUserMessages = (channel: TestChannel) => channel.frames.filter((frame)
 function setAttachmentTestWorking(channel: TestChannel, working: boolean) {
   harness.relays[0].emit("control", { type: "endpoint_upserted", device_id: DEVICE, control_runtime_id: CONTROL,
     endpoint: { endpoint_id: SLOT, runtime_instance_id: RUNTIME, metadata: { name: "Test session", working } } });
-  channel.emit({ type: "execution_state", protocol_version: 2, session_id: SESSION, leaf_id: null,
+  channel.emit({ type: "execution_state", protocol_version: 3, session_id: SESSION, leaf_id: null,
     ...(working ? { group_id: "previous-turn" } : {}), background_active: false });
 }
 
@@ -5622,7 +5740,7 @@ test.each([
     expect(successfulWrites()).toEqual(originalWrites);
     await expect.element(retry).not.toBeInTheDocument();
     if (mode === "live" && action === "retry B") {
-      channel.emit({ protocol_version: 2, type: "user_message_status", target_channel_id: channel.channelId, in_reply_to: sent.id,
+      channel.emit({ protocol_version: 3, type: "user_message_status", target_channel_id: channel.channelId, in_reply_to: sent.id,
         session_id: SESSION, leaf_id: null, client_request_id: sent.client_request_id, status: "unknown_delivery" });
       await expect.element(screen.getByText("Not confirmed", { exact: true })).toBeVisible();
       await expect.element(screen.getByRole("button", RETRY_SEND)).not.toBeInTheDocument();
@@ -5717,7 +5835,7 @@ test.each(["hidden", "closed", "queued then closed"] as const)("attachment batch
     if (mode === "queued then closed") {
       await until(() => expect(sentUserMessages(channel)).toHaveLength(1));
       const [sent] = sentUserMessages(channel);
-      channel.emit({ protocol_version: 2, type: "queued_message_state", session_id: SESSION, leaf_id: null,
+      channel.emit({ protocol_version: 3, type: "queued_message_state", session_id: SESSION, leaf_id: null,
         snapshot_id: "1", chunk_index: 0, final: true, items: [{ id: "computer-before-close", client_request_id: sent.client_request_id, text: sent.text,
           sender_ref: "self", attachment_count: 1, created_at: Date.now(), editable: true, insertable: false }] });
       await expect.poll(() => document.querySelector(".pwa-queued-message-cancel")).not.toBeNull();
@@ -5738,18 +5856,18 @@ test.each(["hidden", "closed", "queued then closed"] as const)("attachment batch
 const sharedQueuedId = "computer-shared-queue-id";
 const sharedQueuedText = "Queued by another device\nThe full second line";
 function showSharedQueue(channel: TestChannel, attachmentCount = 0, text = sharedQueuedText) {
-  channel.emit({ protocol_version: 2, type: "queued_message_state", session_id: SESSION, leaf_id: null,
+  channel.emit({ protocol_version: 3, type: "queued_message_state", session_id: SESSION, leaf_id: null,
     snapshot_id: "1", chunk_index: 0, final: true, items: [{ id: sharedQueuedId, sender_ref: "peer-owner", text,
       attachment_count: attachmentCount, created_at: 1, editable: true, insertable: attachmentCount === 0 }] });
 }
 function clearSharedQueue(channel: TestChannel) {
-  channel.emit({ protocol_version: 2, type: "queued_message_state", session_id: SESSION, leaf_id: null,
+  channel.emit({ protocol_version: 3, type: "queued_message_state", session_id: SESSION, leaf_id: null,
     snapshot_id: "2", chunk_index: 0, final: true, items: [] });
 }
 const queuedWithdrawals = (channel: TestChannel) => channel.frames.filter(frame => frame.type === "queued_message_clear");
 function confirmQueueWithdrawal(channel: TestChannel, request: ReturnType<typeof queuedWithdrawals>[number],
   overrides: Partial<Extract<ServerFrame, { type: "queued_message_result"; status: "cancelled" }>> = {}) {
-  channel.emit({ protocol_version: 2, type: "queued_message_result", status: "cancelled", target_channel_id: channel.channelId,
+  channel.emit({ protocol_version: 3, type: "queued_message_result", status: "cancelled", target_channel_id: channel.channelId,
     in_reply_to: request.id, target_id: request.target_id, session_id: SESSION, leaf_id: null, ...overrides });
 }
 
@@ -5846,11 +5964,11 @@ test("shared queue original sender's cancelled status never refills its composer
     await input.fill("Sent from this window");
     await screen.getByRole("button", { name: "Send message", exact: true }).click();
     const [sent] = sentUserMessages(channel);
-    channel.emit({ protocol_version: 2, type: "queued_message_state", session_id: SESSION, leaf_id: null,
+    channel.emit({ protocol_version: 3, type: "queued_message_state", session_id: SESSION, leaf_id: null,
       snapshot_id: "1", chunk_index: 0, final: true, items: [{ id: sharedQueuedId, client_request_id: sent.client_request_id,
         sender_ref: "self", text: sent.text, attachment_count: 0, created_at: 1, editable: true, insertable: true }] });
     await expect.element(screen.getByRole("button", { name: /^Edit queued message/ })).toBeVisible();
-    channel.emit({ protocol_version: 2, type: "user_message_status", status: "cancelled", target_channel_id: channel.channelId,
+    channel.emit({ protocol_version: 3, type: "user_message_status", status: "cancelled", target_channel_id: channel.channelId,
       in_reply_to: sent.id, session_id: SESSION, leaf_id: null, client_request_id: sent.client_request_id });
     clearSharedQueue(channel);
     await expect.element(screen.getByRole("button", { name: /^Edit queued message/ })).not.toBeInTheDocument();
@@ -6113,14 +6231,14 @@ test.each(["/name Review", "/reload", "/compact Keep context", "reload menu", "c
     await vi.waitFor(() => expect(channel.frames.some(frame => frame.type === "session_sync")).toBe(true));
     const sync = channel.frames.find(frame => frame.type === "session_sync")!;
     if (isThinking) expect(launchWrites(channel)).toEqual([]);
-    channel.emit({ protocol_version: 2, type: "session_history_chunk", session_id: SESSION, leaf_id: null, target_channel_id: channel.channelId,
+    channel.emit({ protocol_version: 3, type: "session_history_chunk", session_id: SESSION, leaf_id: null, target_channel_id: channel.channelId,
       in_reply_to: sync.id, chunk_index: 0, final_chunk: true, eos: true, fragments: [], events: [reply] });
     if (action === "/name Review") {
       const naming = await waitForHello(1);
       readySession(naming, true);
       const requests = naming.frames.filter(frame => frame.type === "session_name_set");
       expect(requests).toMatchObject([{ session_id: SESSION, session_name: "Review" }]);
-      naming.emit({ protocol_version: 2, type: "action_ok", target_channel_id: naming.channelId, in_reply_to: requests[0].id,
+      naming.emit({ protocol_version: 3, type: "action_ok", target_channel_id: naming.channelId, in_reply_to: requests[0].id,
         action: "session_name_set", session_id: SESSION, session_name: "Review" });
       await expect.element(input).toHaveValue("");
     } else if (action === "/reload" || action === "reload menu") {
@@ -6213,7 +6331,7 @@ test.each(["stay in B", "return during sync", "branch changed before upload"] as
     if (mode === "branch changed before upload") {
       readySendSession(first, SEND_SOURCE);
       await expect.poll(() => first.frames.some(frame => frame.type === "attachment_capabilities_request")).toBe(true);
-      first.emit({ protocol_version: 2, type: "reset", target_channel_id: first.channelId, session_id: SESSION, leaf_id: null, reason: "branch_changed" });
+      first.emit({ protocol_version: 3, type: "reset", target_channel_id: first.channelId, session_id: SESSION, leaf_id: null, reason: "branch_changed" });
       const nextHello = first.frames.filter(frame => frame.type === "session_hello")[1];
       readySession(first, true, SESSION, nextHello.id);
       replyAttachmentCapabilities(first);
@@ -6334,7 +6452,7 @@ test.each([false, true])("a stopped message waits for withdrawal confirmation an
       return sync!;
     });
     expect(requests()).toHaveLength(0);
-    channel.emit({ protocol_version: 2, type: "session_history_chunk", session_id: SESSION, leaf_id: null, target_channel_id: channel.channelId,
+    channel.emit({ protocol_version: 3, type: "session_history_chunk", session_id: SESSION, leaf_id: null, target_channel_id: channel.channelId,
       in_reply_to: sync.id, chunk_index: 0, final_chunk: true, eos: true, fragments: [],
       events: [replaced ? { ...event, event_id: "after", message_id: "after" } : event] });
     if (replaced) {
@@ -6467,7 +6585,7 @@ test.each(["fast", "slow", "failed"] as const)("live catchup delays only the vis
       await expect.element(send).toBeDisabled();
       await expect.poll(() => list.querySelector(".pwa-earlier-loading")?.textContent).toBe("Loading records…");
     }
-    const envelope = { protocol_version: 2 as const, target_channel_id: channel.channelId, in_reply_to: sync.id };
+    const envelope = { protocol_version: 3 as const, target_channel_id: channel.channelId, in_reply_to: sync.id };
     if (mode === "failed") {
       channel.emit({ ...envelope, type: "protocol_error", code: "internal_error", message: "Could not synchronize" });
       await expect.element(failed).toBeVisible();

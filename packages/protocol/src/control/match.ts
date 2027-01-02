@@ -81,19 +81,17 @@ export function matchesSessionResourceResponse(
   if (!frame || frame.in_reply_to !== input.id || frame.target_channel_id !== input.channel_id) return false;
   if (input.type === "ping") return frame.type === "pong";
   if (!("session_id" in frame) || frame.session_id !== input.session_id) return false;
-  if (frame.type === "file_error") return frame.transfer_id === undefined
-    || ("transfer_id" in input && frame.transfer_id === input.transfer_id);
+  if (frame.type === "file_error") return frame.transfer_id === ("transfer_id" in input ? input.transfer_id : undefined);
+  if (input.type === "file_digest") return frame.type === "file_digest_result" && frame.transfer_id === input.transfer_id;
+  if (input.type === "file_close") return frame.type === "file_closed" && frame.transfer_id === input.transfer_id;
+  if (frame.type !== "file_opened" || (input.resume_anchor !== undefined && frame.resume_anchor !== input.resume_anchor)) return false;
   switch (input.type) {
     case "file_open":
-      return frame.type === "file_opened" && "publication_id" in frame && frame.publication_id === input.publication_id;
+      return "publication_id" in frame && frame.publication_id === input.publication_id;
     case "file_attachment_open":
-      return frame.type === "file_opened" && "attachment_id" in frame && frame.attachment_id === input.attachment_id;
+      return "attachment_id" in frame && frame.attachment_id === input.attachment_id;
     case "file_reference_open":
-      return frame.type === "file_opened" && "reference" in frame && frame.reference.event_id === input.reference.event_id
+      return "reference" in frame && frame.reference.event_id === input.reference.event_id
         && frame.reference.block_index === input.reference.block_index && frame.reference.offset === input.reference.offset;
-    case "file_read":
-      return frame.type === "file_chunk" && frame.transfer_id === input.transfer_id && frame.offset === input.offset;
-    case "file_close":
-      return frame.type === "file_closed" && frame.transfer_id === input.transfer_id;
   }
 }

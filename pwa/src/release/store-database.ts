@@ -150,7 +150,7 @@ export async function readLocalSelection(name: string, selectionOnly = false): P
   } finally { db.close(); }
 }
 
-export async function commitLocalSelection(name: string, openFresh: () => Promise<unknown>, previous: StoredSelection, next: Selection): Promise<void> {
+export async function commitLocalSelection(name: string, openFresh: () => Promise<unknown>, previous: StoredSelection, next: Selection, assertSafe?: () => void): Promise<void> {
   let db = await probe(name);
   const fresh = db === null;
   if (fresh !== (previous === null)) {
@@ -176,9 +176,13 @@ export async function commitLocalSelection(name: string, openFresh: () => Promis
       ]);
       if (!sameSelection(current.selection, expected) || current.owner?.secretKey !== data.owner?.secretKey
           || current.owner?.publicKey !== data.owner?.publicKey || counts.some(count => count !== 0)) throw selectionChanged();
+      // 准备、锁和存储核验都可能等待；在真正写入前复核页内状态。
+      assertSafe?.();
       // 清理和选择记录在同一事务；任一请求失败时整笔回滚。
       if (clear) clearCache(tx);
-      tx.objectStore("settings").put({ key: SELECTION_KEY, value: JSON.stringify(next) });
+      await result(tx.objectStore("settings").put({ key: SELECTION_KEY, value: JSON.stringify(next) }));
+      // 最后一笔请求已成功，但事务仍可撤销；此时失去安全条件，缓存和选择一起回滚。
+      try { assertSafe?.(); } catch (error) { tx.abort(); throw error; }
     });
   } finally { db.close(); }
 }

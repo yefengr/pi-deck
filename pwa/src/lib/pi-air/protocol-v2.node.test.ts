@@ -17,7 +17,7 @@ import {
   validateHistoryChunkSizeV2,
 } from "./protocol-v2";
 
-const version = { protocol_version: 2 as const };
+const version = { protocol_version: 3 as const };
 const channel = { channel_id: "C1", session_id: "S1", leaf_id: "G1" };
 const session = { session_id: "S1", leaf_id: "G1" };
 const direct = { target_channel_id: "C1" };
@@ -122,7 +122,7 @@ test("accepts the closed client catalog, including queue and approval frames", (
     { ...version, type: "queued_message_steer", id: "N8", ...channel, target_id: "Q1", group_id: "G1" },
     { ...version, type: "approve_tool", id: "N9", ...channel, tool_call_id: "TC1", decision: "allow" },
   ];
-  for (const frame of frames) expect(decodeClientFrameV2(frame).protocol_version).toBe(2);
+  for (const frame of frames) expect(decodeClientFrameV2(frame).protocol_version).toBe(3);
 
   expectCode(() => decodeClientFrameV2({ ...version, type: "session_new", id: "N1", ...channel }), "unsupported");
   expectCode(() => decodeClientFrameV2({ ...version, type: "extension_ui_response", id: "UI1", ...channel, value: "answer" }), "unsupported");
@@ -165,7 +165,7 @@ test("accepts server frames while rejecting old wrappers and direction drift", (
     { ...version, type: "queued_message_state", ...session, snapshot_id: "1", chunk_index: 0, final: true, items: [{ id: "Q1", text: "queued image", sender_ref: "sender", attachment_count: 1, editable: true, insertable: false, created_at: 1 }] },
     { ...version, type: "bye", ...session, reason: "shutdown" },
   ];
-  for (const frame of frames) expect(decodeServerFrameV2(frame).protocol_version).toBe(2);
+  for (const frame of frames) expect(decodeServerFrameV2(frame).protocol_version).toBe(3);
   expectCode(() => decodeServerFrameV2({ ...version, type: "action_ok", ...direct, in_reply_to: "N1", action: "session_new", session_id: "S2" }), "schema");
   expectCode(() => decodeServerFrameV2({ ...version, type: "pair_ok", in_reply_to: "P1", session_name: "demo", session_started_at: 1, endpoint_id: "E" }), "unsupported");
   expectCode(() => decodeServerFrameV2({ ...version, type: "pair_error", in_reply_to: "P2", code: "token_expired", message: "expired" }), "unsupported");
@@ -245,7 +245,7 @@ test("enforces the 2 MiB boundary for raw decode and both encoders", () => {
   expectCode(() => decodeClientFrameV2(oversized), "size");
   expectCode(() => encodeClientFrameV2(oversized as never), "size");
   expectCode(() => encodeServerFrameV2({ ...version, type: "protocol_error", code: "too_large", message: "x".repeat(MAX_FRAME_BYTES) } as never), "size");
-  const padded = `${" ".repeat(MAX_FRAME_BYTES)}{"protocol_version":2,"type":"ping","id":"Q1","channel_id":"C1","leaf_id":"G1"}`;
+  const padded = `${" ".repeat(MAX_FRAME_BYTES)}{"protocol_version":3,"type":"ping","id":"Q1","channel_id":"C1","leaf_id":"G1"}`;
   expectCode(() => decodeClientFrameV2(padded), "size");
 });
 

@@ -1,3 +1,4 @@
+import { WIRE_VERSIONS } from "../wire-versions.js";
 import { SESSION_STATUS_BRANCH_CHARS } from '../session/session-status.js';
 import { projectModelChoiceSchema, providerBindingSchema, providerSelectionSchema, providerOperationSchema, providerResultSchema } from "./providers.js";
 import { providerQuotaSchema } from "./provider-quota.js";
@@ -40,7 +41,7 @@ import {
   worktreeSummarySchema,
 } from "./worktrees.js";
 
-export const CONTROL_VERSION = 2 as const;
+export const CONTROL_VERSION = WIRE_VERSIONS.control;
 /** Host list pages are capped; clients cannot ask for a different page size. */
 export const MAX_CONTROL_PAGE_ITEMS = 32;
 export const MAX_LAUNCH_COMMANDS = 256;

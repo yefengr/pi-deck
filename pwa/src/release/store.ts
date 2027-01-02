@@ -26,7 +26,7 @@ export function createSelectionStore(name: string, openFresh: () => Promise<unkn
       state.holding = acquireSelectionLease(manager, name, selection).then(lease => { state.lease = lease; });
       try { await state.holding; } finally { state.holding = undefined; }
     },
-    async commitSelection(previous: StoredSelection, value: Selection): Promise<void> {
+    async commitSelection(previous: StoredSelection, value: Selection, assertSafe?: () => void): Promise<void> {
       const next = validateSelection(value);
       const expected = typeof previous === "object" && previous !== null ? validateSelection(previous) : previous;
       // 缓存名是每次提交的新代次标识；不能让旧页面误认自己仍是当前选择。
@@ -42,7 +42,8 @@ export function createSelectionStore(name: string, openFresh: () => Promise<unkn
         await releaseSelectionLease(state);
         await manager.request(selectionLockName(name), { mode: "exclusive", ifAvailable: true }, async lock => {
           if (!lock) throw switchBusy();
-          await commitLocalSelection(name, openFresh, expected, next);
+          assertSafe?.();
+          await commitLocalSelection(name, openFresh, expected, next, assertSafe);
         });
       } catch (error) {
         if (held) {

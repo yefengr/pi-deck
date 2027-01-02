@@ -27,6 +27,12 @@ const LEGACY_WORKER_ENV_NOTICE = 'Pi Air 已保留 worker-env.json，但不再�
   + '依赖私有 CA 的模型连接可能失效：登录 Shell 的 NODE_EXTRA_CA_CERTS 可供后续 Node 子进程使用，'
   + '但不会改变已启动 Worker 的 TLS 信任。请核对模型连接和证书信任设置，不要关闭证书校验。';
 const CONFIG_FILES = ['identity.json', LEGACY_WORKER_ENV, 'settings.json'];
+const PACKAGE_MANIFEST_LIMIT = 1024 * 1024;
+const STATE_LIMIT = 4 * 1024 * 1024;
+const DATA_FORMATS = new Set([1, 2]);
+const FORMAT_EVIDENCE = 'Host 包、状态回执或磁盘登记的数据格式证据不符';
+// 与 Host Store 启动/迁移门禁识别同一类残件，不把原件备份当作登记。
+export const FORMAT_RESIDUE = /^(?:lock\.db-|\.?format-|\.?state\..*migration)|\.tmp$/iu;
 // 仅备份已知的 Air 用户配置与凭据；会话独立备份，不复制扩展安装目录或工作树。
 const AGENT_CONFIG_FILES = ['settings.json', 'auth.json', 'models.json', 'models-store.json', 'provider-manager.json',
   'trust.json', 'mcp.json', 'mcp-auth.json'];
@@ -84,12 +90,29 @@ export function historyContext(runtime = runtimeDefaults()) {
   return context(INSTALLED_RELAY, runtime);
 }
 
+// 与随工具打包的真实 Host 版本核对，不从 PATH、当前目录或命令行接收版本。
+export async function historyFormatContext(tool, runtime = runtimeDefaults()) {
+  requireHost(typeof tool.version === 'string' && VERSION.test(tool.version) && tool.piAirDataFormat === 2,
+    '格式维护只接受对应正式 Host 版本的工具，内部 RC 不适用');
+  const ctx = await context(INSTALLED_RELAY, runtime, false, true);
+  const manifest = await packageEvidence(ctx, ctx.pkg, ctx.version);
+  requireHost(ctx.version === tool.version && manifest.format === tool.piAirDataFormat,
+    '格式维护工具与已安装的正式 Host 版本或数据格式不符');
+  const entry = join(ctx.pkg, ENTRY);
+  const info = await stat(entry);
+  requireHost(info?.isFile() && info.uid === runtime.uid && info.nlink === 1 && (info.mode & 0o7022) === 0,
+    '已安装正式 Host 的入口归属或权限不符');
+  const digest = await hash(entry);
+  requireHost(isDeepStrictEqual(fileStamp(await lstat(entry)), fileStamp(info)), '核对期间正式 Host 入口已经变化');
+  return { ...ctx, installationProof: [ctx.pkg, ctx.node, manifest.digest, digest] };
+}
+
 function rcNumber(version) {
   const number = typeof version === 'string' && Number(RC_VERSION.exec(version)?.[1]);
   return Number.isSafeInteger(number) ? number : 0;
 }
 
-async function context(relay, runtime, rc = false) {
+async function context(relay, runtime, rc = false, strictFormat = false) {
   requireHost(runtime.platform === 'darwin' && runtime.uid > 0 && !hasManagedEnvironment(runtime.env),
     '仅支持 Mac 独立终端中的默认用户 LaunchAgent');
   const home = runtime.home();
@@ -131,8 +154,9 @@ async function context(relay, runtime, rc = false) {
     (await lstat(home)).dev === (await lstat(dirname(pkg))).dev, '已有 npm 全局安装无法安全换包');
   const manifestPath = join(pkg, 'package.json');
   if (rc) requireHost((await stat(manifestPath))?.isFile() && (await stat(entry))?.isFile(), '现有 RC 包清单或入口无效');
-  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
-  requireHost(manifest.name === PACKAGE && (rc ? rcNumber(manifest.version) : VERSION.test(manifest.version)),
+  const manifest = strictFormat ? await packageEvidence({ runtime }, pkg) : JSON.parse(await readFile(manifestPath, 'utf8'));
+  requireHost((strictFormat || manifest.name === PACKAGE) && typeof manifest.version === 'string' &&
+    (rc ? rcNumber(manifest.version) : VERSION.test(manifest.version)),
     rc ? '现有安装不是同线 RC Host 包' : '现有安装不是正式 Host 包');
   const installation = rc && await Promise.all([node, npm, join(bin, 'pi-air'), pkg, manifestPath, entry].map(async (path) => {
     const { dev, ino, mode, ctimeMs } = await lstat(path);
@@ -292,11 +316,64 @@ async function readAgentHashes(agent, uid) {
   })));
 }
 
+function fileStamp(info) {
+  return [info.dev, info.ino, info.mode, info.uid, info.nlink, info.size, info.ctimeMs, info.mtimeMs];
+}
+
+async function checkedText(path, uid, limit, message, privateMode = false) {
+  const valid = info => info?.isFile() && info.uid === uid && info.nlink === 1 && info.size <= limit &&
+    (privateMode ? (info.mode & 0o7777) === 0o600 : (info.mode & 0o7022) === 0);
+  const listed = await stat(path);
+  requireHost(valid(listed) && await realpath(path) === path, message);
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const opened = fstatSync(fd);
+    requireHost(isDeepStrictEqual(fileStamp(opened), fileStamp(listed)), message);
+    const bytes = Buffer.alloc(opened.size);
+    for (let at = 0; at < bytes.length;) {
+      const count = readSync(fd, bytes, at, bytes.length - at, null);
+      requireHost(count > 0, message);
+      at += count;
+    }
+    requireHost(isDeepStrictEqual(fileStamp(fstatSync(fd)), fileStamp(opened)), message);
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } finally { closeSync(fd); }
+}
+
+function formatField(text, json, key, message) {
+  // JSON.parse 会覆盖重复字段。只核对顶层声明，包括 JSON 转义书写的同名字段。
+  let depth = 0;
+  let count = 0;
+  for (const token of text.matchAll(/"(?:[^"\\]|\\.)*"|[{}\[\]]/gsu)) {
+    const value = token[0];
+    if (value === '{' || value === '[') depth++;
+    else if (value === '}' || value === ']') depth--;
+    else if (depth === 1 && JSON.parse(value) === key && /^[ \t\r\n]*:/u.test(text.slice(token.index + value.length))) count++;
+  }
+  requireHost(count <= 1 && (count === 0 || DATA_FORMATS.has(json[key])), message);
+  return json[key];
+}
+
+async function packageEvidence(ctx, pkg, version, label = '现有') {
+  const text = await checkedText(join(pkg, 'package.json'), ctx.runtime.uid, PACKAGE_MANIFEST_LIMIT,
+    `${label} Host 包清单的归属或路径不符`);
+  const manifest = JSON.parse(text);
+  requireHost(manifest?.name === PACKAGE && (version === undefined || (manifest.version === version &&
+    manifest.bin?.['pi-air'] === `./${ENTRY}`)), `${label}包名称、版本或入口不符`);
+  return { version: manifest.version, format: formatField(text, manifest, 'piAirDataFormat', FORMAT_EVIDENCE),
+    digest: createHash('sha256').update(text).digest('hex') };
+}
+
+function assertFormat(status, actual, installed) {
+  requireHost(DATA_FORMATS.has(actual) && (installed === undefined ? actual === 1 : installed === actual) &&
+    (status.state_format === undefined ? actual === 1 : status.state_format === actual), FORMAT_EVIDENCE);
+}
+
 async function readState(ctx) {
   const path = join(ctx.root, 'state.json');
-  requireHost((await stat(path))?.isFile(), '无法核对既有登记文件');
-  const bytes = await readFile(path, 'utf8');
+  const bytes = await checkedText(path, ctx.runtime.uid, STATE_LIMIT, '无法核对既有登记文件', true);
   const state = JSON.parse(bytes);
+  requireHost(state && DATA_FORMATS.has(formatField(bytes, state, 'format', FORMAT_EVIDENCE)), FORMAT_EVIDENCE);
   requireHost(typeof state.deviceId === 'string' && Number.isSafeInteger(state.aclRevision) && Array.isArray(state.owners) &&
     Array.isArray(state.projects) && Array.isArray(state.slots) && Array.isArray(state.operations), '无法核对既有身份与授权');
   const acl = JSON.stringify([state.deviceId, state.aclRevision, state.owners, state.projects, state.operations]);
@@ -326,8 +403,11 @@ async function inspect(ctx, packageDir = ctx.pkg, stoppedPid, rc = false) {
     // 离线 status 会尝试锁住 Store；避免在只读预检时创建缺失的 lock.db。
     requireHost((await stat(join(ctx.root, 'lock.db')))?.isFile(), '既有 Host 登记锁缺失或无效');
   }
+  requireHost(!(await readdir(ctx.root)).some(name => FORMAT_RESIDUE.test(name)), '存在残留登记写入文件，无法确认数据格式');
+  const installed = await packageEvidence(ctx, packageDir);
   const current = await readState(ctx);
   const status = await ctx.cli(packageDir, 'status');
+  assertFormat(status, current.state.format, installed.format);
   requireHost(status.host_running === job.loaded && status.acl_revision === current.state.aclRevision &&
     status.registered_slots === current.state.slots.length, 'Host 登记或服务状态已变化');
   requireHost(status.unknown_slots === 0 && current.state.slots.every((slot) => slot.state !== 'unknown'),
@@ -338,13 +418,13 @@ async function inspect(ctx, packageDir = ctx.pkg, stoppedPid, rc = false) {
   await scanWriters(ctx, job.pid, rc);
   await noUploads(ctx);
   requireHost((await readState(ctx)).bytes === current.bytes, '检查期间 Host 登记已变化');
-  return { ...current, job, ...await backupAnchor(ctx) };
+  return { ...current, job, installed, ...await backupAnchor(ctx) };
 }
 
 // 正式调用不传适配器；测试隔离账户、进程表和全部外部命令。
 export async function checkHost(relay, runtime = runtimeDefaults()) {
   try {
-    const { job } = await inspect(await context(relay, runtime));
+    const { job } = await inspect(await context(relay, runtime, false, true));
     return { loaded: job.loaded };
   } catch (error) {
     if (error instanceof HostReleaseError) throw error;
@@ -363,14 +443,13 @@ async function prepare(ctx, folder, archive, version) {
   } catch {
     throw new HostReleaseError('npm 离线准备失败，请核对候选包与本机 npm 依赖缓存');
   }
-  const manifest = JSON.parse(await readFile(join(candidate, 'package.json'), 'utf8'));
-  requireHost(manifest.name === PACKAGE && manifest.version === version && manifest.bin?.['pi-air'] === `./${ENTRY}`,
-    '候选正式包名称、版本或入口不符');
+  const manifest = await packageEvidence(ctx, candidate, version, '候选正式');
   // npm 全局安装只应把直接包放在顶层，其依赖随包一起移动。
   requireHost((await readdir(modules)).join(',') === '@yefengr' && (await readdir(dirname(candidate))).join(',') === 'pi-air' &&
     await realpath(join(stage, 'bin', 'pi-air')) === join(candidate, ENTRY), '候选包不能独立移入正式安装');
   await ctx.run(ctx.node, ['--no-warnings', join(candidate, ENTRY), '--help']);
-  return { stage, candidate };
+  requireHost((await packageEvidence(ctx, candidate, version, '候选正式')).digest === manifest.digest, '候选 Host 包清单已变化');
+  return { stage, candidate, manifest };
 }
 
 async function rcCandidateDigest(ctx, folder, prepared, version) {
@@ -410,11 +489,10 @@ async function rcCandidateDigest(ctx, folder, prepared, version) {
     (await stat(bin))?.isSymbolicLink() && resolve(dirname(bin), await readlink(bin)) === join(candidate, ENTRY) &&
     (await readdir(modules)).join(',') === '@yefengr' && (await readdir(dirname(candidate))).join(',') === 'pi-air',
   'RC 候选不能独立移入全局安装');
-  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
-  requireHost(manifest.name === PACKAGE && manifest.version === version && manifest.bin?.['pi-air'] === `./${ENTRY}`,
-    '候选 RC 包名称、版本或入口不符');
+  const manifest = await packageEvidence(ctx, candidate, version, '候选 RC ');
   await visit(stage);
-  return digest.digest('hex');
+  requireHost((await packageEvidence(ctx, candidate, version, '候选 RC ')).digest === manifest.digest, 'RC 候选内容已变化');
+  return { digest: digest.digest('hex'), manifest };
 }
 
 export async function backup(ctx, folder, anchor) {
@@ -447,6 +525,8 @@ async function start(ctx, anchor) {
     if (job.installed && job.loaded && validPid(job.pid) && job.pid !== anchor.job.pid && await stat(join(ctx.root, 'air.sock'))) {
       const status = await ctx.cli(ctx.pkg, 'status');
       const { state, acl } = await readState(ctx);
+      assertFormat(status, state.format, (await packageEvidence(ctx, ctx.pkg)).format);
+      requireHost(state.format === anchor.state.format, FORMAT_EVIDENCE);
       requireHost(acl === anchor.acl && await config(ctx) === anchor.config, '启动后原身份、授权或启动配置未保持');
       requireHost(state.slots.length === anchor.state.slots.length && state.slots.every((slot, index) => {
         const old = anchor.state.slots[index];
@@ -482,19 +562,21 @@ export async function switchRcHost({ archive, version, relay, node, currentVersi
 }
 
 async function switchInstalledHost({ archive, version, relay, activate, rc }, runtime) {
-  let ctx, anchor, folder, saved;
+  let ctx, anchor, folder, saved, manifest;
   let phase = '检查现有 Host';
   let teardown = false, offline = false, moved = false, swapped = false, activating = false, starting = false;
   let backingUp = false, backedUp = false;
   const rcMode = Boolean(rc);
   async function confirmOffline(pkg = ctx.pkg, exactPlist = false) {
     const current = await inspect(ctx, pkg, anchor.job.pid, rcMode);
+    const expected = swapped && pkg === ctx.pkg ? manifest : anchor.installed;
+    requireHost(current.installed.digest === expected.digest, 'Host 包清单已变化');
     requireHost(!current.job.loaded && current.bytes === anchor.bytes && current.config === anchor.config &&
       (!exactPlist || current.plistHash === anchor.plistHash) &&
       isDeepStrictEqual(current.agentHashes, anchor.agentHashes), '未确认完整停机，或身份、授权、配置和状态发生变化');
   }
   async function latestInstallation() {
-    const latest = await context(relay, runtime, rcMode);
+    const latest = await context(relay, runtime, rcMode, true);
     requireHost(latest.pkg === ctx.pkg && latest.version === ctx.version &&
       (!rc || (latest.node === rc.node && isDeepStrictEqual(latest.installation, ctx.installation))),
       rc ? '现有 RC 安装或 Node 已变化' : '准备期间正式安装发生变化');
@@ -505,6 +587,7 @@ async function switchInstalledHost({ archive, version, relay, activate, rc }, ru
       await confirmOffline(swapped || !moved ? ctx.pkg : saved);
       if (moved) {
         await restorePackage(ctx, folder, saved, swapped, rc ? anchor.plistHash : undefined);
+        swapped = false;
         await confirmOffline();
       }
       // RC 维护窗口中不论远端是否切换过都不允许重启旧版。
@@ -513,7 +596,7 @@ async function switchInstalledHost({ archive, version, relay, activate, rc }, ru
     } catch { return false; }
   }
   try {
-    ctx = await context(relay, runtime, rcMode);
+    ctx = await context(relay, runtime, rcMode, true);
     if (rc) requireHost(rc.node === ctx.node && rc.currentVersion === ctx.version, '检测到的 RC 版本或 Node 与现有安装不符');
     anchor = await inspect(ctx, ctx.pkg, undefined, rcMode);
     requireHost(typeof archive === 'string' && isAbsolute(archive) && archive.endsWith('.tgz') && (await stat(archive))?.isFile() &&
@@ -523,10 +606,12 @@ async function switchInstalledHost({ archive, version, relay, activate, rc }, ru
     folder = await mkdtemp(join(ctx.home, '.pi-air-release-'));
     saved = join(folder, 'package');
     const prepared = rc ? await rc.prepareOnline(folder) : await prepare(ctx, folder, archive, version);
-    const digest = rc && await rcCandidateDigest(ctx, folder, prepared, version);
+    const proof = rc ? await rcCandidateDigest(ctx, folder, prepared, version) : prepared;
+    manifest = proof.manifest;
     const { stage, candidate } = prepared;
     async function recheckRcOffline() {
-      requireHost(await rcCandidateDigest(ctx, folder, { stage, candidate }, version) === digest, 'RC 候选内容已变化');
+      const latest = await rcCandidateDigest(ctx, folder, { stage, candidate }, version);
+      requireHost(latest.digest === proof.digest && latest.manifest.digest === manifest.digest, 'RC 候选内容已变化');
       await latestInstallation();
       await confirmOffline(ctx.pkg, true);
     }
@@ -536,7 +621,12 @@ async function switchInstalledHost({ archive, version, relay, activate, rc }, ru
     const current = await inspect(await latestInstallation(), ctx.pkg, undefined, rcMode);
     requireHost(current.bytes === anchor.bytes && current.config === anchor.config && (!rc || current.plistHash === anchor.plistHash) &&
       isDeepStrictEqual(current.agentHashes, anchor.agentHashes) && current.job.loaded === anchor.job.loaded &&
-      current.job.pid === anchor.job.pid, '准备期间服务、配置或登记发生变化，请重新确认空闲');
+      current.job.pid === anchor.job.pid && current.installed.digest === anchor.installed.digest, '准备期间服务、配置或登记发生变化，请重新确认空闲');
+    requireHost(manifest.format !== undefined, '候选包缺少 piAirDataFormat 声明，无法自动切换');
+    requireHost(current.state.format === manifest.format, '候选包和磁盘登记的数据格式不同，自动切换只支持同格式');
+    const checkCandidateManifest = async () => requireHost(
+      (await packageEvidence(ctx, candidate, version, '候选')).digest === manifest.digest, '候选 Host 包清单已变化');
+    await checkCandidateManifest();
     phase = '正常停机';
     teardown = true;
     if (anchor.job.loaded) await ctx.cli(ctx.pkg, 'service', 'stop');
@@ -556,7 +646,10 @@ async function switchInstalledHost({ archive, version, relay, activate, rc }, ru
     if (rc) {
       phase = '换包前复查';
       await recheckRcOffline();
-    } else await confirmOffline();
+    } else {
+      await confirmOffline();
+      await checkCandidateManifest();
+    }
     phase = '安装新版';
     await rename(ctx.pkg, saved);
     moved = true;

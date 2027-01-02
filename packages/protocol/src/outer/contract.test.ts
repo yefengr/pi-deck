@@ -13,19 +13,19 @@ const start = { type: 'start_slot', control_version: CONTROL_VERSION, request_id
 const parse = (direction: Parameters<typeof decodeOuter>[0], frame: unknown) => decodeOuter(direction, JSON.stringify(frame));
 const length = (text: string) => new TextEncoder().encode(text).length;
 
-test('hello accepts only Outer 4 and rejects unknown role, fields, and noncanonical keys', () => {
-  expect(PROTOCOL_VERSION).toBe(4);
+test('hello accepts only Outer 5 and rejects unknown role, fields, and noncanonical keys', () => {
+  expect(PROTOCOL_VERSION).toBe(5);
   for (const [dir, role] of [['ownerToRelay', 'owner'], ['hostToRelay', 'host']] as const) {
     const hello = { type: 'hello', protocol_version: PROTOCOL_VERSION, role, pubkey: owner };
     expect(parse(dir, hello)).toEqual(hello);
-    expect(() => parse(dir, { ...hello, protocol_version: 3 })).toThrow(expect.objectContaining({ code: 'version' }));
+    expect(() => parse(dir, { ...hello, protocol_version: 4 })).toThrow(expect.objectContaining({ code: 'version' }));
     for (const invalid of [{ role: 'worker' }, { endpoint_id: uuid(2) }, { pubkey: `${owner.slice(0, -2)}J=` }]) {
       expect(() => parse(dir, { ...hello, ...invalid })).toThrow();
     }
   }
 });
 
-const versions = { control_version: CONTROL_VERSION, session_version: 2 };
+const versions = { control_version: CONTROL_VERSION, session_version: 3 };
 const discovery = { ...versions, host_build: 0 };
 const offline = { type: 'device_state', device_id: device, online: false };
 const unresolved = { type: 'pairing_target', in_reply_to: 'req', found: false };

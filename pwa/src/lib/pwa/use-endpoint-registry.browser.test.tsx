@@ -9,7 +9,7 @@ const endpointId = "123e4567-e89b-42d3-a456-426614174001";
 const runtime = "123e4567-e89b-42d3-a456-426614174002";
 const generation = "123e4567-e89b-42d3-a456-426614174003";
 const nextGeneration = "123e4567-e89b-42d3-a456-426614174004";
-const protocolFields = { control_version: 2, session_version: 2, host_build: 0 };
+const protocolFields = { control_version: 3, session_version: 3, host_build: 0 };
 const endpoint = { endpoint_id: endpointId, runtime_instance_id: runtime, metadata: { name: "受管会话", working: false } };
 const second = { ...device, id: makePwaDeviceId("second"), deviceId: "second" };
 const third = { ...device, id: makePwaDeviceId("third"), deviceId: "third" };
@@ -90,7 +90,8 @@ test("live compatibility supersedes remembered data and mismatched endpoints are
     expect(registry().protocolIssues.has(device.deviceId)).toBe(false);
     expect(registry().hostBuilds.get(device.deviceId)).toBe(42);
     await act(async () => {
-      registry().applyControl({ ...online, control_runtime_id: nextGeneration, control_version: 1, host_build: 43, endpoints: [endpoint] });
+      expect(registry().applyControl({ ...online, control_runtime_id: nextGeneration, control_version: 1, host_build: 43, endpoints: [endpoint] })).toBe(device.deviceId);
+      expect(registry().applyControl({ type: 'device_offline', device_id: device.deviceId, control_runtime_id: generation })).toBeUndefined();
       registry().applyControl({ type: "endpoint_upserted", device_id: device.deviceId, control_runtime_id: nextGeneration, endpoint });
       registry().applyControl({ ...online, endpoints: [endpoint] });
     });
@@ -98,7 +99,7 @@ test("live compatibility supersedes remembered data and mismatched endpoints are
     expect(registry().onlineDevices.has(device.deviceId)).toBe(false);
     expect(registry().endpoints).toEqual([]);
     expect(registry().pendingDeviceIds).toEqual([]);
-    await vi.waitFor(async () => expect(await db.devices.get(device.id)).toEqual({ ...remembered, lastProtocol: { control: 1, session: 2, build: 43 } }));
+    await vi.waitFor(async () => expect(await db.devices.get(device.id)).toEqual({ ...remembered, lastProtocol: { control: 1, session: protocolFields.session_version, build: 43 } }));
     expect(await db.endpoints.count()).toBe(0);
     await act(async () => { registry().applyControl({ type: "device_offline", device_id: device.deviceId, control_runtime_id: nextGeneration }); });
     expect(registry().protocolIssues.get(device.deviceId)).toBe("last");

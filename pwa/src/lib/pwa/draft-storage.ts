@@ -20,7 +20,7 @@ export type DraftChangeMode = "edit" | "settle";
 /** 清除本地数据后到页面重载前不再写入，避免内存里的草稿被重新落盘。 */
 let cleared = false;
 let lastEditClock = 0;
-const identityWatchers = new Set<(deviceId?: string) => void>();
+const identityWatchers = new Set<(deviceId: string | undefined, at: number) => void>();
 
 function validTime(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
@@ -155,20 +155,43 @@ function clearBarriers(raw: string | null): DraftBarriers {
 
 /** 本页及其他窗口删除配对身份时，内存中的附件同批失效。 */
 export function watchDraftIdentityRemoval(listener: (deviceId?: string) => void): () => void {
-  const onStorage = ({ key, oldValue, newValue }: StorageEvent) => {
-    if (key !== DRAFT_STORAGE_KEY) return;
-    const before = clearBarriers(oldValue);
-    const after = clearBarriers(newValue);
-    if ((after.clearedAt ?? -Infinity) > (before.clearedAt ?? -Infinity)) listener();
-    else for (const [deviceId, at] of Object.entries(after.devices ?? {})) {
-      if (!before.devices || !Object.hasOwn(before.devices, deviceId) || at > before.devices[deviceId]) listener(deviceId);
+  if (typeof window === 'undefined') {
+    identityWatchers.add(listener);
+    return () => { identityWatchers.delete(listener); };
+  }
+  let observed = readStored().barriers;
+  const check = (after: DraftBarriers) => {
+    const before = observed;
+    if ((after.clearedAt ?? -Infinity) > (before.clearedAt ?? -Infinity)) {
+      observed = after;
+      listener();
+      return;
+    }
+    for (const [deviceId, at] of Object.entries(after.devices ?? {})) {
+      if (at <= Math.max(before.clearedAt ?? -Infinity, before.devices?.[deviceId] ?? -Infinity)) continue;
+      observed = { ...observed, devices: { ...observed.devices, [deviceId]: at } };
+      listener(deviceId);
     }
   };
-  identityWatchers.add(listener);
-  if (typeof window !== "undefined") window.addEventListener?.("storage", onStorage);
+  // 冻结的标签页可能迟于网络回调拿到 storage 事件。恢复时同步检查，迟到事件不重复清理新配对。
+  const resume = () => check(readStored().barriers);
+  const visible = () => { if (!document.hidden) resume(); };
+  const onStorage = ({ key, newValue }: StorageEvent) => { if (key === DRAFT_STORAGE_KEY) check(clearBarriers(newValue)); };
+  const local = (deviceId: string | undefined, at: number) => {
+    observed = deviceId === undefined ? { clearedAt: at } : { ...observed, devices: { ...observed.devices, [deviceId]: at } };
+    listener(deviceId);
+  };
+  identityWatchers.add(local);
+  window.addEventListener?.('storage', onStorage);
+  window.addEventListener?.('pageshow', resume, true);
+  globalThis.document?.addEventListener?.('resume', resume, true);
+  globalThis.document?.addEventListener?.('visibilitychange', visible, true);
   return () => {
-    identityWatchers.delete(listener);
-    if (typeof window !== "undefined") window.removeEventListener?.("storage", onStorage);
+    identityWatchers.delete(local);
+    window.removeEventListener?.('storage', onStorage);
+    window.removeEventListener?.('pageshow', resume, true);
+    globalThis.document?.removeEventListener?.('resume', resume, true);
+    globalThis.document?.removeEventListener?.('visibilitychange', visible, true);
   };
 }
 
@@ -267,23 +290,24 @@ export function writeDraftChanges(changes: readonly DraftChange[], at: number, m
 export function clearStoredDeviceDrafts(deviceId: string): Promise<void> {
   if (cleared) return Promise.resolve();
   const at = draftEditTime();
+  // 撤销当前页的交付权不能排在跨窗口持久化锁之后。
+  for (const notify of identityWatchers) notify(deviceId, at);
   return updateStored(() => {
     if (cleared) return;
     const store = readStored();
     for (const key of store.drafts.keys()) if (draftBelongsToDevice(key, deviceId)) store.drafts.delete(key);
     store.barriers.devices = { ...store.barriers.devices, [deviceId]: at };
     saveBounded(store, at);
-    for (const notify of identityWatchers) notify(deviceId);
   });
 }
 
 export function clearStoredDrafts(): Promise<void> {
   cleared = true;
   const at = draftEditTime();
+  for (const notify of identityWatchers) notify(undefined, at);
   // 删除正文，保留无内容的截止标记，拦住其他页面已排队的旧写入。
   return updateStored(() => {
     saveStored([["", { clearedAt: at }]]);
-    for (const notify of identityWatchers) notify();
   });
 }
 

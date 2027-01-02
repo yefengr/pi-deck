@@ -17,7 +17,8 @@ export type EndpointRegistry = {
   snapshotDeviceIds: readonly string[];
   pendingDeviceIds: readonly string[];
   beginRecovery: () => void;
-  applyControl: (frame: ControlFrame) => void;
+  /** 只返回确已失去原控制代的设备，便于同步挂起其后台通道。 */
+  applyControl: (frame: ControlFrame) => string | undefined;
   markAllOffline: () => void;
   invalidatePersistence: () => Promise<void>;
 };
@@ -108,8 +109,9 @@ export function useEndpointRegistry({ devices, onError }: UseEndpointRegistryOpt
       setConfirmed((all) => confirmPairing(all, id, pairing));
     }
     if (after === before) return;
+    const disconnected = before && before.controlRuntimeId !== after?.controlRuntimeId ? id : undefined;
     const protocol = lastDeviceProtocol(next, id);
-    if (!protocol) return;
+    if (!protocol) return disconnected;
     const records: PwaEndpointRecord[] = after?.endpoints.map((endpoint) => ({
       id: makePwaEndpointId(id, endpoint.endpoint_id), deviceId: id,
       endpointId: endpoint.endpoint_id, runtimeInstanceId: endpoint.runtime_instance_id,
@@ -118,7 +120,7 @@ export function useEndpointRegistry({ devices, onError }: UseEndpointRegistryOpt
     })) ?? [];
     setObserved((all) => new Map(all).set(id, { pairedAt: pairing.pairedAt, device: after, protocol, endpoints: records }));
     const hasProtocol = hasSnapshot && after !== undefined;
-    if (!hasProtocol && records.length === 0) return;
+    if (!hasProtocol && records.length === 0) return disconnected;
     const expectedEpoch = epoch.current;
     persistence.current = persistence.current.then(async () => {
       if (expectedEpoch !== epoch.current) return;
@@ -131,6 +133,7 @@ export function useEndpointRegistry({ devices, onError }: UseEndpointRegistryOpt
         if (records.length > 0) await db.endpoints.bulkPut(records.map(({ online, ...record }) => { void online; return record; }));
       });
     }).catch(() => errorRef.current("Could not update local Pi details."));
+    return disconnected;
   }, []);
 
   const beginRecovery = useCallback(() => setConfirmed(new Map()), []);

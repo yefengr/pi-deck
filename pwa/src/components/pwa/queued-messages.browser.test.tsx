@@ -23,7 +23,7 @@ type QueueFrame = Extract<ServerFrame, { type: "queued_message_state" }>;
 const activeGroup = "active-turn";
 const runtimeQueueItem: QueueFrame["items"][number] = { id: "computer-q", client_request_id: "q", text: "Timer queue item", sender_ref: "owner", editable: true, insertable: true, attachment_count: 0, created_at: 1 };
 function runtimeSnapshot(items: QueueFrame["items"], revision = 1): QueueFrame {
-  return { protocol_version: 2, type: "queued_message_state", session_id: "s", leaf_id: "g", snapshot_id: String(revision), chunk_index: 0, final: true, items };
+  return { protocol_version: 3, type: "queued_message_state", session_id: "s", leaf_id: "g", snapshot_id: String(revision), chunk_index: 0, final: true, items };
 }
 function panelRuntime() {
   const runtime = new TimelineRuntime();
@@ -396,7 +396,7 @@ test("hides an in-flight item from the waiting area while other-owner waiting it
     { ...runtimeQueueItem, text: "Local in flight" },
     { id: "peer", text: "Peer waiting", sender_ref: "other", editable: false, insertable: false, created_at: 2, attachment_count: 0 },
   ]));
-  runtime.receive({ protocol_version: 2, type: "user_message_started", target_channel_id: "c", in_reply_to: "send", session_id: "s", leaf_id: "g",
+  runtime.receive({ protocol_version: 3, type: "user_message_started", target_channel_id: "c", in_reply_to: "send", session_id: "s", leaf_id: "g",
     message: { id: "started", group_id: activeGroup, blocks: [{ type: "text", text: "Local in flight" }], origin: "pwa", sender_ref: "owner", delivery: "normal" } });
   runtime.receive(runtimeSnapshot([{ id: "peer", text: "Peer waiting", sender_ref: "other", editable: false,
     insertable: false, created_at: 2, attachment_count: 0 }], 2));

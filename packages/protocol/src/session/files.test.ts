@@ -1,9 +1,7 @@
-import { Buffer } from "node:buffer";
 import { describe, expect, test } from "vitest";
 import {
   DecodeError,
   FILE_AUTO_IMAGE_BYTES,
-  FILE_CHUNK_BYTES,
   FILE_MAX_BYTES,
   FILE_MAX_IMAGE_PIXELS,
   PUBLISHED_FILE_TYPE,
@@ -21,10 +19,13 @@ import {
   publishedFilePayloadSchema,
 } from "./index.js";
 
-const version = { protocol_version: 2 as const };
+const version = { protocol_version: 3 as const };
 const direct = { target_channel_id: "channel-1" };
 const channel = { channel_id: "channel-1", session_id: "session-1" };
 const sha256 = "0123456789abcdef".repeat(4);
+const resume_anchor = "abcdefab-1234-4234-8234-abcdefabcdef";
+const file_version = "a".repeat(64);
+const openedIdentity = { resume_anchor, file_version };
 
 const metadata = {
   file_name: "report.txt",
@@ -32,10 +33,6 @@ const metadata = {
   byte_length: 3,
   tool_call_id: "tool-1",
 };
-
-function base64OfBytes(count: number): string {
-  return Buffer.alloc(count).toString("base64");
-}
 
 function expectCode(action: () => unknown, code: DecodeError["code"]): void {
   let thrown: unknown;
@@ -51,8 +48,7 @@ function expectCode(action: () => unknown, code: DecodeError["code"]): void {
 describe("published file metadata", () => {
   test("pins the shared file limits and custom type", () => {
     expect(PUBLISHED_FILE_TYPE).toBe("pi-air:published-file-v1");
-    expect(FILE_MAX_BYTES).toBe(50 * 1024 * 1024);
-    expect(FILE_CHUNK_BYTES).toBe(64 * 1024);
+    expect(FILE_MAX_BYTES).toBe(200 * 1024 * 1024);
     expect(FILE_AUTO_IMAGE_BYTES).toBe(10 * 1024 * 1024);
     expect(FILE_MAX_IMAGE_PIXELS).toBe(20_000_000);
   });
@@ -152,25 +148,28 @@ describe("published file metadata", () => {
 
 describe("published file frames", () => {
   const open = { ...version, type: "file_open" as const, id: "open-1", ...channel, publication_id: "event-1" };
-  const read = { ...version, type: "file_read" as const, id: "read-1", ...channel, transfer_id: "transfer-1", offset: 0 };
+  const digest = { ...version, type: "file_digest" as const, id: "digest-1", ...channel, transfer_id: "transfer-1" };
   const close = { ...version, type: "file_close" as const, id: "close-1", ...channel, transfer_id: "transfer-1" };
 
   test("decodes channel/session-scoped requests without leaf or upload scope", () => {
-    for (const frame of [open, read, close] as const) {
+    for (const frame of [open, digest, close] as const) {
       expect(decodeClientFrameV2(frame)).toEqual(frame);
       expect(decodeClientFrameV2(encodeClientFrameTextV2(frame))).toEqual(frame);
     }
     expectCode(() => decodeClientFrameV2({ ...open, leaf_id: "generation-1" }), "schema");
     expectCode(() => decodeClientFrameV2({ ...open, upload_scope: "scope-1" }), "schema");
-    expectCode(() => decodeClientFrameV2({ ...read, offset: FILE_MAX_BYTES + 1 }), "schema");
-    expectCode(() => decodeClientFrameV2({ ...read, offset: -1 }), "schema");
+    expectCode(() => decodeClientFrameV2({ ...digest, transfer_id: undefined }), "schema");
+    for (const extra of [{ offset: 0 }, { resume_anchor }, { sha256 }]) {
+      expectCode(() => decodeClientFrameV2({ ...digest, ...extra }), "schema");
+    }
     expectCode(() => decodeServerFrameV2(open), "direction");
+    expectCode(() => decodeServerFrameV2(digest), "direction");
     expectCode(() => decodeClientFrameV2({ ...open, protocol_version: 1 }), "version");
     expectCode(() => decodeClientFrameV2({ ...open, extra: true }), "schema");
   });
 
   test("decodes file_opened metadata for text and image previews", () => {
-    const base = { ...version, ...direct, in_reply_to: "open-1", session_id: "session-1", type: "file_opened" as const,
+    const base = { ...version, ...direct, ...openedIdentity, in_reply_to: "open-1", session_id: "session-1", type: "file_opened" as const,
       publication_id: "event-1", transfer_id: "transfer-1", file_name: "report.txt", mime_type: "text/plain", byte_length: 3 };
     const text = { ...base, preview: { kind: "text" as const } };
     const image = { ...base, preview: { kind: "image" as const, width: 5000, height: 4000 } };
@@ -187,6 +186,21 @@ describe("published file frames", () => {
     expectCode(() => decodeClientFrameV2(text), "direction");
   });
 
+  test('audio is strictly scoped to canonical published originals', () => {
+    const base = { ...version, ...direct, ...openedIdentity, in_reply_to: 'open', session_id: 's', type: 'file_opened',
+      transfer_id: 't', file_name: 'clip.bin', byte_length: 123, preview: { kind: 'audio' } };
+    for (const mime_type of ['audio/mpeg', 'audio/wav', 'audio/mp4']) {
+      const published = { ...base, publication_id: 'p', mime_type };
+      expect(decodeServerFrameV2(published)).toEqual(published);
+      expectCode(() => decodeServerFrameV2({ ...published, preview: { kind: 'audio', url: 'local' } }), 'schema');
+      expectCode(() => decodeServerFrameV2({ ...base, mime_type, attachment_id: 'a' }), 'schema');
+      expectCode(() => decodeServerFrameV2({ ...base, mime_type, reference: { event_id: 'e', block_index: 0, offset: 0 } }), 'schema');
+    }
+    for (const mime_type of ['audio/aac', 'audio/x-wav', 'video/mp4', 'audio/ogg']) {
+      expectCode(() => decodeServerFrameV2({ ...base, publication_id: 'p', mime_type }), 'schema');
+    }
+  });
+
   test("decodes attachment original requests and file_opened with exactly one source", () => {
     const attachmentOpen = { ...version, type: "file_attachment_open" as const, id: "open-2", ...channel, attachment_id: "attachment-1" };
     expect(decodeClientFrameV2(attachmentOpen)).toEqual(attachmentOpen);
@@ -197,7 +211,7 @@ describe("published file frames", () => {
     expectCode(() => decodeClientFrameV2({ ...attachmentOpen, leaf_id: "generation-1" }), "schema");
     expectCode(() => decodeServerFrameV2(attachmentOpen), "direction");
 
-    const base = { ...version, ...direct, in_reply_to: "open-2", session_id: "session-1", type: "file_opened" as const,
+    const base = { ...version, ...direct, ...openedIdentity, in_reply_to: "open-2", session_id: "session-1", type: "file_opened" as const,
       transfer_id: "transfer-1", file_name: "photo.png", mime_type: "image/png", byte_length: 3, preview: { kind: "none" as const } };
     const opened = { ...base, attachment_id: "attachment-1" };
     expect(decodeServerFrameV2(opened)).toEqual(opened);
@@ -208,11 +222,8 @@ describe("published file frames", () => {
   test("a file reference identifies a link position, never an arbitrary path", () => {
     const reference = { event_id: "assistant", block_index: 1, offset: 0 };
     const request = { ...version, ...channel, type: "file_reference_open" as const, id: "req", reference };
-    const reply = { ...version, ...direct, session_id: channel.session_id, type: "file_opened" as const, in_reply_to: "req",
-      transfer_id: "transfer", file_name: "readme.md", mime_type: "text/markdown", byte_length: 3, preview: { kind: "text" as const }, reference, file_version: "a".repeat(64) };
-    for (const file_version of [undefined, "", "x".repeat(64), "a".repeat(63), { ino: 123 }]) {
-      expectCode(() => decodeServerFrameV2({ ...reply, file_version }), "schema");
-    }
+    const reply = { ...version, ...direct, ...openedIdentity, session_id: channel.session_id, type: "file_opened" as const, in_reply_to: "req",
+      transfer_id: "transfer", file_name: "readme.md", mime_type: "text/markdown", byte_length: 3, preview: { kind: "text" as const }, reference };
     expect(decodeClientFrameV2(encodeClientFrameTextV2(request))).toEqual(request);
     expect(decodeServerFrameV2(encodeServerFrameTextV2(reply))).toEqual(reply);
     for (const extra of [{ path: "/tmp/x" }, { publication_id: "p" }, { attachment_id: "a" }]) {
@@ -221,6 +232,29 @@ describe("published file frames", () => {
     }
     for (const bad of [{ path: "x" }, { event_id: "" }, { offset: -1 }, { offset: 1.5 }, { block_index: -1 }, { block_index: 2 ** 54 }]) {
       expectCode(() => decodeClientFrameV2({ ...request, reference: { ...reference, ...bad } }), "schema");
+    }
+  });
+
+  test.each([
+    ["file_open", { publication_id: "event-1" }],
+    ["file_attachment_open", { attachment_id: "attachment-1" }],
+    ["file_reference_open", { reference: { event_id: "assistant", block_index: 1, offset: 0 } }],
+  ] as const)("validates the optional request anchor and required reply identity for %s", (type, source) => {
+    const request = { ...version, ...channel, type, id: "open-1", ...source };
+    const resumed = { ...request, resume_anchor };
+    const reply = { ...version, ...direct, ...openedIdentity, type: "file_opened" as const, in_reply_to: request.id,
+      session_id: channel.session_id, transfer_id: "transfer-2", file_name: "original", mime_type: "text/plain",
+      byte_length: 0, preview: { kind: "none" as const }, ...source };
+    expect(decodeClientFrameV2(request)).toEqual(request);
+    expect(decodeClientFrameV2(encodeClientFrameTextV2(resumed))).toEqual(resumed);
+    expect(decodeServerFrameV2(encodeServerFrameTextV2(reply))).toEqual(reply);
+    for (const invalid of [null, "", "not-a-uuid", resume_anchor.toUpperCase(), { anchor: resume_anchor }]) {
+      expectCode(() => decodeClientFrameV2({ ...resumed, resume_anchor: invalid }), "schema");
+      expectCode(() => decodeServerFrameV2({ ...reply, resume_anchor: invalid }), "schema");
+    }
+    expectCode(() => decodeServerFrameV2({ ...reply, resume_anchor: undefined }), "schema");
+    for (const invalid of [undefined, "", "x".repeat(64), "a".repeat(63), file_version.toUpperCase(), { ino: 123 }]) {
+      expectCode(() => decodeServerFrameV2({ ...reply, file_version: invalid }), "schema");
     }
   });
 
@@ -235,7 +269,7 @@ describe("published file frames", () => {
 
   test("decodes file_closed and fixed-code file_error responses", () => {
     const closed = { ...version, ...direct, in_reply_to: "close-1", session_id: "session-1", type: "file_closed" as const, transfer_id: "transfer-1" };
-    const failure = { ...version, ...direct, in_reply_to: "read-1", session_id: "session-1", type: "file_error" as const, transfer_id: "transfer-1", code: "file_changed" as const };
+    const failure = { ...version, ...direct, in_reply_to: digest.id, session_id: "session-1", type: "file_error" as const, transfer_id: "transfer-1", code: "file_changed" as const };
     const bare = { ...version, ...direct, in_reply_to: "open-1", session_id: "session-1", type: "file_error" as const, code: "not_available" as const };
     expect(decodeServerFrameV2(closed)).toEqual(closed);
     expect(decodeServerFrameV2(failure)).toEqual(failure);
@@ -250,55 +284,37 @@ describe("published file frames", () => {
   });
 });
 
-describe("published file read chunks", () => {
-  const base = { ...version, ...direct, in_reply_to: "read-1", session_id: "session-1", type: "file_chunk" as const, transfer_id: "transfer-1" };
-  const chunk = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({ ...base, offset: 0, data_base64: "aGk=", final: false, ...overrides });
+test("counts canonical Base64 bytes for details and history and rejects non-zero padding bits", () => {
+  expect(canonicalBase64ByteLength("")).toBe(0);
+  expect(canonicalBase64ByteLength("/w==")).toBe(1);
+  expect(canonicalBase64ByteLength("/x==")).toBeNull();
+  expect(canonicalBase64ByteLength("//8=")).toBe(2);
+  expect(canonicalBase64ByteLength("//9=")).toBeNull();
+  expect(canonicalBase64ByteLength("AP+A")).toBe(3);
+});
 
-  test("counts binary bytes and rejects non-zero padding bits with either padding length", () => {
-    expect(canonicalBase64ByteLength("")).toBe(0);
-    expect(canonicalBase64ByteLength("/w==")).toBe(1);
-    expect(canonicalBase64ByteLength("/x==")).toBeNull();
-    expect(canonicalBase64ByteLength("//8=")).toBe(2);
-    expect(canonicalBase64ByteLength("//9=")).toBeNull();
-    expect(canonicalBase64ByteLength("AP+A")).toBe(3);
+describe("file digest result", () => {
+  const result = { ...version, ...direct, in_reply_to: "digest-1", session_id: "session-1", type: "file_digest_result" as const,
+    transfer_id: "transfer-1", file_version, byte_length: 2, sha256 };
+
+  test("round-trips standalone whole-file digests, including empty and maximum-size originals", () => {
+    for (const byte_length of [0, 2, FILE_MAX_BYTES]) {
+      const frame = { ...result, byte_length };
+      expect(decodeServerFrameV2(encodeServerFrameTextV2(frame))).toEqual(frame);
+    }
+    expectCode(() => decodeClientFrameV2(result), "direction");
   });
 
-  test("accepts 1..64 KiB non-final chunks and canonical Base64 only", () => {
-    const oneByte = chunk({ data_base64: base64OfBytes(1) });
-    const full = chunk({ data_base64: base64OfBytes(FILE_CHUNK_BYTES) });
-    expect(decodeServerFrameV2(oneByte)).toEqual(oneByte);
-    expect(decodeServerFrameV2(full)).toEqual({ ...full, data_base64: base64OfBytes(FILE_CHUNK_BYTES) });
-    expectCode(() => decodeServerFrameV2(chunk({ data_base64: base64OfBytes(FILE_CHUNK_BYTES + 1) })), "schema");
-    expectCode(() => decodeServerFrameV2(chunk({ data_base64: "" })), "schema");
-    // "aGl=" is valid Base64 but not canonical: dropping trailing bits re-encodes as "aGk=".
-    expectCode(() => decodeServerFrameV2(chunk({ data_base64: "aGl=" })), "schema");
-    expectCode(() => decodeServerFrameV2(chunk({ data_base64: "aGk" })), "schema");
-    expectCode(() => decodeServerFrameV2(chunk({ total_bytes: 2 })), "schema");
-    expectCode(() => decodeServerFrameV2(chunk({ sha256 })), "schema");
-  });
-
-  test("requires the final chunk to end at total_bytes with a digest", () => {
-    const final = chunk({ final: true, total_bytes: 2, sha256 });
-    expect(decodeServerFrameV2(final)).toEqual(final);
-    expect(decodeServerFrameV2(encodeServerFrameTextV2(final))).toEqual(final);
-    expectCode(() => decodeServerFrameV2(chunk({ final: true, total_bytes: 3, sha256 })), "schema");
-    expectCode(() => decodeServerFrameV2(chunk({ final: true, total_bytes: 2 })), "schema");
-    expectCode(() => decodeServerFrameV2(chunk({ final: true, total_bytes: 2, sha256: "A".repeat(64) })), "schema");
-    expectCode(() => decodeServerFrameV2(chunk({ final: false, total_bytes: 2, sha256 })), "schema");
-  });
-
-  test("allows an empty final chunk only for an empty file at offset zero", () => {
-    const empty = chunk({ data_base64: "", final: true, offset: 0, total_bytes: 0, sha256 });
-    expect(decodeServerFrameV2(empty)).toEqual(empty);
-    expectCode(() => decodeServerFrameV2(chunk({ data_base64: "", final: true, offset: 2, total_bytes: 0, sha256 })), "schema");
-    expectCode(() => decodeServerFrameV2(chunk({ data_base64: "", final: true, offset: 0, total_bytes: 2, sha256 })), "schema");
-    expectCode(() => decodeServerFrameV2(chunk({ data_base64: "", final: false })), "schema");
-  });
-
-  test("never reads past the 50 MiB original", () => {
-    const last = chunk({ offset: FILE_MAX_BYTES - 2, final: true, total_bytes: FILE_MAX_BYTES, sha256 });
-    expect(decodeServerFrameV2(last)).toEqual(last);
-    expectCode(() => decodeServerFrameV2(chunk({ offset: FILE_MAX_BYTES - 1 })), "schema");
-    expectCode(() => decodeServerFrameV2(chunk({ offset: FILE_MAX_BYTES + 1 })), "schema");
+  test("requires a bounded length, lowercase digest and file version with no inline data", () => {
+    for (const invalid of [undefined, -1, 1.5, "2", FILE_MAX_BYTES + 1]) {
+      expectCode(() => decodeServerFrameV2({ ...result, byte_length: invalid }), "schema");
+    }
+    for (const invalid of [undefined, "", "f".repeat(63), "F".repeat(64), "x".repeat(64)]) {
+      expectCode(() => decodeServerFrameV2({ ...result, sha256: invalid }), "schema");
+      expectCode(() => decodeServerFrameV2({ ...result, file_version: invalid }), "schema");
+    }
+    for (const extra of [{ transfer_id: undefined }, { in_reply_to: undefined }, { data_base64: "aGk=" }, { total_bytes: 2 }, { offset: 0 }, { final: true }]) {
+      expectCode(() => decodeServerFrameV2({ ...result, ...extra }), "schema");
+    }
   });
 });

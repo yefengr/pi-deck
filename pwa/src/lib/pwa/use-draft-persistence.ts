@@ -8,6 +8,17 @@ export type DraftUpdateMode = DraftChangeMode | "defer-clear";
 export function useDraftPersistence(drafts: Drafts, metadata?: DraftMetadata, restoredRevisions?: ReadonlyMap<string, DraftRevision>) {
   const latest = useRef({ drafts, metadata });
   const revisions = useRef<Map<string, DraftRevision> | null>(null);
+  const pending = useRef(0);
+  const draftsSaved = useCallback((current: Drafts) => {
+    if (pending.current) return false;
+    const active = Object.entries(current).filter(([, text]) => text !== '');
+    if (!active.length) return true;
+    // 写入可能因配额、上限或跨窗冲突而跳过；以重开后实际能恢复的正文为准。
+    try {
+      const stored = readStoredDraftSnapshot(Date.now(), true);
+      return active.every(([key, text]) => stored.drafts[key] === text);
+    } catch { return false; }
+  }, []);
   useLayoutEffect(() => { void persistSessionDraftMigration(); }, []);
 
   const recordDraftChanges = useCallback((nextDrafts: Drafts, nextMetadata?: DraftMetadata, mode: DraftUpdateMode = "edit") => {
@@ -29,7 +40,8 @@ export function useDraftPersistence(drafts: Drafts, metadata?: DraftMetadata, re
       for (const { key, basis } of changes) {
         versions.set(key, { at, stamp, order: writeMode === "settle" ? basis?.order ?? basis?.at ?? 0 : undefined });
       }
-      void writeDraftChanges(changes, at, writeMode, stamp);
+      pending.current++;
+      void writeDraftChanges(changes, at, writeMode, stamp).finally(() => { pending.current--; });
     };
     // 附件上传期间只切换输入框。交接后仍按原编辑版本收尾，不认领其他窗口的新稿。
     if (mode === "defer-clear") return () => {
@@ -45,5 +57,5 @@ export function useDraftPersistence(drafts: Drafts, metadata?: DraftMetadata, re
     recordDraftChanges(drafts, metadata, "settle");
   }, [drafts, metadata, recordDraftChanges, restoredRevisions]);
 
-  return recordDraftChanges;
+  return { recordDraftChanges, draftsSaved };
 }

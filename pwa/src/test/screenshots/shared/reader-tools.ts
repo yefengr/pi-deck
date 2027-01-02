@@ -28,7 +28,7 @@ export const summaryTools: TimelineViewItem[] = [
   ...tools.map(({ id, tool, running, summary }): TimelineViewItem => {
     const row = { ...base, kind: "tool", tool_call_id: id, tool, representation: "summary", summary, tool_ref: { call_entry_id: `${id}-entry`, tool_call_id: id } } as const;
     return running
-      ? { kind: "partial", createdAt: 2, partial: { ...row, protocol_version: 2, type: "timeline_partial", partial_id: `tool:${id}`, status: "running" } }
+      ? { kind: "partial", createdAt: 2, partial: { ...row, protocol_version: 3, type: "timeline_partial", partial_id: `tool:${id}`, status: "running" } }
       : { kind: "event", event: { ...row, event_id: id, status: "complete" } };
   }),
 ];
@@ -37,7 +37,7 @@ export type DetailsReply = "loading" | "details" | "error";
 type OpenFrame = Extract<ClientFrame, { type: "tool_details_open" }>;
 async function respond(controller: ToolDetailsController, request: OpenFrame, mode: DetailsReply) {
   if (mode === "loading") return;
-  const response = { protocol_version: 2, target_channel_id: request.channel_id, in_reply_to: request.id, session_id: request.session_id,
+  const response = { protocol_version: 3, target_channel_id: request.channel_id, in_reply_to: request.id, session_id: request.session_id,
     leaf_id: request.leaf_id, group_id: request.group_id, tool_ref: request.tool_ref, revision: 1 } as const;
   const entry = tools.find(item => item.id === request.tool_ref.tool_call_id);
   if (!entry || mode === "error") {

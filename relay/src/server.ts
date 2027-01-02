@@ -6,7 +6,7 @@ import WebSocket, { WebSocketServer, type RawData } from "ws";
 
 import { createChallenge, verifyAuth } from "./auth.js";
 import { DEFAULT_RELAY_PORT, resolveRelayLimits, type RelayLimits } from "./config.js";
-import { encodeOuter, type Hello } from '@pi-air/protocol/outer';
+import { decodeFileRoute, encodeOuter, type Hello } from '@pi-air/protocol/outer';
 import { PeerRegistry, type Peer } from './registry.js';
 import { TransportPool } from './transport.js';
 import { helloDirection, parseInbound } from './wire.js';
@@ -173,8 +173,8 @@ class PeerSession {
   private onMessage(data: RawData, isBinary: boolean): void {
     if (this.state === "closed") return;
     if (isBinary) {
-      if (this.state !== "ready") this.rejectHandshake("binary_handshake");
-      return;
+      if (this.state !== 'ready') return this.rejectHandshake('binary_handshake');
+      return this.handleFile(data);
     }
     const text = rawText(data);
     if (this.state === "hello") this.handleHello(text);
@@ -221,6 +221,23 @@ class PeerSession {
     this.clearDeadline();
     this.budget.authenticate(this.reservation);
     this.startHeartbeat();
+  }
+
+  private handleFile(data: RawData): void {
+    const peer = this.connection;
+    if (!peer) return;
+    try {
+      // ws 默认 nodebuffer；完整二进制 message 不经过文本转换。
+      if (!Buffer.isBuffer(data)) throw new TypeError('expected a binary buffer');
+      if (peer.role === 'owner') {
+        const frame = decodeFileRoute('ownerToRelay', data);
+        return this.ack(frame.route.route_id, () => this.registry.routeFileOwner(peer, frame));
+      }
+      const frame = decodeFileRoute('hostToRelay', data);
+      return this.ack(frame.route.route_id, () => this.registry.routeFileHost(peer, frame));
+    } catch {
+      this.logger({ event: 'frame_dropped', role: peer.role, outcome: 'invalid' });
+    }
   }
 
   private handleReady(text: string): void {

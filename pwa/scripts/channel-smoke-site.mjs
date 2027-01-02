@@ -88,8 +88,8 @@ function catalogFor(products, revision) {
   }[revision];
   const channels = { preview, stable: revision > 1 ? [stable] : [] };
   const ids = component => [...new Set([...preview, ...channels.stable].map(entry => entry[component]))];
-  const base = id => ({ id, input: sha256(`input-${id}`), outer: 4 });
-  const peer = id => ({ ...base(id), control: CONTROL_VERSION, session: 2 });
+  const base = id => ({ id, input: sha256(`input-${id}`), outer: 5 });
+  const peer = id => ({ ...base(id), control: CONTROL_VERSION, session: 3 });
   const descriptors = (id, channel) => ({
     arm64: descriptor(fixtureZip(id, channel, "arm64")), x64: descriptor(fixtureZip(id, channel, "x64")),
   });

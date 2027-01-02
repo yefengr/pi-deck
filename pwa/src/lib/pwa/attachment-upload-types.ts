@@ -12,6 +12,7 @@ export type AttachmentUploadProgress = {
 export type AttachmentUploadClientOptions = {
   onCapabilityChange?: (capability: AttachmentCapability) => void;
   requestTimeoutMs?: number;
+  chunkTimeoutMs?: number;
 };
 export type AttachmentUploadErrorCode = Extract<ServerFrame, { type: "attachment_error" }>["code"]
   | "unsupported" | "disconnected" | "timeout" | "prepare_failed" | "aborted";

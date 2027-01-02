@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { decodeControlEvent, RESOURCE_CHUNK_BYTES } from '@pi-air/protocol/control';
-import { decodeServerFrameV2, encodeServerFrameV2, parseTimelineEventV2 } from '@pi-air/protocol/session';
+import { FILE_BLOCK_BYTES } from '@pi-air/protocol/outer';
+import { decodeServerFrameV2, encodeServerFrameV2, parseTimelineEventV2, PROTOCOL_VERSION_V2 } from '@pi-air/protocol/session';
 import { identity, withLimit } from '../../relay/test/client.mjs';
-import { Client, control, eventually, fixture, pair, session, sessionFrame, subscribe } from './fixture.mjs';
+import { Client, control, eventually, fixture, pair, readFileRange, session, sessionFrame, subscribe } from './fixture.mjs';
 
 function inner(packet) {
   return packet.type === 'route' && packet.purpose === 'session' ? decodeServerFrameV2(Buffer.from(packet.ct, 'base64')) : null;
@@ -112,6 +115,57 @@ test('无 credit 的长历史接收方退场；健康 Owner 可对话，原 Owne
   assert.deepEqual(events.map((event) => event.event_seq), Array.from({ length: rehello.head_seq }, (_, i) => i + 1));
   assert.deepEqual(events.filter((event) => nativeIds.includes(event.event_id)).map((event) => digest(event.blocks[0].text)), payload.map(digest));
   assert.equal(recovered.frames.some((packet) => inner(packet)?.in_reply_to === first.id), false);
+});
+
+test('二进制正文范围只回发起 socket，同 Owner 的另一连接可独立读取', async (t) => {
+  const f = await fixture(t, { modelReply: () => '[报告](report.txt)' });
+  const file = Buffer.concat([Buffer.alloc(FILE_BLOCK_BYTES, 'a'), Buffer.from('tail')]);
+  writeFileSync(join(f.project, 'report.txt'), file);
+  const project = await f.cli('project', 'add', f.project);
+  await f.host();
+  await eventually(async () => (await f.cli('status')).relay_online);
+  const owner = await Client.connect(f.server.port, 'owner');
+  t.after(() => owner.close());
+  const { generation } = await pair(f, owner);
+  await subscribe(owner, f.device);
+  const { slot } = await control(owner, f, generation, 'start_slot', { project_id: project.project_id });
+  const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
+  const seed = sessionFrame(slot, 'user_message', { leaf_id: ready.leaf_id, text: 'show report link', client_request_id: 'file-socket' });
+  assert.equal((await session(owner, f, slot, seed)).status, 'received');
+  const committed = inner(await owner.next(packet => inner(packet)?.in_reply_to === seed.id));
+  assert.equal(committed.status, 'committed');
+  const end = inner(await owner.next(packet => {
+    const frame = inner(packet);
+    return frame?.type === 'timeline_event' && frame.event.kind === 'run_end' && frame.event.group_id === committed.group_id;
+  }));
+  const request = sessionFrame(slot, 'session_sync', { leaf_id: end.leaf_id, before: null });
+  assert.equal(await session(owner, f, slot, request, { awaitResult: false }), 'accepted');
+  const event = (await collectHistory(owner, request)).find(item => item.kind === 'assistant');
+  assert.ok(event);
+  const resource = (type, fields) => control(owner, f, generation, 'session_resource', { slot_id: slot.slot_id, session_id: slot.session_id,
+    frame: { type, protocol_version: PROTOCOL_VERSION_V2, id: randomUUID(), channel_id: 'healthy', session_id: slot.session_id, ...fields } });
+  const { frame: opened } = await resource('file_reference_open', { reference: { event_id: event.event_id, block_index: 0, offset: 0 } });
+  assert.equal(opened.type, 'file_opened');
+  assert.equal(opened.byte_length, file.length);
+
+  // 同一公钥、同一控制代和逻辑通道，只有 Relay 注入的回程标识能区分两条连接。
+  const peer = await Client.connect(f.server.port, 'owner', owner.who);
+  t.after(() => peer.close());
+  await subscribe(peer, f.device);
+  const { transfer_id } = opened;
+  const invalid = await readFileRange(owner, f, generation, slot, { transfer_id, length: FILE_BLOCK_BYTES }, { corruptLength: true });
+  assert.partialDeepStrictEqual(invalid.header, { type: 'read_error', code: 'invalid_transfer' });
+  const [first, last] = await Promise.all([
+    readFileRange(owner, f, generation, slot, { transfer_id, length: FILE_BLOCK_BYTES }),
+    readFileRange(peer, f, generation, slot, { transfer_id, offset: FILE_BLOCK_BYTES, length: file.length - FILE_BLOCK_BYTES }),
+  ]);
+  assert.equal(first.header.type, 'data');
+  assert.equal(last.header.type, 'data');
+  assert.deepEqual(Buffer.concat([first.bytes, last.bytes]), file);
+  const { frame: closed } = await resource('file_close', { transfer_id });
+  assert.equal(closed.type, 'file_closed');
+  await control(peer, f, generation, 'list_slots');
+  for (const client of [owner, peer]) assert.equal(client.frames.some(packet => packet.type === 'file_route'), false);
 });
 
 test('Daemon 将超过 600 KiB 的原生已保存详情按分片完整送达并校验摘要', { timeout: 35_000 }, async (t) => {

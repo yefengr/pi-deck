@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from '@pi-air/protocol/session';
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
 import { uuidSchema } from "@pi-air/protocol/outer";
 import type { ToolRef, ToolSummary } from "@pi-air/protocol/session";
@@ -97,7 +98,7 @@ export function toolPartial<T>(
   toolCallId: string, association: ToolAssociation<T>, scope: { sessionId: string; leafId: string | null },
   result?: unknown, preparing = false,
 ): TimelinePartial {
-  return { protocol_version: 2, type: "timeline_partial", session_id: scope.sessionId, leaf_id: scope.leafId,
+  return { protocol_version: WIRE_SESSION_VERSION, type: "timeline_partial", session_id: scope.sessionId, leaf_id: scope.leafId,
     group_id: association.groupId, partial_id: `tool:${association.toolRef.call_entry_id}:${toolCallId}`,
     kind: "tool", tool_call_id: toolCallId, tool: association.tool, representation: "summary",
     summary: association.summary, tool_ref: association.toolRef,

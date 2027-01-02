@@ -1,8 +1,10 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from '@pi-air/protocol/session';
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { MessageUpdateEvent, SessionManager, ToolExecutionEndEvent, ToolExecutionStartEvent, ToolExecutionUpdateEvent } from "@earendil-works/pi-coding-agent";
 import { TimelineEventSchema, type JsonValue, type TimelineEvent, type TimelinePartial } from "@pi-air/protocol/session";
-import { attachmentRecords, attachmentDisplayBlocks, collectBranchAttachments } from "./attachment_content.js";
+import { attachmentDisplayBlocks, attachmentUnavailableBlocks, hasNativeAttachmentContent } from "./attachment_content.js";
+import { collectBranchAttachments } from "./attachment-branch.js";
 import type { AttachmentMetadata } from "@pi-air/protocol/session";
 import { partialDeltaChunks } from "./partial_delta.js";
 import { providerErrorDetails } from "./provider-error.js";
@@ -293,7 +295,8 @@ export class TimelineRuntime {
       groupId,
       role: record.role,
       correlation: { ...correlation },
-      blocks: user?.blocks ?? [],
+      // 正常附件由 prepareStarted 用正式元信息替换；未绑定时开始态也不可暴露原生正文。
+      blocks: user && hasNativeAttachmentContent(record.content) ? attachmentUnavailableBlocks() : user?.blocks ?? [],
     };
     started = this.prepareStarted?.(started, sessionManager, this) ?? started;
     this.onStarted?.(started);
@@ -519,9 +522,12 @@ export class TimelineRuntime {
       target = entry;
     } else return;
     if (target.message.role !== "user") return;
-    const metadata = attachmentRecords(manager).get(messageId);
+    const { messages, unavailable } = collectBranchAttachments(branch);
+    const metadata = messages.get(messageId);
     const attachment = metadata?.sender_ref === senderRef ? metadata : undefined;
     const content = target.message.content;
+    // 撤回会导航分支并回填展示内容，不能把占位符当原稿，也不能重新授权异常原件。
+    if (!attachment && (unavailable.has(target.id) || hasNativeAttachmentContent(content))) return;
     const hasInlineImages = Array.isArray(content) && content.some(({ type }) => type === "image");
     return { nativeId: target.id, parentId: target.parentId, hasInlineImages, attachment, senderRef };
   }
@@ -533,7 +539,7 @@ export class TimelineRuntime {
     const recoveryTools = recoverToolCalls(branch, this.sessionCwd(sessionManager));
     const files = this.confirmedPublications(sessionManager);
     const positions = new Map(branch.map((entry, index) => [entry.id, index]));
-    const { messages: attachmentMessages, hidden } = collectBranchAttachments(branch, positions);
+    const { messages: attachmentMessages, unavailable, hidden } = collectBranchAttachments(branch, positions);
     const matched = new Set<string>();
     const recovered: TimelineProjection[] = [];
     for (let index = 0; index < branch.length; index += 1) {
@@ -551,7 +557,8 @@ export class TimelineRuntime {
       if (scan.status !== "matched") continue;
       const target = scan.entry;
       matched.add(target.id);
-      const event = this.toTimelineEvent(target, marker, this.correlationFromMarker(marker), sessionManager, recoveryTools.get(target.id), attachmentMessages.get(marker.event_id));
+      const event = this.toTimelineEvent(target, marker, this.correlationFromMarker(marker), sessionManager,
+        recoveryTools.get(target.id), attachmentMessages.get(marker.event_id), unavailable.has(target.id));
       if (event) recovered.push({ event, branchPosition: positions.get(target.id)! });
     }
     for (const [branchPosition, entry] of branch.entries()) {
@@ -562,7 +569,8 @@ export class TimelineRuntime {
           const marker: MessageMarker = role === "user"
             ? { version: 2, event_id: entry.id, group_id: legacyGroup, kind: "user", origin: "unknown", delivery: "unknown" }
             : { version: 2, event_id: entry.id, group_id: legacyGroup, kind: role === "assistant" ? "assistant" : "tool" };
-          event = this.toTimelineEvent(entry, marker, this.correlationFromMarker(marker), sessionManager, recoveryTools.get(entry.id), attachmentMessages.get(marker.event_id));
+          event = this.toTimelineEvent(entry, marker, this.correlationFromMarker(marker), sessionManager,
+            recoveryTools.get(entry.id), undefined, unavailable.has(entry.id));
         }
       } else if (entry.type !== "message" && !hidden.has(entry.id)) {
         event = systemTimelineEvent(entry, sessionManager, this.timestamp(entry.timestamp), files.get(entry.id));
@@ -600,7 +608,7 @@ export class TimelineRuntime {
     if (!sessionId || !groupId) return;
     const publish = (chunk?: string): void => {
       const partial: TimelinePartial = {
-        protocol_version: 2,
+        protocol_version: WIRE_SESSION_VERSION,
         type: "timeline_partial",
         session_id: sessionId,
         leaf_id: leafId,
@@ -684,6 +692,7 @@ export class TimelineRuntime {
     sessionManager: SessionManager,
     association?: ToolCallDetails,
     attachmentMetadata?: AttachmentMetadata,
+    unavailableAttachment = false,
   ): TimelineEvent | null {
     const message = this.asMessageRecord(entry.message);
     if (!message) return null;
@@ -697,7 +706,8 @@ export class TimelineRuntime {
       if (marker.kind !== "user") return null;
       const senderRef = marker.sender_ref ? { sender_ref: marker.sender_ref } : {};
       const attachment = attachmentMetadata?.sender_ref === marker.sender_ref ? attachmentMetadata : undefined;
-      const { blocks, invocation } = projectUserContent(message.content);
+      const { blocks, invocation } = !attachment && (unavailableAttachment || hasNativeAttachmentContent(message.content))
+        ? { blocks: attachmentUnavailableBlocks(), invocation: undefined } : projectUserContent(message.content);
       const skill = marker.skill_ref && invocation && (!attachment || attachment.text.split(" ", 1)[0] === invocation);
       return TimelineEventSchema.parse({
         ...base, group_id: groupId, kind: "user", message_id: marker.event_id,

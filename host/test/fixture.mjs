@@ -13,7 +13,8 @@ import { fileURLToPath } from 'node:url';
 import { CONTROL_VERSION, decodeControlEvent, decodeControlResponse, decodePairOk, encodeControlRequest, encodePairRequest } from '@pi-air/protocol/control';
 import { decodeServerFrameV2, encodeClientFrameV2, PROTOCOL_VERSION_V2 } from '@pi-air/protocol/session';
 import { startRelay } from '@pi-air/relay';
-import { Client, controlRoute, bulkRoute, withLimit } from '../../relay/test/client.mjs';
+import { encodeFileFrame, WIRE_VERSIONS } from '@pi-air/protocol/outer';
+import { controlRoute, bulkRoute, withLimit } from '../../relay/test/client.mjs';
 
 const CLI = fileURLToPath(new URL('../dist/cli/main.js', import.meta.url));
 const exec = promisify(execFile);
@@ -257,14 +258,26 @@ export async function control(client, f, generation, type, fields = {}, { id = r
 }
 
 export function sessionFrame(slot, type, fields = {}, id = randomUUID()) {
-  const base = { type, id, protocol_version: 2, channel_id: 'healthy', ...fields };
+  const base = { type, id, protocol_version: 3, channel_id: 'healthy', ...fields };
   return type === 'session_hello' ? base : { leaf_id: null, ...base, session_id: slot.session_id };
 }
 export async function session(client, f, slot, frame, { padding = 0, awaitResult = true, trafficClass = 'bulk' } = {}) {
   const ep = { endpoint_id: slot.slot_id, runtime_instance_id: slot.runtime_instance_id };
-  const data = Buffer.from(encodeClientFrameV2(frame)).toString('utf8') + ' '.repeat(padding);
-  const packet = { ...bulkRoute(f.device, ep, Buffer.from(data).toString('base64')), traffic_class: trafficClass };
-  const outcome = await client.route(packet);
+  let outcome;
+  if (frame.type === 'upload') {
+    const { bytes, ...fields } = frame;
+    const route_id = randomUUID();
+    client.ws.send(encodeFileFrame('ownerToRelay', {
+      route: { type: 'route', purpose: 'session', op: 'upload', device_id: f.device, route_id, traffic_class: 'bulk',
+        target: { kind: 'session', ...ep } },
+      header: { ...fields, protocol_version: WIRE_VERSIONS.session, length: bytes.length }, bytes,
+    }));
+    outcome = (await client.next(reply => reply.type === 'route_ack' && reply.route_id === route_id)).outcome;
+  } else {
+    const data = Buffer.from(encodeClientFrameV2(frame)).toString('utf8') + ' '.repeat(padding);
+    const packet = { ...bulkRoute(f.device, ep, Buffer.from(data).toString('base64')), traffic_class: trafficClass };
+    outcome = await client.route(packet);
+  }
   if (!awaitResult) return outcome;
   assert.equal(outcome, 'accepted');
   const reply = await client.next((value) => value.type === 'route' && value.purpose === 'session' && value.target.endpoint_id === ep.endpoint_id &&
@@ -272,4 +285,4 @@ export async function session(client, f, slot, frame, { padding = 0, awaitResult
   return decodeServerFrameV2(Buffer.from(reply.ct, 'base64'));
 }
 
-export { Client };
+export { Client, readFileRange } from './file-route-helper.mjs';

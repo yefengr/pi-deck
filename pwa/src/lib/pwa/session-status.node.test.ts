@@ -12,7 +12,7 @@ function setup(onStatus?: (status: SessionStatus, updatedAt: number) => void) {
   const frames: ClientFrame[] = [];
   const connection = { origin: {}, channelId: "channel", sessionId: "session", leafId: "leaf", send: (frame: ClientFrame) => { frames.push(frame); return true; }, onStatus };
   controller.start(connection);
-  const snapshot = (id = frames.find(frame => frame.type === "session_status_subscribe")!.id): Extract<ServerFrame, { type: "session_status" }> => ({ protocol_version: 2, type: "session_status", target_channel_id: "channel", session_id: "session", leaf_id: "ahead-tip", subscription_id: id, in_reply_to: id, status });
+  const snapshot = (id = frames.find(frame => frame.type === "session_status_subscribe")!.id): Extract<ServerFrame, { type: "session_status" }> => ({ protocol_version: 3, type: "session_status", target_channel_id: "channel", session_id: "session", leaf_id: "ahead-tip", subscription_id: id, in_reply_to: id, status });
   const receive = (frame: ServerFrame) => controller.receive(frame, connection.origin);
   return { controller, connection, frames, snapshot, receive };
 }
@@ -95,7 +95,7 @@ test("普通追加不重订阅，主动 ping 和租约恢复订阅读取动态�
 });
 test("旧版错误局部消费，同一 ready 前后台不重试；其他错误和超时拒绝迟到快照", () => {
   const { controller, connection, snapshot, receive, frames } = setup();
-  expect(receive({ protocol_version: 2, type: "protocol_error", in_reply_to: frames[0].id, code: "protocol_upgrade_required", message: "synthetic" })).toBe(true);
+  expect(receive({ protocol_version: 3, type: "protocol_error", in_reply_to: frames[0].id, code: "protocol_upgrade_required", message: "synthetic" })).toBe(true);
   expect(controller.getSnapshot()).toEqual({ kind: "unsupported" });
   controller.setVisible(false); controller.setVisible(true);
   expect(frames).toHaveLength(1);
@@ -104,11 +104,11 @@ test("旧版错误局部消费，同一 ready 前后台不重试；其他错误�
   vi.advanceTimersByTime(SESSION_STATUS_REQUEST_TIMEOUT_MS);
   receive(late);
   expect(controller.getSnapshot()).toEqual({ kind: "unavailable" });
-  expect(receive({ protocol_version: 2, type: "protocol_error", in_reply_to: "unrelated", code: "internal_error", message: "synthetic" })).toBe(false);
+  expect(receive({ protocol_version: 3, type: "protocol_error", in_reply_to: "unrelated", code: "internal_error", message: "synthetic" })).toBe(false);
 });
 test("未带请求 ID 的通用错误交给主会话处理", () => {
   const { controller, receive, snapshot } = setup();
-  const error = { protocol_version: 2, type: "protocol_error", target_channel_id: "channel", code: "internal_error", message: "synthetic" } as const;
+  const error = { protocol_version: 3, type: "protocol_error", target_channel_id: "channel", code: "internal_error", message: "synthetic" } as const;
   expect(receive(error)).toBe(false);
   expect(controller.getSnapshot()).toEqual({ kind: "loading" });
   receive(snapshot());
@@ -133,7 +133,7 @@ test("心跳超时仅重订阅一次，第二次失败停止；迟到 pong 不�
   expect(ping.type).toBe("ping");
   vi.advanceTimersByTime(SESSION_STATUS_KEEPALIVE_MS);
   expect(frames.at(-1)?.type).toBe("session_status_subscribe");
-  receive({ protocol_version: 2, type: "pong", target_channel_id: "channel", in_reply_to: ping.id });
+  receive({ protocol_version: 3, type: "pong", target_channel_id: "channel", in_reply_to: ping.id });
   vi.advanceTimersByTime(SESSION_STATUS_REQUEST_TIMEOUT_MS * 4);
   expect(controller.getSnapshot()).toEqual({ kind: "unavailable" });
   expect(frames.filter(frame => frame.type === "session_status_subscribe")).toHaveLength(2);
@@ -219,10 +219,10 @@ test("工具详情与状态共用心跳，pong 按发送时刻续租且仍交工
   receive(snapshot());
   vi.advanceTimersByTime(SESSION_STATUS_KEEPALIVE_MS);
   const ping = frames.at(-1)!;
-  const toolPing: ClientFrame = { protocol_version: 2, type: "ping", id: "tool-details:ping", channel_id: "channel", session_id: "session", leaf_id: "leaf" };
+  const toolPing: ClientFrame = { protocol_version: 3, type: "ping", id: "tool-details:ping", channel_id: "channel", session_id: "session", leaf_id: "leaf" };
   controller.send(toolPing, connection.origin, connection.send);
   expect(frames.filter(frame => frame.type === "ping")).toHaveLength(1);
-  receive({ protocol_version: 2, type: "pong", target_channel_id: "channel", in_reply_to: ping.id });
+  receive({ protocol_version: 3, type: "pong", target_channel_id: "channel", in_reply_to: ping.id });
   vi.advanceTimersByTime(SESSION_STATUS_KEEPALIVE_MS - 1);
   expect(frames.filter(frame => frame.type === "ping")).toHaveLength(1);
   vi.advanceTimersByTime(1);

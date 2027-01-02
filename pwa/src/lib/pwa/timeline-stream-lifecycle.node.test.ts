@@ -11,10 +11,10 @@ function answer(id: string, seq: number, text = id): TimelineEvent {
   return { ...base, event_id: id, event_seq: seq, timestamp: 10_000 - seq, kind: "assistant", status: "complete", blocks: [{ type: "text", text }] };
 }
 function partial(id: string, text: string, index = 0): TimelinePartial {
-  return { ...base, protocol_version: 2, type: "timeline_partial", partial_id: `${id}:assistant:${index}`, kind: "assistant", status: "delta", delta: text };
+  return { ...base, protocol_version: 3, type: "timeline_partial", partial_id: `${id}:assistant:${index}`, kind: "assistant", status: "delta", delta: text };
 }
 function tool(id: string): TimelinePartial {
-  return { ...base, protocol_version: 2, type: "timeline_partial", partial_id: `tool:${id}`, kind: "tool", tool_call_id: id, tool: "read", status: "running", args: { path: id } };
+  return { ...base, protocol_version: 3, type: "timeline_partial", partial_id: `tool:${id}`, kind: "tool", tool_call_id: id, tool: "read", status: "running", args: { path: id } };
 }
 function completedTool(id: string, seq: number): TimelineEvent {
   return { ...base, event_id: `event:${id}`, event_seq: seq, timestamp: 10_000 - seq, kind: "tool", tool_call_id: id, tool: "read", status: "complete", args: { path: id }, truncated: false, result: "ok" };

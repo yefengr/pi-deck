@@ -86,7 +86,7 @@ async function worker(t, { delegation = selection, configure, tool } = {}) {
   };
   const task = async (frame) => {
     const id = randomUUID();
-    const ct = Buffer.from(encodeClientFrameV2({ protocol_version: 2, channel_id: 'channel', id, ...frame })).toString('base64');
+    const ct = Buffer.from(encodeClientFrameV2({ protocol_version: 3, channel_id: 'channel', id, ...frame })).toString('base64');
     send({ type: 'task', trafficClass: 'normal', ownerId, id, ct });
     const result = await next('result', (msg) => msg.id === id);
     return decodeServerFrameV2(Buffer.from(result.ct, 'base64'));
@@ -252,10 +252,12 @@ test('撤销旁观端或来源端都不打断已获许可的工作树工具，Ho
   w.prompt('list');
   await w.permit();
   const { id } = await w.next('worktree_request');
-  w.send({ type: 'revoke', ownerId: Buffer.alloc(32, 8).toString('base64') });
+  w.send({ type: 'revoke', serial: 1, ownerId: Buffer.alloc(32, 8).toString('base64') });
+  assert.equal((await w.next('revoke_ack')).serial, 1);
   await w.task({ type: 'session_hello', tool_details: 1 });
   assert.ok(!w.received.some(m => m.type === 'worktree_cancel'));
-  w.send({ type: 'revoke', ownerId });
+  w.send({ type: 'revoke', serial: 2, ownerId });
+  assert.deepEqual(await w.next('revoke_ack'), { type: 'revoke_ack', ownerId, serial: 2 });
   w.send({ type: 'worktree_reply', id, text: 'authorized tool result', details: { items: [] } });
   await w.next('turn_done');
   assert.ok(!w.received.some(m => m.type === 'worktree_cancel'));

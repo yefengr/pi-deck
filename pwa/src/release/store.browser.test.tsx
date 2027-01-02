@@ -158,6 +158,29 @@ test("迁移仅清业务缓存，兼容切换保留缓存，格式变更双向�
   expect(create).not.toHaveBeenCalled();
 });
 
+test('最后一笔选择写入成功但事务尚未提交时失去安全条件，连同缓存清理一起撤销', async () => {
+  const { open, store } = fixture();
+  await store.commitSelection(null, fixtureSelection);
+  await store.holdSelection(fixtureSelection);
+  const db = await open();
+  await seedCaches(db);
+  let written = false;
+  const put = IDBObjectStore.prototype.put;
+  const spy = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, value, key) {
+    const request = put.call(this, value, key);
+    if (this.name === 'settings' && value.key === SELECTION_KEY) request.addEventListener('success', () => { written = true; });
+    return request;
+  });
+  await expect(store.commitSelection(fixtureSelection, { ...next, cache: 2 }, () => {
+    if (written) throw new Error('unsafe');
+  })).rejects.toThrow('unsafe');
+  spy.mockRestore();
+  expect(written).toBe(true);
+  await expectCaches(db, 1);
+  expect(await store.readSelection()).toEqual(fixtureSelection);
+  await db.settings.put({ key: 'still-writing', value: 'yes' });
+});
+
 test("清理中途失败回滚缓存和选择，恢复当前页面的读锁与写入", async () => {
   const { name, open, store } = fixture();
   await store.commitSelection(null, fixtureSelection);

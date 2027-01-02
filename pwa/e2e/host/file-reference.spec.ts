@@ -172,7 +172,7 @@ test("会话文件链接只在点击后取回原件，重开读取最新版本�
       return [frame];
     });
     const opens = () => requests("file_reference_open");
-    const reads = () => requests("file_read").length;
+    const reads = () => wire.sent.filter(route => route.op === "read" && route.purpose === "control").length;
     await pairPage(page, world, wire);
     await submitFirstMessage(page, "给我文件链接");
     const links = page.locator("button.pwa-file-reference");
@@ -292,7 +292,9 @@ test("会话文件链接只在点击后取回原件，重开读取最新版本�
     await closeReader(reader);
     await links.filter({ hasText: "失效" }).tap();
     await expect(reader.getByRole("alert")).toContainText("电脑上的文件已不存在或无法读取");
-    expect(await message.innerText()).toBe(original);
+    const handedOff = "已交给浏览器；若未开始，请点保存。";
+    await expect(message.locator('.pwa-file-reference-item').filter({ has: links.filter({ hasText: '数据' }) }).getByRole('status')).toHaveText(handedOff);
+    expect((await message.innerText()).replace(handedOff, '')).toBe(original);
     writeFileSync(join(world.project, "missing.txt"), "available after retry");
     const drawer = await reader.elementHandle();
     await reader.getByRole("button", { name: "重试", exact: true }).tap();

@@ -25,7 +25,7 @@ function catalog(build, channel) {
   const sha = 'e'.repeat(40);
   channels[channel].push({ version, sha, host: build, pwa: build, relay: build });
   return { schema: 1, generation: 1, channels, builds: {
-    host: [{ ...base, control, session, data: 1, payloads: { arm64: payload, x64: payload } }],
+    host: [{ ...base, control, session, data: 2, payloads: { arm64: payload, x64: payload } }],
     relay: [{ ...base, imageSha256: digest }], pwa: [{ ...base, control, session, cache: 1, indexSha256: digest }],
   }, downloads: [{ host: build, channel, version, sha, arm64: payload, x64: payload }] };
 }

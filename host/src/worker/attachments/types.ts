@@ -11,10 +11,20 @@ export class AttachmentStoreError extends Error {
   }
 }
 
-export interface AttachmentScope {
-  ownerId: string;
-  sessionId: string;
-  uploadScope: string;
+/** Worker 内部会话租约；消息接手原件后不再依赖发送端授权。 */
+export interface AttachmentLease {
+  readonly sessionId: string;
+  readonly leaseId: string;
+}
+
+export interface AttachmentScope extends AttachmentLease {
+  readonly ownerId: string;
+  /** 当前 Owner 的外部上传授权代，也是线上 upload_scope。 */
+  readonly uploadScope: string;
+}
+
+export function sameAttachmentScope(a: AttachmentScope, b: AttachmentScope): boolean {
+  return a.ownerId === b.ownerId && a.sessionId === b.sessionId && a.leaseId === b.leaseId && a.uploadScope === b.uploadScope;
 }
 
 export interface AttachmentBeginInput {
@@ -42,6 +52,7 @@ export interface AttachmentStoreTestHooks {
   createFile?: (path: string) => Promise<FileHandle>;
   afterCreate?: (handle: FileHandle) => void | Promise<void>;
   metadataLimit?: number;
+  storedBytesLimit?: number;
   beforeWrite?: () => void | Promise<void>;
   write?: (handle: FileHandle, bytes: Uint8Array, position: number) => Promise<number>;
   afterWrite?: (byteLength: number) => void | Promise<void>;

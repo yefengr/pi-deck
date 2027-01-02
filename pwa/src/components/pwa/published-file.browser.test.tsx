@@ -64,7 +64,10 @@ afterEach(async () => {
   urls = [];
 });
 
-async function harness({ file = descriptor, initial, canFetch = true, active = false, live = true, items, modal = false }: { file?: PublishedFileDescriptor; initial?: PublishedFileViewState; canFetch?: boolean; active?: boolean; live?: boolean; items?: TimelineViewItem[]; modal?: boolean } = {}) {
+async function harness({ file = descriptor, initial, canFetch = true, active = false, live = true, items, modal = false, unifiedDownload = false }: {
+  file?: PublishedFileDescriptor; initial?: PublishedFileViewState; canFetch?: boolean; active?: boolean; live?: boolean;
+  items?: TimelineViewItem[]; modal?: boolean; unifiedDownload?: boolean;
+} = {}) {
   let state = initial;
   let fetch = canFetch;
   let busy = active;
@@ -82,6 +85,9 @@ async function harness({ file = descriptor, initial, canFetch = true, active = f
   const reading = vi.fn();
   const open = vi.fn<PublishedFilesView["open"]>().mockResolvedValue(undefined);
   const refreshReference = vi.fn<NonNullable<PublishedFilesView["refreshReference"]>>().mockResolvedValue(undefined);
+  const download = vi.fn<NonNullable<PublishedFilesView["download"]>>().mockResolvedValue(undefined);
+  const handedOff = vi.fn<NonNullable<PublishedFilesView["handedOff"]>>();
+  const releaseTemporary = vi.fn<NonNullable<PublishedFilesView["releaseTemporary"]>>(() => { state = undefined; notify(); });
   const cancel = vi.fn(() => { state = undefined; notify(); });
   const getState = () => state;
   function Harness() {
@@ -91,13 +97,14 @@ async function harness({ file = descriptor, initial, canFetch = true, active = f
     // 真实控制器在事件之外通知，React 按普通优先级调度，不同步提交。
     notify = () => refresh(value => value + 1);
     showModal = value => flushSync(() => setModalOpened(value));
-    const view: PublishedFilesView = { scopeToken, canFetch: fetch, active: busy, activeKey, getState, open, refreshReference, cancel, pin, unpin, onReadingChange: reading };
+    const view: PublishedFilesView = { scopeToken, canFetch: fetch, active: busy, activeKey, getState, open, refreshReference, cancel, pin, unpin, onReadingChange: reading,
+      ...(unifiedDownload && { download, handedOff, releaseTemporary }) };
     return <ReaderLayoutContext.Provider value={dock ? { target: dock, split: true, setActive: () => {} } : null}>
       <PublishedFilesProvider value={provided ? view : null!}>{records ? <MessageList items={records} hasEarlier={false} listRef={createRef()} bottomSentinelRef={createRef()} onScroll={() => {}} isLive={live} /> : <PublishedFile file={file} live={live} onRead={onRead} />}{modal ? <Modal opened={modalOpened} onClose={() => setModalOpened(false)} title="Top confirmation" portalProps={{ target: ".pwa-root" }}><button>Confirm</button></Modal> : null}</PublishedFilesProvider>
     </ReaderLayoutContext.Provider>;
   }
   const screen = await renderPwa(<Harness />);
-  return { screen, setDock: (target: HTMLDivElement | null) => { dock = target; update(); }, publish: (value: PublishedFileViewState) => { state = value; notify(); }, open, refreshReference, cancel, pin, unpin, reading, onRead, showModal, replaceScope: () => { scopeToken = {}; update(); }, removeProvider: () => { provided = false; update(); }, removeState: () => { state = undefined; update(); }, setItems: (next: TimelineViewItem[]) => { records = next; update(); }, update: (value: PublishedFileViewState | undefined = state, options: { canFetch?: boolean; active?: boolean; activeKey?: string } = {}) => { state = value; fetch = options.canFetch ?? fetch; busy = options.active ?? busy; activeKey = options.activeKey; update(); } };
+  return { screen, setDock: (target: HTMLDivElement | null) => { dock = target; update(); }, publish: (value: PublishedFileViewState) => { state = value; notify(); }, open, refreshReference, download, handedOff, releaseTemporary, cancel, pin, unpin, reading, onRead, showModal, replaceScope: () => { scopeToken = {}; update(); }, removeProvider: () => { provided = false; update(); }, removeState: () => { state = undefined; update(); }, setItems: (next: TimelineViewItem[]) => { records = next; update(); }, update: (value: PublishedFileViewState | undefined = state, options: { canFetch?: boolean; active?: boolean; activeKey?: string } = {}) => { state = value; fetch = options.canFetch ?? fetch; busy = options.active ?? busy; activeKey = options.activeKey; update(); } };
 }
 
 const movie = { ...descriptor, file_name: "screen.MP4", mime_type: "application/octet-stream" };
@@ -234,7 +241,7 @@ function deferredLoad() {
 }
 
 test("unchanged streaming text takes its formal block position, then opens and refreshes using current metadata", async () => {
-  const partial: TimelineViewItem = { kind: "partial", createdAt: 1, partial: { ...base, protocol_version: 2, type: "timeline_partial",
+  const partial: TimelineViewItem = { kind: "partial", createdAt: 1, partial: { ...base, protocol_version: 3, type: "timeline_partial",
     partial_id: "reply:assistant:1", kind: "assistant", status: "delta", delta: linkedText } };
   const h = await harness({ items: [partial] });
   const button = h.screen.getByRole("button", { name: "Linked file", exact: true });
@@ -354,7 +361,7 @@ test.each([true, false])("mobile reference follows verified video=%s despite the
 });
 
 test("manual file references fetch only after explicit download and present a save action", async () => {
-  const h = await harness({ items: [linkedReply] });
+  const h = await harness({ items: [linkedReply], unifiedDownload: true });
   const nonPreview = { ...linkedReady, fileName: "当前.zip", mimeType: "application/zip", preview: { kind: "none" as const }, text: undefined };
   h.refreshReference.mockImplementationOnce(async () => h.publish({ ...nonPreview, phase: "manual" }));
   await h.screen.getByRole("button", { name: "Linked file" }).click();
@@ -372,14 +379,16 @@ test("manual file references fetch only after explicit download and present a sa
   h.update(undefined, { active: false });
   await expect.element(download).toBeEnabled();
   const url = blobUrl();
-  h.refreshReference.mockImplementationOnce(async () => h.publish({ ...nonPreview, url }));
+  h.download.mockImplementationOnce(async () => h.publish({ ...nonPreview, url, intent: "download", stage: "save_ready" }));
   await download.click();
-  const save = h.screen.getByRole("link", { name: "Save file" });
+  const save = h.screen.getByRole("dialog", { name: "当前.zip" }).getByRole("link", { name: "Save file" });
   await expect.element(save).toHaveAttribute("href", url);
   await expect.element(save).toHaveAttribute("download", "当前.zip");
   expect(document.activeElement).toBe(save.element());
   expect(drawer.contains(save.element())).toBe(true);
-  expect(h.refreshReference.mock.calls).toEqual([[linkedSource, "view"], [linkedSource, "download"]]);
+  expect(h.refreshReference.mock.calls).toEqual([[linkedSource, "view"]]);
+  expect(h.download).toHaveBeenCalledExactlyOnceWith(linkedSource, "card");
+  expect(h.open).not.toHaveBeenCalled();
   await h.screen.unmount();
 });
 
@@ -487,41 +496,75 @@ test.each(["opening", "reading"] as const)("closing during %s cancels only this 
   await h.screen.unmount();
 });
 
-test("withdrawing the reference during a download releases the reader and cancels only its active read", async () => {
-  const h = await harness({ items: [linkedReply] });
-  h.refreshReference.mockImplementationOnce(async () => h.publish({ phase: "manual", receivedBytes: 0, fileName: "current.zip", preview: { kind: "none" } }));
+test.each(["cancel", "save"])("a reference download survives removing the reader and can %s at the original link", async action => {
+  const h = await harness({ items: [linkedReply], unifiedDownload: true });
+  const metadata = { fileName: "current.zip", byteLength: 100, preview: { kind: "none" as const } };
+  h.refreshReference.mockImplementationOnce(async () => h.publish({ ...metadata, phase: "manual", receivedBytes: 0 }));
   await h.screen.getByRole("button", { name: "Linked file" }).click();
   const pending = deferredLoad();
-  h.refreshReference.mockImplementationOnce(() => {
-    h.publish({ phase: "reading", receivedBytes: 25, byteLength: 100 });
+  h.download.mockImplementationOnce(() => {
+    h.publish({ ...metadata, phase: "reading", intent: "download", receivedBytes: 25 });
     return pending.result;
   });
-  await waitForFileDrawer();
-  await h.screen.getByRole("button", { name: "Download original" }).click();
-  const drawer = h.screen.getByRole("dialog", { name: "current.zip" });
-  await expect.element(drawer.getByRole("status")).toHaveTextContent("25%");
-  h.setItems([]);
-  await act(async () => pending.finish());
-  expect(h.cancel).toHaveBeenCalledTimes(1);
-  await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
-  await expect.poll(() => window.history.state?.piAirFileReader).toBeUndefined();
-  expect(h.reading).toHaveBeenLastCalledWith(false);
-  await h.screen.unmount();
+  try {
+    await waitForFileDrawer();
+    await h.screen.getByRole("button", { name: "Download original" }).click();
+    const drawer = h.screen.getByRole("dialog", { name: "current.zip" });
+    await expect.element(drawer.getByRole("status")).toHaveTextContent("25%");
+    h.setItems([]);
+    await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+    await expect.poll(() => window.history.state?.piAirFileReader).toBeUndefined();
+    expect(h.cancel).not.toHaveBeenCalled();
+    expect(h.reading).toHaveBeenLastCalledWith(false);
+    const url = blobUrl();
+    if (action === "save") {
+      h.update({ ...metadata, phase: "ready", intent: "download", stage: "save_ready", receivedBytes: 100, temporary: true, url });
+      pending.finish();
+    }
+    h.setItems([linkedReply]);
+    const reference = h.screen.getByRole("button", { name: "Linked file", exact: true });
+    await expect.element(reference).toBeVisible();
+    const source = reference.element().parentElement!;
+    const inline = h.screen.getByRole("button", { name: "Cancel", exact: true });
+    if (action === "cancel") {
+      await expect.element(inline).toBeVisible();
+      expect(source.contains(inline.element())).toBe(true);
+      await inline.click();
+      pending.finish();
+      expect(h.cancel).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^reference:/), "card");
+      expect(inline.query()).toBeNull();
+    } else {
+      const save = h.screen.getByRole("link", { name: "Save file", exact: true });
+      await expect.element(save).toHaveAttribute("href", url);
+      expect(source.contains(save.element())).toBe(true);
+      save.element().addEventListener("click", event => event.preventDefault(), { once: true });
+      await save.click();
+      expect(h.handedOff).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^reference:/), url);
+      expect(h.releaseTemporary).not.toHaveBeenCalled();
+      await h.screen.getByRole("button", { name: "File saved — release temporary copy" }).click();
+      expect(h.releaseTemporary).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^reference:/), url);
+      expect(save.query()).toBeNull();
+    }
+    expect(h.download).toHaveBeenCalledExactlyOnceWith(linkedSource, "card");
+    expect(h.refreshReference).toHaveBeenCalledExactlyOnceWith(linkedSource, "view");
+    expect(h.screen.getByRole("dialog").query()).toBeNull();
+  } finally { await h.screen.unmount(); }
 });
 
 test("a failed original download retries the download in place and closes without cancelling unrelated work", async () => {
-  const h = await harness({ items: [linkedReply] });
+  const h = await harness({ items: [linkedReply], unifiedDownload: true });
   h.refreshReference.mockImplementationOnce(async () => h.publish({ phase: "manual", receivedBytes: 0, fileName: "data.zip", preview: { kind: "none" } }));
   await h.screen.getByRole("button", { name: "Linked file" }).click();
   const drawer = h.screen.getByRole("dialog");
-  h.refreshReference.mockImplementationOnce(async () => h.publish({ phase: "error", error: "timeout", receivedBytes: 0 }));
+  h.download.mockImplementationOnce(async () => h.publish({ phase: "error", intent: "download", error: "timeout", receivedBytes: 0 }));
   await waitForFileDrawer();
   await drawer.getByRole("button", { name: "Download original" }).click();
   await expect.element(drawer.getByRole("alert")).toBeVisible();
   await expect.element(drawer.getByRole("heading", { name: "data.zip" })).toBeVisible();
-  h.refreshReference.mockImplementationOnce(async () => h.publish({ phase: "ready", receivedBytes: 20, fileName: "data.zip", preview: { kind: "none" }, url: blobUrl() }));
+  h.download.mockImplementationOnce(async () => h.publish({ phase: "ready", intent: "download", receivedBytes: 20, fileName: "data.zip", preview: { kind: "none" }, url: blobUrl() }));
   await drawer.getByRole("button", { name: "Retry" }).click();
-  expect(h.refreshReference.mock.calls.map(([, intent]) => intent)).toEqual(["view", "download", "download"]);
+  expect(h.refreshReference).toHaveBeenCalledExactlyOnceWith(linkedSource, "view");
+  expect(h.download.mock.calls).toEqual([[linkedSource, "card"], [linkedSource, "card"]]);
   await expect.element(drawer.getByRole("link", { name: "Save file" })).toBeVisible();
   h.update(undefined, { active: true });
   await drawer.getByRole("button", { name: "Close file reader" }).click();
@@ -681,13 +724,13 @@ test.each(["image/png", "image/gif", "image/webp"])("server-denied %s stays down
   await h.screen.unmount();
 });
 
-test("download starts automatically from the complete original and stays manually savable after disconnection", async () => {
-  const h = await harness({ file: archive });
+test("the card delegates the download and keeps the complete original manually savable after disconnection", async () => {
+  const h = await harness({ file: archive, unifiedDownload: true });
   const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
   const pending = deferredLoad();
   const url = blobUrl();
-  h.open.mockImplementationOnce(() => {
-    h.publish({ phase: "reading", receivedBytes: 5 });
+  h.download.mockImplementationOnce(() => {
+    h.publish({ phase: "reading", intent: "download", receivedBytes: 5 });
     return pending.result;
   });
   try {
@@ -696,16 +739,15 @@ test("download starts automatically from the complete original and stays manuall
     expect(click).not.toHaveBeenCalled();
     expect(h.screen.getByRole("link", { name: "Download", exact: true }).query()).toBeNull();
     await act(async () => {
-      h.publish({ phase: "ready", receivedBytes: 20, preview: { kind: "none" }, fileName: "../成果.zip", url });
+      h.publish({ phase: "ready", intent: "download", stage: "handed_off", receivedBytes: 20, preview: { kind: "none" }, fileName: "../成果.zip", url });
       pending.finish();
     });
-    expect(click).toHaveBeenCalledTimes(1);
-    expect(click.mock.contexts[0]).toHaveAttribute("href", url);
-    expect(click.mock.contexts[0]).toHaveAttribute("download", ".._成果.zip");
-    const save = h.screen.getByRole("link", { name: "Download", exact: true });
+    expect(click).not.toHaveBeenCalled();
+    const save = h.screen.getByRole("link", { name: "Save file", exact: true });
     await expect.element(save).toHaveAttribute("href", url);
     await expect.element(save).toHaveAttribute("download", ".._成果.zip");
-    expect(h.open).toHaveBeenCalledExactlyOnceWith(archive, "download");
+    expect(h.download).toHaveBeenCalledExactlyOnceWith(archive, "card");
+    expect(h.open).not.toHaveBeenCalled();
     h.update(undefined, { canFetch: false });
     await expect.element(save).toBeVisible();
     expect(h.onRead).not.toHaveBeenCalled();
@@ -1039,18 +1081,18 @@ test("repeated clicks do not create another reader or start a second preview tra
   await h.screen.unmount();
 });
 
-test.each(["cancel", "scope", "disconnect", "unmount"])("a late download cannot start saving after %s", async action => {
-  const h = await harness({ file: archive });
+test.each(["cancel", "scope", "disconnect", "unmount"])("a late download does not synthesize a component save after %s", async action => {
+  const h = await harness({ file: archive, unifiedDownload: true });
   const pending = deferredLoad();
   const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
-  h.open.mockImplementationOnce(() => {
-    h.publish({ phase: "opening", receivedBytes: 0 });
+  h.download.mockImplementationOnce(() => {
+    h.publish({ phase: "opening", intent: "download", receivedBytes: 0 });
     return pending.result;
   });
   try {
     await h.screen.getByRole("button", { name: "Download", exact: true }).click();
+    expect(h.download).toHaveBeenCalledExactlyOnceWith(archive, "card");
     if (action === "cancel") {
-      h.update(undefined, { active: true, activeKey: archive.publication_id });
       await h.screen.getByRole("button", { name: "Cancel", exact: true }).click();
       expect(h.cancel).toHaveBeenCalledExactlyOnceWith(archive.publication_id, "card");
     }

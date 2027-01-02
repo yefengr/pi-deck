@@ -20,6 +20,10 @@
 @media (hover: hover) { .pwa-ui-scope .pwa-attachment-open:not(:disabled):active { background: var(--pwa-hover); } }
 .pwa-ui-scope .pwa-attachment-open:focus-visible { outline: 2px solid var(--pwa-accent); outline-offset: -2px; }
 .pwa-attachment-actions { display: flex; flex: 0 0 auto; align-items: center; }
-.pwa-attachment-actions button { flex: 0 0 var(--pwa-hit-target); width: var(--pwa-hit-target); height: var(--pwa-hit-target); }
+.pwa-attachment-actions :is(button, a) { flex: 0 0 var(--pwa-hit-target); width: var(--pwa-hit-target); height: var(--pwa-hit-target); }
+.pwa-sent-attachment-item, .pwa-sent-video-item { min-width: 0; }
+.pwa-sent-attachment-item button.pwa-attachment-body { border: 0; padding: 0; background: none; }
+.pwa-sent-video-item { grid-column: 1 / -1; width: fit-content; max-width: 100%; }
+.pwa-sent-video-actions { display: flex; gap: var(--pwa-space-xs); align-items: center; justify-content: flex-end; }
 .pwa-attachment-ready { margin-inline: 12px; color: var(--pwa-complete); }
 @media (max-width: 767.98px) { .pwa-attachment-list { grid-template-columns: minmax(0, 1fr); } }

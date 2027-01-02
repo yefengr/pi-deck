@@ -1,10 +1,11 @@
-import type { AttachmentPreview } from "@pi-air/protocol/session";
+import { FILE_PREVIEW_MAX_BYTES, FILE_MAX_IMAGE_PIXELS, type AttachmentPreview } from "@pi-air/protocol/session";
 import { AttachmentUploadError, type PreparedAttachment } from "./attachment-upload-types";
 import { encodeAttachmentPreview } from "./attachment-preview";
+import { hashFile } from "./file-storage";
 import { localVideoPoster } from "./video-preview";
 export { attachmentBytesToBase64 } from "./attachment-preview";
 
-// 所有客户端共享准备队列，避免同时持有多个原件的完整 ArrayBuffer。
+// 所有客户端共享准备队列，限制摘要 Worker 与预览解码并发。
 let preparationTail: Promise<unknown> = Promise.resolve();
 export function prepareAttachmentFile(file: File): Promise<PreparedAttachment> {
   const preparation = preparationTail.then(async () => {
@@ -20,18 +21,14 @@ export function prepareAttachmentFile(file: File): Promise<PreparedAttachment> {
   return preparation;
 }
 
-async function hashFile(file: File): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 async function preparePreview(file: File): Promise<AttachmentPreview | undefined> {
   if (typeof document === "undefined") return;
-  if (!file.type.startsWith("image/")) return localVideoPoster(file);
+  if (file.size > FILE_PREVIEW_MAX_BYTES || !file.type.startsWith("image/")) return localVideoPoster(file);
   if (typeof createImageBitmap !== "function") return;
   let bitmap: ImageBitmap | undefined;
   try {
     bitmap = await createImageBitmap(file);
+    if (bitmap.width * bitmap.height > FILE_MAX_IMAGE_PIXELS) return;
     return await encodeAttachmentPreview(bitmap, bitmap.width, bitmap.height);
   } catch {
     // 预览只是尽力生成的显示元信息；解码失败不影响原件摘要和上传。

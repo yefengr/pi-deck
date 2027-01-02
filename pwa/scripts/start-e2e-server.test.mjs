@@ -67,6 +67,11 @@ test("starts and closes a Vite MPA preview for a built PWA", async () => {
     assert.equal(serviceWorker.headers.get("cache-control"), "no-cache");
     assert.match(serviceWorker.headers.get("content-type") ?? "", /^application\/javascript\b/);
 
+    for (const method of ["GET", "HEAD"]) {
+      const missing = await fetch(`${baseUrl}/_air_media/v1/probe`, { method, redirect: "manual" });
+      assert.equal(missing.status, 404);
+      assert.equal(missing.headers.get("cache-control"), "no-store");
+    }
     const push = await fetch(`${baseUrl}/air-push.js`, { redirect: "manual" });
     assert.equal(push.status, 200);
     assert.equal(push.headers.get("cache-control"), "no-cache");

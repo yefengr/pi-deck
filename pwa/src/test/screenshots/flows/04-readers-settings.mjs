@@ -89,8 +89,8 @@ export async function runReadersSettings({ page, url, layout, step }) {
     await expect(image).toHaveAttribute("src", /^blob:/);
     await expect.poll(() => image.evaluate((element) => [element.naturalWidth, element.naturalHeight])).toEqual([800, 500]);
     await expect(fileReader).not.toHaveAttribute("data-pwa-moving", "true");
-    await expectFrames("sessionResource", "requests", "file_open", "file_read", "file_close");
-    await expectFrames("sessionResource", "responses", "file_opened", "file_chunk", "file_closed");
+    await expectFrames("sessionResource", "requests", "file_open", "file_digest", "read", "file_close");
+    await expectFrames("sessionResource", "responses", "file_opened", "file_digest_result", "data", "file_closed");
   });
   await step("放大图片到 150%", async () => {
     await action(fileReader.getByRole("button", { name: "放大", exact: true }));
@@ -161,7 +161,8 @@ export async function runReadersSettings({ page, url, layout, step }) {
   expect(requests.tool_details_open).toBe(1);
   expect(events).toEqual({ tool_details_chunk: 1 });
   expect(responses.file_opened).toBe(requests.file_open);
-  expect(responses.file_chunk).toBe(requests.file_read);
+  expect(responses.file_digest_result).toBe(requests.file_digest);
+  expect(responses.data).toBe(requests.read);
   expect(responses.file_closed).toBe(requests.file_close);
   expect(responses.file_error).toBeUndefined();
   expect(protocol.control.requests.session_resource).toBe(sum(requests));

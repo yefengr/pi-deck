@@ -7,11 +7,12 @@ import {
   PRIVATE_FILE_MODE,
   asAirError,
 } from "./store-types.js";
-import { assertPrivateFile, isErrno, lstatOrNull } from "./store-files.js";
+import { assertPrivateFile, isErrno, lstatOrNull, resolveExistingRoot } from "./store-files.js";
 
 export type LockHandle = {
   root: string;
   db: DatabaseSync;
+  file: fs.Stats;
 };
 
 /** 同一进程里 POSIX 锁不会互相排斥，额外用模块级集合先拒绝重复实例。 */
@@ -60,13 +61,21 @@ function isSqliteBusy(error: unknown): boolean {
 export function acquireLock(root: string): LockHandle {
   if (activeRoots.has(root)) throw new AirError("lock_busy");
 
+  // 正常的锁库关闭日志且不写业务数据。先拦截残留，不能让 SQLite 在核验停稳前恢复或删除证据。
+  for (const suffix of ['journal', 'wal', 'shm']) {
+    if (fs.lstatSync(path.join(root, `${LOCK_FILE}-${suffix}`), { throwIfNoEntry: false })) {
+      throw new AirError("lock_invalid");
+    }
+  }
   const before = ensureLockFile(root);
   let db: DatabaseSync | undefined;
   try {
     const target = path.join(root, LOCK_FILE);
     db = new DatabaseSync(target, { timeout: 0 });
     db.exec("PRAGMA busy_timeout = 0");
-    db.exec("PRAGMA journal_mode = OFF");
+    // Node 启用 SQLite defensive 时 OFF 会静默退回 DELETE，导致正常持锁也产生迁移禁止的磁盘日志。
+    const journal = db.prepare("PRAGMA journal_mode = MEMORY").get();
+    if (journal?.journal_mode !== 'memory') throw new AirError('lock_invalid');
     // BEGIN EXCLUSIVE 在事务结束或进程退出时由内核释放；不记 PID 猜测。
     db.exec("BEGIN EXCLUSIVE");
 
@@ -83,7 +92,7 @@ export function acquireLock(root: string): LockHandle {
     }
 
     activeRoots.add(root);
-    return { root, db };
+    return { root, db, file: after };
   } catch (error) {
     if (db) {
       try {
@@ -101,6 +110,15 @@ export function acquireLock(root: string): LockHandle {
     if (isSqliteBusy(error)) throw new AirError("lock_busy");
     throw new AirError("lock_error");
   }
+}
+
+/** 不能另开再关 lock.db；POSIX 会同时释放本进程在该文件上的 SQLite 锁。 */
+export function assertLockHeld(lock: LockHandle): void {
+  const root = resolveExistingRoot(lock.root);
+  const current = lstatOrNull(path.join(root, LOCK_FILE));
+  if (!activeRoots.has(root) || !lock.db.isTransaction || !current ||
+    current.dev !== lock.file.dev || current.ino !== lock.file.ino) throw new AirError("lock_invalid");
+  assertPrivateFile(current, "lock_invalid");
 }
 
 export function releaseLock(lock: LockHandle): void {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { clearStoredDeviceDrafts, clearStoredDrafts, DRAFT_MAX_AGE_MS, DRAFT_MAX_CHARS, DRAFT_MAX_ENTRIES, DRAFT_STORAGE_KEY, draftBelongsToDevice, persistSessionDraftMigration, readStoredDrafts, readStoredDraftMetadata, readStoredDraftSnapshot, resetDraftStorageForTest, writeDraftChanges, writeStoredDrafts } from "./draft-storage";
+import { watchDraftIdentityRemoval, clearStoredDeviceDrafts, clearStoredDrafts, DRAFT_MAX_AGE_MS, DRAFT_MAX_CHARS, DRAFT_MAX_ENTRIES, DRAFT_STORAGE_KEY, draftBelongsToDevice, persistSessionDraftMigration, readStoredDrafts, readStoredDraftMetadata, readStoredDraftSnapshot, resetDraftStorageForTest, writeDraftChanges, writeStoredDrafts } from "./draft-storage";
 import { sessionDraftKey } from "./session-draft-key";
 
 const key = (device: string, session = "session-1") => sessionDraftKey(device, "endpoint", session);
@@ -16,6 +16,20 @@ beforeEach(() => {
   resetDraftStorageForTest();
 });
 afterEach(() => { vi.unstubAllGlobals(); });
+
+test.each(['device', 'all'] as const)('revokes %s delivery before the storage lock settles or fails', async mode => {
+  const lock = Promise.withResolvers<void>();
+  vi.stubGlobal('navigator', { locks: { request: () => lock.promise } });
+  const revoked = vi.fn();
+  const unsubscribe = watchDraftIdentityRemoval(revoked);
+  try {
+    const pending = mode === 'device' ? clearStoredDeviceDrafts('a') : clearStoredDrafts();
+    expect(revoked.mock.calls).toEqual([[mode === 'device' ? 'a' : undefined]]);
+    lock.reject(new Error('lock unavailable'));
+    await pending;
+    expect(revoked).toHaveBeenCalledTimes(1);
+  } finally { unsubscribe(); }
+});
 
 test("drafts round-trip, and an emptied draft is removed", () => {
   writeStoredDrafts({ [key("a")]: "half written", [key("b")]: "second" }, 1000);

@@ -1,15 +1,20 @@
-import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync,
+  rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { must } from './air-mac.mjs';
-import { CLI, cliScript, fileSummary, NODE, verifyApp } from './channel-mac-format.mjs';
+import { CLI, cliScript, NODE, verifyApp } from './channel-mac-format.mjs';
 import { probeMac } from './channel-mac-probe.mjs';
 import { placeSearch, prepareSearch } from './channel-mac-search.mjs';
-import { assertRecoveryIdle, assertStopped, inspectTarget } from './channel-mac-target.mjs';
+import { assertLiveFormat, assertPreviousData, assertPreviousEntries, assertRecoveryIdle, assertStopped, identity,
+  inspectTarget, installedManifest } from './channel-mac-target.mjs';
 import { HostReleaseError } from './release-host.mjs';
 
 const CHANGED = '安装归属或文件已变化，保留现场，请人工核对';
-const PENDING = '上次切换尚未确认。请保留 ~/.pi-air-installing，检查服务状态，不要手动启动第二个 Host';
+const PENDING = '上次切换尚未确认。请保留 ~/.pi-air-installing，检查服务状态，确认停稳后用同一升级包恢复，不要手动启动第二个 Host';
+const FORMAT = '数据格式不兼容或无法核对。请保留现场，停稳后用原升级包恢复，勿降级。';
+const OPERATION_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
 const stat = path => lstatSync(path, { throwIfNoEntry: false });
 const ino = path => stat(path)?.ino;
 const appAt = ctx => join(ctx.productRoot, 'app');
@@ -24,29 +29,39 @@ function privateDir(ctx, dir) {
     (info.mode & 0o7777) === 0o700 && realpathSync.native(dir) === dir, CHANGED);
 }
 
-function identity(ctx, root = ctx.root) {
-  privateDir(ctx, root);
-  const path = join(root, 'identity.json');
-  const info = stat(path);
-  must(info?.isFile() && info.uid === ctx.uid && info.nlink === 1 && (info.mode & 0o7777) === 0o600 && info.size <= 65536, CHANGED);
-  return fileSummary(path).sha256;
+function syncDirectory(dir) {
+  const fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
+export function checkUpgrade(prior, manifest) {
+  const data = prior.kind === 'managed' ? prior.manifest.data : prior.kind === 'rc2' ? 1 : prior.kind === 'new' ? 2 : undefined;
+  must(manifest.data === 2 && (data === 1 || data === 2), FORMAT);
+  return data;
 }
 
 function save(ctx, record, phase) {
-  const next = `${journal(ctx)}.next`;
+  const next = `${journal(ctx)}.${randomUUID()}.next`;
   writeFileSync(next, JSON.stringify({ ...record, phase }), { flag: 'wx', mode: 0o600, flush: true });
   renameSync(next, journal(ctx));
   record.phase = phase;
+  // starting 落盘后才允许改变登记；即使目录同步失败，也不能按旧阶段回退。
+  syncDirectory(transaction(ctx));
 }
 
 function load(ctx, manifest) {
   privateDir(ctx, transaction(ctx));
   const info = stat(journal(ctx));
-  must(info?.isFile() && info.uid === ctx.uid && info.nlink === 1 && (info.mode & 0o7777) === 0o600 && info.size < 8192, PENDING);
+  must(info?.isFile() && info.uid === ctx.uid && info.dev === ctx.dev && info.nlink === 1 &&
+    (info.mode & 0o7777) === 0o600 && info.size < 8192, PENDING);
   const record = JSON.parse(readFileSync(journal(ctx), 'utf8'));
   must(record.schema === 1 && ['new', 'rc2', 'managed'].includes(record.kind) &&
     ['swap', 'setup', 'starting', 'done'].includes(record.phase) && isDeepStrictEqual(manifest, record.manifest),
   '请用上次中断时同一架构、构建和渠道的离线包恢复');
+  must(manifest.data === 2 && typeof record.operationId === 'string' && OPERATION_ID.test(record.operationId) &&
+    typeof record.identity === 'string' && /^[a-f0-9]{64}$/u.test(record.identity) && [1, 2].includes(record.priorData) &&
+    (record.kind !== 'new' || record.priorData === 2) && (record.kind !== 'rc2' || record.priorData === 1) &&
+    [record.oldApp, record.oldCli, record.oldPlist].every(id => record.kind === 'new' ? id === undefined : Number.isSafeInteger(id)), PENDING);
   return record;
 }
 
@@ -71,6 +86,7 @@ function move(source, target, expected) {
 }
 
 function owned(ctx, record) {
+  must(isDeepStrictEqual(load(ctx, record.manifest), record), CHANGED);
   privateDir(ctx, ctx.productRoot);
   privateDir(ctx, dirname(ctx.command));
   must(identity(ctx) === record.identity && ino(appAt(ctx)) === record.newApp && ino(ctx.command) === record.newCli &&
@@ -78,6 +94,7 @@ function owned(ctx, record) {
 }
 
 async function prepare(ctx, scratch, source, manifest, prior) {
+  const priorData = checkUpgrade(prior, manifest);
   const next = join(scratch, 'next');
   const app = join(next, 'app');
   mkdirSync(next, { mode: 0o700 });
@@ -88,10 +105,12 @@ async function prepare(ctx, scratch, source, manifest, prior) {
   chmodSync(app, 0o700);
   for (const file of ['manifest.json', 'files.json']) chmodSync(join(app, file), 0o600);
   privateDir(ctx, app);
+  must(isDeepStrictEqual(installedManifest(ctx, app), manifest), FORMAT);
   await probeMac(app, manifest.arch, scratch, ctx.runtime);
   const command = join(next, 'bin/pi-air');
   writeFileSync(command, cliScript(ctx.productRoot), { flag: 'wx', mode: 0o700 });
-  const record = { schema: 1, kind: prior.kind, manifest, newApp: ino(app), newCli: ino(command), newBin: ino(dirname(command)) };
+  const record = { schema: 1, kind: prior.kind, manifest, priorData, operationId: randomUUID(),
+    newApp: ino(app), newCli: ino(command), newBin: ino(dirname(command)) };
   if (prior.kind === 'new') {
     const root = join(next, 'host');
     const init = await cliAt(ctx, app)('--data-dir', root, '--agent-dir', join(next, 'agent'), 'init');
@@ -136,24 +155,36 @@ async function restore(ctx, record) {
   }
   privateDir(ctx, ctx.productRoot);
   must(identity(ctx) === record.identity && !stat(ctx.serviceLock), CHANGED);
-  await assertRecoveryIdle(ctx);
-  if (stat(previous) && stat(ctx.plist)) {
+  await assertRecoveryIdle(ctx, record);
+  const installed = stat(previous) && ino(ctx.plist);
+  if (installed) {
     owned(ctx, record);
     const service = await cliAt(ctx, appAt(ctx))('service', 'status');
     must(service.installed === true && service.loaded === false, PENDING);
-    move(ctx.plist, join(dir, 'cancelled.plist'), ino(ctx.plist));
+    await assertRecoveryIdle(ctx, record);
   }
+  // 任何一步 rename 都可能已完成，必须先在实际位置核对旧包，再移动入口或执行旧 CLI。
+  const saved = join(dir, 'previous-app');
+  const savedCli = join(dir, 'previous-cli');
+  const app = previousApp(ctx, record);
+  const command = oldCommand(ctx, record);
+  assertPreviousData(ctx, record, stat(saved) ? saved : app);
+  const target = record.kind === 'managed' ? { kind: 'managed', node: join(app, NODE), entry: join(app, CLI) } :
+    { kind: 'rc2', node: join(dirname(command), 'node'), entry: join(app, 'dist/packed/cli/main.js') };
+  assertPreviousEntries(ctx, record, target, stat(savedCli) ? savedCli : command, stat(previous) ? previous : ctx.plist);
   if (stat(previous)) {
+    must(ino(previous) === record.oldPlist && ino(ctx.plist) === installed, CHANGED);
+    if (installed) move(ctx.plist, join(dir, 'cancelled.plist'), installed);
     if (ino(appAt(ctx)) === record.newApp) move(appAt(ctx), join(dir, 'cancelled-app'), record.newApp);
     if (ino(ctx.command) === record.newCli) move(ctx.command, join(dir, 'cancelled-cli'), record.newCli);
     if (record.kind === 'rc2' && ino(dirname(ctx.command)) === record.newBin) rmdirSync(dirname(ctx.command));
-    for (const [name, target, id] of [['previous-app', previousApp(ctx, record), record.oldApp], ['previous-cli', oldCommand(ctx, record), record.oldCli]]) {
-      if (id && stat(join(dir, name))) move(join(dir, name), target, id);
-    }
+    if (stat(saved)) move(saved, app, record.oldApp);
+    if (stat(savedCli)) move(savedCli, command, record.oldCli);
     move(previous, ctx.plist, record.oldPlist);
   }
   const old = await inspectTarget(ctx);
-  must(old.kind === record.kind && old.loaded === false && ino(ctx.plist) === record.oldPlist && ino(old.command) === record.oldCli &&
+  must(old.kind === record.kind && checkUpgrade(old, record.manifest) === record.priorData && old.loaded === false &&
+    ino(ctx.plist) === record.oldPlist && ino(old.command) === record.oldCli &&
     ino(previousApp(ctx, record)) === record.oldApp, PENDING);
   await assertStopped(ctx, old);
   rmSync(dir, { recursive: true });
@@ -161,15 +192,43 @@ async function restore(ctx, record) {
 
 async function setup(ctx, record) {
   owned(ctx, record);
+  await assertRecoveryIdle(ctx, record);
   const cli = cliAt(ctx, appAt(ctx));
   must((await cli('service', 'install', '--managed-manifest', join(appAt(ctx), 'manifest.json'))).installed === true,
     '未确认注册常驻服务');
   save(ctx, record, 'starting');
-  // starting 之后只向前恢复，首批自动恢复的 Worker 启动前就要能找到搜索工具。
-  const notices = placeSearch(ctx, transaction(ctx), record);
+}
+
+// 初次启动和同包重入共用一个门禁。已加载时不迁移、不重复启动，先验收。
+async function forward(ctx, record) {
+  owned(ctx, record);
+  const current = await inspectTarget(ctx);
+  must(current.kind === 'managed' && isDeepStrictEqual(current.manifest, record.manifest), PENDING);
+  if (record.kind !== 'new' && record.phase === 'starting') {
+    assertPreviousData(ctx, record, join(transaction(ctx), 'previous-app'));
+  }
+  if (current.loaded) {
+    ctx.log?.('后台服务已加载，跳过重复启动。');
+    return verify(ctx, record);
+  }
+  const migrating = record.phase === 'starting' && record.priorData === 1;
+  await assertStopped(ctx, current, migrating ? record : undefined);
+  owned(ctx, record);
+  const cli = cliAt(ctx, appAt(ctx));
   ctx.step?.(4);
-  must((await cli('service', 'start')).loaded === true, PENDING);
-  return notices;
+  if (migrating) {
+    ctx.log?.('正在离线升级数据格式 1 → 2；完成后不能使用格式 1 的旧 Host。');
+    const result = await cli('migrate-store', record.operationId).catch(() => null);
+    must(result?.state_format === 2, PENDING);
+    // 凭据必须已收尾，且不能仅凭迁移命令返回值断定已经换成新登记。
+    await assertStopped(ctx, current);
+    owned(ctx, record);
+  }
+  // 首批自动恢复的 Worker 启动前就要能找到搜索工具。
+  const notices = placeSearch(ctx, transaction(ctx), record);
+  const start = await cli('service', 'start').catch(() => null);
+  must(start?.loaded === true, PENDING);
+  return verify(ctx, record, notices);
 }
 
 async function verify(ctx, record, notices) {
@@ -181,11 +240,14 @@ async function verify(ctx, record, notices) {
     if (job.installed && job.loaded && Number.isSafeInteger(job.pid) && job.pid > 1) {
       const status = await cli('status').catch(() => null);
       if (status?.host_running === true) {
-        must(status.host_build === record.manifest.build, PENDING);
+        must(status.host_build === record.manifest.build && status.state_format === 2, PENDING);
+        assertLiveFormat(ctx, { kind: 'managed', manifest: record.manifest });
         const doctor = await cli('doctor');
         must(['identity_ok', 'node_ok', 'node_path_ok', 'sdk_ok', 'sh_ok'].every(key => doctor[key] === true), PENDING);
         const after = await cli('service', 'status');
-        must(after.loaded && after.pid === job.pid && identity(ctx) === record.identity, PENDING);
+        must(after.installed === true && after.loaded === true && after.pid === job.pid, PENDING);
+        owned(ctx, record);
+        notices ??= placeSearch(ctx, transaction(ctx), record);
         save(ctx, record, 'done');
         rmSync(transaction(ctx), { recursive: true });
         return { relay: status.relay_online, supported: status.relay_supported, git: doctor.git_ok, notices };
@@ -198,6 +260,19 @@ async function verify(ctx, record, notices) {
 
 export function hasTransaction(ctx) { return Boolean(stat(transaction(ctx))); }
 
+export async function checkSamePackage(ctx, prior) {
+  const original = identity(ctx);
+  if (!prior.loaded) await assertStopped(ctx, prior);
+  else {
+    const status = await cliBefore(ctx, prior, 'status').catch(() => null);
+    must(prior.pid && status?.host_running === true && status.host_build === prior.manifest.build && status.state_format === 2, FORMAT);
+    assertLiveFormat(ctx, prior);
+    must(isDeepStrictEqual(prior, await inspectTarget(ctx)), CHANGED);
+  }
+  must(identity(ctx) === original, CHANGED);
+  return original;
+}
+
 export async function resumeMac(ctx, manifest) {
   const record = load(ctx, manifest);
   ctx.step?.(3, '恢复中断的安装，核对本地事务');
@@ -208,21 +283,12 @@ export async function resumeMac(ctx, manifest) {
     }
     owned(ctx, record);
     verifyApp(appAt(ctx), manifest);
-    await assertRecoveryIdle(ctx);
-    const notices = await setup(ctx, record);
-    return verify(ctx, record, notices);
+    await setup(ctx, record);
+  } else {
+    owned(ctx, record);
+    verifyApp(appAt(ctx), manifest);
   }
-  owned(ctx, record);
-  verifyApp(appAt(ctx), manifest);
-  const current = await inspectTarget(ctx);
-  must(current.kind === 'managed' && isDeepStrictEqual(current.manifest, manifest), PENDING);
-  if (!current.loaded) await assertStopped(ctx, current);
-  const notices = placeSearch(ctx, transaction(ctx), record);
-  if (!current.loaded) {
-    ctx.step?.(4);
-    must((await cliAt(ctx, appAt(ctx))('service', 'start')).loaded === true, PENDING);
-  } else ctx.log?.('后台服务已加载，跳过重复启动。');
-  return verify(ctx, record, notices);
+  return forward(ctx, record);
 }
 
 export async function switchMac(ctx, scratch, source, manifest, prior) {
@@ -242,15 +308,15 @@ export async function switchMac(ctx, scratch, source, manifest, prior) {
   ctx.log?.('已确认无旧服务写入，正在安装程序并注册后台服务…');
   writeFileSync(join(scratch, 'switch.json'), JSON.stringify({ ...record, phase: 'swap' }), { flag: 'wx', mode: 0o600, flush: true });
   move(scratch, transaction(ctx), ino(scratch));
-  let notices;
+  syncDirectory(ctx.home);
   try {
     swap(ctx, record);
     save(ctx, record, 'setup');
-    notices = await setup(ctx, record);
+    await setup(ctx, record);
   } catch {
     if (record.phase === 'starting' || record.kind === 'new') throw new HostReleaseError(PENDING);
     try { await restore(ctx, record); } catch { throw new HostReleaseError(PENDING); }
     throw new HostReleaseError('已恢复旧程序入口，本次升级未完成。服务仍停机，核对后可用原 CLI 启动。');
   }
-  return verify(ctx, record, notices);
+  return forward(ctx, record);
 }

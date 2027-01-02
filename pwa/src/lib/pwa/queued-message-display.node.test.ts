@@ -7,11 +7,11 @@ import { projectTimeline } from "./timeline-presentation";
 const scope: TimelineScope = { deviceId: "d", endpointId: "e", runtimeInstanceId: "r", sessionId: "s", leafId: "g", selfSenderRef: "owner", channelId: "c" };
 type QueueFrame = Extract<ServerFrame, { type: "queued_message_state" }>;
 function snapshot(items: QueueFrame["items"], id = "1"): QueueFrame {
-  return { protocol_version: 2, type: "queued_message_state", session_id: "s", leaf_id: "g", snapshot_id: id, chunk_index: 0, final: true, items };
+  return { protocol_version: 3, type: "queued_message_state", session_id: "s", leaf_id: "g", snapshot_id: id, chunk_index: 0, final: true, items };
 }
 const queueItem = (editable: boolean): QueueFrame["items"][number] => ({ id: "worker-q", client_request_id: "q", text: "later", attachment_count: 0, sender_ref: "owner", editable, insertable: editable, created_at: 1 });
 function started(runtime: TimelineRuntime) {
-  runtime.receive({ protocol_version: 2, type: "user_message_status", target_channel_id: "c", session_id: "s", leaf_id: "g",
+  runtime.receive({ protocol_version: 3, type: "user_message_status", target_channel_id: "c", session_id: "s", leaf_id: "g",
     in_reply_to: "send", client_request_id: "q", status: "accepted", message_id: "started" });
 }
 /** 运行时原位修改 pending；比较前后归属时按值复制当前视图。 */

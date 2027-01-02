@@ -17,7 +17,7 @@ const userEvent = (group: string, messageId: string, text: string): TimelineView
   blocks: [{ type: "text", text }], origin: "extension", delivery: "normal", status: "committed",
 } satisfies TimelineEvent });
 const reply = (delta: string): TimelineViewItem => ({ kind: "partial", createdAt: 1, partial: {
-  protocol_version: 2, type: "timeline_partial", ...scope, group_id: "g1", partial_id: "m1:assistant:0", kind: "assistant", status: "delta", delta,
+  protocol_version: 3, type: "timeline_partial", ...scope, group_id: "g1", partial_id: "m1:assistant:0", kind: "assistant", status: "delta", delta,
 } satisfies TimelinePartial });
 const formal = (text: string): TimelineViewItem => ({ kind: "event", event: {
   ...scope, event_id: "m1", timestamp: 2, group_id: "g1", kind: "assistant", status: "complete", blocks: [{ type: "text", text }],

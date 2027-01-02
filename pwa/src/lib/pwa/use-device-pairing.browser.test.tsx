@@ -26,7 +26,7 @@ function fakeRelay() {
     sendRoute(frame: OwnerRoute) { routes.push(frame); return true; },
   };
   const emit = (event: string, frame: unknown) => { for (const callback of listeners.get(event) ?? []) callback(frame); };
-  const target = (controlVersion: number = CONTROL_VERSION, sessionVersion = 2) => {
+  const target = (controlVersion: number = CONTROL_VERSION, sessionVersion = 3) => {
     const request = controls[0];
     if (request.type !== "resolve_pairing_code") throw new Error("missing resolve");
     emit("control", { type: "pairing_target", in_reply_to: request.request_id, device_id: deviceId, control_runtime_id: controlId,
@@ -58,7 +58,7 @@ test("zero Worker pairing uses control v2 and returns only a device with hostnam
   expect([...f.listeners.values()].every((set) => set.size === 0)).toBe(true);
 });
 
-test.each([[1, 2], [CONTROL_VERSION, 3]])("rejects a pairing target with Control %i and Session %i before sending or replaying pair_request", async (control, session) => {
+test.each([[2, 3], [CONTROL_VERSION, 2], [CONTROL_VERSION, 4]])("rejects a pairing target with Control %i and Session %i before sending or replaying pair_request", async (control, session) => {
   vi.useFakeTimers();
   const f = fakeRelay(); const promise = pairDevice(f.client, code, relayUrl, new AbortController().signal);
   const rejected = expect(promise).rejects.toThrow("protocol_mismatch");

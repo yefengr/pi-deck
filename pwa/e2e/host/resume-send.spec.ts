@@ -21,7 +21,7 @@ const userRow = (page: Page, text: string) => timeline(page).locator(".pwa-user-
   .filter({ has: page.getByText(text, { exact: true }) });
 const heading = (page: Page, name: string) => page.getByRole("heading", { level: 1, name, exact: true });
 
-type FrameGate = { type: "resume_slot" | "attachment_chunk" | "file_read" | "user_message"; sessionId: string };
+type FrameGate = { type: "resume_slot" | "upload" | "read" | "user_message"; sessionId: string };
 
 // 在真实 Relay 前暂存一帧；实际放行时才记入发送日志，不拦截其他会话。
 function createFrameGate() {
@@ -170,9 +170,9 @@ function assertAttachment(entries: Entry[], slot: SlotSummary, text: string) {
     sha256: createHash("sha256").update(FILE_BYTES).digest("hex") };
   expect(uploads.map(entry => entry.frame)).toEqual([expect.objectContaining({ ...file, session_id: slot.session_id })]);
   const [upload] = uploads;
-  const chunks = entries.filter(({ direction, frame }) => direction === "sent" && frame.type === "attachment_chunk");
+  const chunks = entries.filter(({ direction, frame }) => direction === "sent" && frame.type === "upload");
   expect(chunks.map(entry => entry.frame)).toEqual([expect.objectContaining({ session_id: slot.session_id,
-    upload_id: upload.frame.upload_id, upload_scope: upload.frame.upload_scope, offset: 0, data_base64: FILE_BYTES.toString("base64") })]);
+    upload_id: upload.frame.upload_id, upload_scope: upload.frame.upload_scope, offset: 0, length: FILE_BYTES.length, bytes: FILE_BYTES })]);
   const finishes = entries.filter(({ direction, frame }) => direction === "sent" && frame.type === "attachment_finish");
   expect(finishes.map(entry => entry.frame)).toEqual([expect.objectContaining({ upload_id: upload.frame.upload_id,
     upload_scope: upload.frame.upload_scope, session_id: slot.session_id })]);
@@ -368,7 +368,34 @@ for (const width of [1440, 390]) {
   });
 }
 
-test("W37 真实 Host：在线附件上传中可切走，独立阅读器仍需确认", async ({ air }, testInfo) => {
+test('W47 后台上传短断线：只恢复原逻辑通道，投递一次且不改前台草稿', async ({ air }) => {
+  const { page, wire, wireLog, gate, row, a } = air;
+  await selectSession(row(TITLE_A));
+  await waitSelected(page, row(TITLE_A), TITLE_A);
+  await expect(page.getByRole('button', { name: '添加附件', exact: true })).toBeEnabled();
+  const text = '断线后只恢复甲的原批次';
+  await composer(page).fill(text);
+  await addDraftFile(page);
+  const index = wireLog.length;
+  const entries = () => wireLog.slice(index);
+  gate.arm({ type: 'upload', sessionId: a.session_id });
+  await sendMessage(page).click();
+  await gate.wait();
+  await selectSession(row(TITLE_B));
+  await waitSelected(page, row(TITLE_B), TITLE_B);
+  await composer(page).fill('乙的新稿');
+  gate.finish(false);
+  wire.disconnect();
+  await expect.poll(() => sentMessages(entries(), text).length, { timeout: 35_000 }).toBe(1);
+  expect(await expectBackgroundDelivery(air, entries, text)).toContain(FILE_NAME);
+  const check = entries().filter(({ direction, frame }) => direction === 'sent' && frame.session_id === a.session_id && frame.type === 'attachment_status_request');
+  expect(check.length).toBeGreaterThanOrEqual(2);
+  expect(new Set(check.map(({ frame }) => JSON.stringify([frame.channel_id, frame.upload_scope, frame.upload_id]))).size).toBe(1);
+  await expect(composer(page)).toHaveValue('乙的新稿');
+  assertAttachment(entries(), a, text);
+});
+
+test("W47 真实 Host：在线附件上传和独立阅读器均不阻止切会话", async ({ air }, testInfo) => {
   const { page, wire, wireLog, gate, row, a } = air;
   await selectSession(row(TITLE_A));
   await waitSelected(page, row(TITLE_A), TITLE_A);
@@ -379,7 +406,7 @@ test("W37 真实 Host：在线附件上传中可切走，独立阅读器仍需�
   const bubble = await measureBubble(page, text);
   const offset = wireLog.length;
   const entries = () => wireLog.slice(offset);
-  gate.arm({ type: "attachment_chunk", sessionId: a.session_id });
+  gate.arm({ type: "upload", sessionId: a.session_id });
   await sendMessage(page).click();
   await gate.wait();
   expect(entries().some(({ frame }) => frame.type === "attachment_state" && frame.status === "receiving")).toBe(true);
@@ -391,15 +418,15 @@ test("W37 真实 Host：在线附件上传中可切走，独立阅读器仍需�
   await expect(page.getByRole("dialog")).toHaveCount(0);
   const heldMs = gate.finish();
   expect(await expectBackgroundDelivery(air, entries, text)).toContain(FILE_NAME);
-  await attachTimings(testInfo, entries(), a, text, clickToBubble, "attachment_chunk", heldMs);
+  await attachTimings(testInfo, entries(), a, text, clickToBubble, "upload", heldMs);
   await selectSession(row(TITLE_A));
   await expect(userRow(page, text).locator(".pwa-attachment-card")).toContainText(FILE_NAME);
   await expect(reply(page)).toHaveCount(2);
   expect(sentMessages(entries(), text)).toHaveLength(1);
   assertAttachment(entries(), a, text);
 
-  // 阅读器与已点击的发送不是同一所有权：新文件尚未读完时仍拦截导航。
-  gate.arm({ type: "file_read", sessionId: a.session_id });
+  // 切走时只关闭阅读器，已经发起的全文读取继续在原会话完成。
+  gate.arm({ type: "read", sessionId: a.session_id });
   await timeline(page).getByRole("button", { name: READER_LINK, exact: true }).click();
   await gate.wait();
   const reader = page.locator(".pwa-file-reader");
@@ -408,13 +435,15 @@ test("W37 真实 Host：在线附件上传中可切走，独立阅读器仍需�
   expect(opened).toMatchObject({ session_id: a.session_id, file_name: READER_FILE });
   await selectSession(row(TITLE_B));
   const confirmation = page.getByRole("dialog", { name: "取消文件获取？", exact: true });
-  await expect(confirmation).toBeVisible();
-  await expect(userRow(page, text)).toBeVisible();
-  await confirmation.getByRole("button", { name: "取消获取并切换", exact: true }).click();
   await waitSelected(page, row(TITLE_B), TITLE_B);
+  await expect(confirmation).toHaveCount(0);
   await expect(reader).toHaveCount(0);
-  gate.finish(false);
+  expect(wire.sent.map(resourceFrame).filter(frame => frame?.type === 'file_close')).toHaveLength(0);
+  gate.finish();
   await expect.poll(() => wire.sent.map(resourceFrame).filter(frame => frame?.type === "file_close"))
     .toEqual([expect.objectContaining({ session_id: a.session_id, transfer_id: opened?.transfer_id })]);
-  expect(wire.sent.map(resourceFrame).filter(frame => frame?.type === "file_read" && frame.transfer_id === opened?.transfer_id)).toHaveLength(0);
+  expect(wire.sent.map(resourceFrame).filter(frame => frame?.type === 'read' && frame.transfer_id === opened?.transfer_id))
+    .toEqual([expect.objectContaining({ session_id: a.session_id, offset: 0, length: opened?.byte_length })]);
+  await expect(reader).toHaveCount(0);
+  await waitSelected(page, row(TITLE_B), TITLE_B);
 });

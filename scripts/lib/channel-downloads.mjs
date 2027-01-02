@@ -6,7 +6,8 @@ import { compareProductVersions, downloadName, downloadUrl, parseCatalog } from 
 import { SYSTEM_PATH } from './air-mac.mjs';
 import { checkDownloadProof, fetchReleaseAsset } from './channel-download-fetch.mjs';
 import { wrapMacCore } from './channel-mac-bundle.mjs';
-import { fileSummary, hasReleaseMetadata, validateCore, validateRelease } from './channel-mac-format.mjs';
+import { CURRENT_DATA, fileSummary, hasReleaseMetadata, isKnownHostData, validateCore, validateIndex,
+  validateRelease } from './channel-mac-format.mjs';
 
 const ARCHES = ['arm64', 'x64'];
 const COMMIT = /^(?!0+$)[a-f0-9]{40}$/u;
@@ -66,33 +67,35 @@ function checkLocalFile(path, proof, message) {
 }
 
 // 只读取已核对整包摘要的成员，不解压到磁盘。老核心不认识外层版本文件。
-function wrapperFiles(file, entry, arch, cwd) {
+function wrapperFiles(file, entry, arch, data, cwd) {
   const unzip = (args, maxBuffer) => execFileSync('/usr/bin/unzip', args,
     { cwd, env: CODEC, maxBuffer, stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000 });
-  const member = (name, maxBuffer) => unzip(['-p', file, name], maxBuffer);
+  const member = (name, maxBuffer) => {
+    const listing = unzip(['-Z', '-l', file, name], 2048).toString().trimEnd().split('\n');
+    need(listing.length === 1 && listing[0].startsWith('-'), '渠道 ZIP 清单不是唯一普通文件');
+    return unzip(['-p', file, name], maxBuffer);
+  };
   const bytes = member('app/files.json', 16 * 1024 * 1024);
-  const index = JSON.parse(bytes);
   const { channel, ...core } = JSON.parse(member('app/manifest.json', 2047));
   validateCore(core);
-  need(channel === entry.channel && core.build === entry.host && core.arch === arch &&
-    createHash('sha256').update(bytes).digest('hex') === core.files, '渠道 ZIP 清单不符');
+  need(channel === entry.channel && core.build === entry.host && core.arch === arch && core.data === data &&
+    createHash('sha256').update(bytes).digest('hex') === core.files, '渠道 ZIP 清单与目录构建不符');
+  const index = validateIndex(JSON.parse(bytes), core);
   const names = ['app/manifest.json'];
   if (hasReleaseMetadata(index)) {
-    const listing = unzip(['-Z', '-l', file, 'host-release.json'], 2048).toString().trimEnd().split('\n');
-    need(listing.length === 1 && listing[0].startsWith('-'), '渠道 ZIP 版本文件不是唯一普通文件');
     validateRelease(JSON.parse(member('host-release.json', 2047)), { ...core, channel }, entry.version);
     names.push('host-release.json');
   }
   return names;
 }
 
-function restoreCore(file, entry, arch, payload, cwd) {
+function restoreCore(file, entry, arch, build, cwd) {
   checkLocalFile(file, entry[arch], '源渠道 ZIP 的大小或 SHA-256 不符');
   try {
-    const names = wrapperFiles(file, entry, arch, cwd);
+    const names = wrapperFiles(file, entry, arch, build.data, cwd);
     execFileSync('/usr/bin/zip', ['-q', '-d', file, ...names], { cwd, env: CODEC, stdio: 'ignore', timeout: 180_000 });
   } catch { throw new Error('无法移除源渠道清单，请核对 ZIP 或用 --force host 重建'); }
-  checkLocalFile(file, payload, '源渠道 ZIP 无法逐字节还原核心，请核对 ZIP 或用 --force host 重建');
+  checkLocalFile(file, build.payloads[arch], '源渠道 ZIP 无法逐字节还原核心，请核对 ZIP 或用 --force host 重建');
   try {
     execFileSync('/usr/bin/unzip', ['-tqq', file], { cwd, env: CODEC, stdio: 'ignore', timeout: 90_000 });
   } catch { throw new Error('还原的核心 ZIP 未通过完整性检查，请用 --force host 重建'); }
@@ -105,29 +108,30 @@ async function bothArchitectures(use) {
   return Object.fromEntries(results.map(result => result.value));
 }
 
-async function recoverCores({ repo, source, payloads, work, deps }) {
+async function recoverCores({ repo, source, build, work, deps }) {
   const files = await bothArchitectures(async arch => {
     const output = join(work, `${arch}.zip`);
     await fetchReleaseAsset({ repo, download: source, arch, output }, deps);
     return output;
   });
   // 两路网络都已收口，不让同步 ZIP 工具阻塞另一条请求或它的超时。
-  for (const arch of ARCHES) restoreCore(files[arch], source, arch, payloads[arch], work);
+  for (const arch of ARCHES) restoreCore(files[arch], source, arch, build, work);
   return files;
 }
 
-function wrapCores({ entry, payloads, cores, work }) {
+function wrapCores({ entry, build, cores, work }) {
   const files = {};
   const download = { ...entry };
   for (const arch of ARCHES) {
     const source = cores[arch];
-    const expected = payloads[arch];
+    const expected = build.payloads[arch];
     const output = join(work, downloadName(entry, arch));
     checkLocalFile(source, expected, '候选核心 ZIP 与构建记录不符');
     try {
-      download[arch] = wrapMacCore({ source, expected, build: entry.host, arch, channel: entry.channel, version: entry.version, output });
-      wrapperFiles(output, entry, arch, work);
-    } catch { throw new Error(`无法封装 ${arch} 渠道 ZIP，请核对核心文件、架构及封装工具`); }
+      download[arch] = wrapMacCore({ source, expected, build: entry.host, data: build.data,
+        arch, channel: entry.channel, version: entry.version, output });
+      wrapperFiles(output, entry, arch, build.data, work);
+    } catch { throw new Error(`无法封装 ${arch} 渠道 ZIP，请核对核心文件、架构、数据格式及封装工具`); }
     checkDownloadProof(download[arch]);
     checkLocalFile(output, download[arch], '已封装 ZIP 的大小或 SHA-256 不符');
     files[arch] = output;
@@ -143,10 +147,11 @@ export async function prepareDownloads({ repo, plan, state, builds, stage, scrat
   const staged = stageCores(stage, scratch);
   const fresh = plan.components.host.action === 'build';
   need(fresh || !info(staged), '非新建 Host 不得在 SSH 候选中携带核心');
-  if (existing) return { download: existing };
 
   const build = fresh ? builds?.host : catalog?.builds.host.find(row => row.id === entry.host);
   need(build?.id === entry.host, '缺少计划中的 Host 核心构建记录');
+  need(fresh ? build.data === CURRENT_DATA : isKnownHostData(build.data), 'Host 目录构建的数据格式不受支持');
+  if (existing) return { download: existing };
   const payloads = build.payloads;
   let source;
   if (fresh) inspectLocalCores(staged, entry.host, payloads);
@@ -167,8 +172,8 @@ export async function prepareDownloads({ repo, plan, state, builds, stage, scrat
       const moved = join(work, 'cores');
       renameSync(staged, moved);
       cores = Object.fromEntries(ARCHES.map(arch => [arch, join(moved, String(entry.host), `${arch}.zip`)]));
-    } else cores = await recoverCores({ repo, source, payloads, work, deps });
-    const result = wrapCores({ entry, payloads, cores, work });
+    } else cores = await recoverCores({ repo, source, build, work, deps });
+    const result = wrapCores({ entry, build, cores, work });
     for (const path of Object.values(cores)) rmSync(path);
     if (fresh) rmSync(join(work, 'cores'), { recursive: true });
     return result;

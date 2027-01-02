@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { recoverServerFrame } from "./server-frame-recovery";
 import type { ServerFrame } from "../pi-air/protocol-v2/frames";
 
-const base = { protocol_version: 2 as const, session_id: "session", leaf_id: "generation" };
+const base = { protocol_version: 3 as const, session_id: "session", leaf_id: "generation" };
 const direct = { target_channel_id: "channel" };
 
 type Calls = { invalidate: number; rehello: number; reconnect: number; disconnect: number };

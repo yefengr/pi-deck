@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { Store } from '../dist/daemon/store.js';
 import {
-  DEFAULT_LABEL, installService, serviceStatus, startService, stopService, uninstallService,
+  DEFAULT_LABEL, installService, migrateInstalledStore, serviceStatus, startService, stopService, uninstallService,
 } from '../dist/daemon/macos-service.js';
 
 const LAUNCH_AGENTS = join('Library', 'LaunchAgents');
@@ -88,7 +89,7 @@ function managedWorld(w, { isolated = true } = {}) {
   }
   Store.init(root).close();
   const site = isolated ? 'http://127.0.0.1:5000' : 'https://air.yefengr.cn';
-  writeFileSync(managedManifest, JSON.stringify({ schema: 1, site, channel: 'stable', build: 29, data: 1,
+  writeFileSync(managedManifest, JSON.stringify({ schema: 1, site, channel: 'stable', build: 29, data: 2,
     arch: process.arch, files: 'a'.repeat(64) }), { mode: 0o600 });
   const base = w.target({ root, agentDir, dataDirExplicit: isolated, agentDirExplicit: isolated });
   return { target: { ...base, deps: { ...base.deps, execPath, cliPath } }, managedManifest, execPath, cliPath };
@@ -477,6 +478,44 @@ test('受管 plist 只替换路由参数，能交接旧固定 Relay，且不在 
   assert.deepEqual(serviceStatus(target), { installed: true, loaded: false });
   assert.throws(() => installService({ ...target, managedManifest }), { code: 'invalid_managed_manifest' });
   assert.equal(readFileSync(plist, 'utf8'), managed);
+});
+
+test('离线格式 1 仅同包 starting 可升级；安装和查询不升级，bootstrap 前拒绝未迁移数据', t => {
+  const w = world(t, DEFAULT_LABEL);
+  const { target, managedManifest } = managedWorld(w, { isolated: false });
+  const statePath = join(target.root, 'state.json');
+  const identityPath = join(target.root, 'identity.json');
+  const state = JSON.parse(readFileSync(statePath));
+  const source = JSON.stringify({ ...state, format: 1 });
+  writeFileSync(statePath, source);
+  installService({ ...target, managedManifest });
+  assert.equal(serviceStatus(target).loaded, false);
+  assert.throws(() => startService(target), { code: 'state_migration_required' });
+  assert.equal(w.launchctl.calls.some(([action]) => action === 'bootstrap'), false);
+  const tx = join(w.home, '.pi-air-installing');
+  mkdirSync(tx, { mode: 0o700 });
+  const operationId = randomUUID();
+  const identity = createHash('sha256').update(readFileSync(identityPath)).digest('hex');
+  const record = { schema: 1, phase: 'starting', kind: 'managed', manifest: JSON.parse(readFileSync(managedManifest)),
+    identity, operationId, priorData: 1, newApp: lstatSync(dirname(managedManifest)).ino };
+  const put = fields => writeFileSync(join(tx, 'switch.json'), JSON.stringify({ ...record, ...fields }), { mode: 0o600 });
+  const upgrade = () => migrateInstalledStore(target, operationId);
+  put({});
+  assert.throws(upgrade, { code: 'state_migration_invalid' });
+  mkdirSync(join(w.home, '.pi-air-install.lock'), { mode: 0o700 });
+  for (const change of [{ phase: 'setup' }, { operationId: randomUUID() }, { priorData: 2 }, { newApp: 0 },
+    { manifest: { ...record.manifest, build: 31 } }, { identity: '0'.repeat(64) }]) {
+    put(change);
+    assert.throws(upgrade, { code: 'state_migration_invalid' });
+    assert.equal(readFileSync(statePath, 'utf8'), source);
+  }
+  put({});
+  assert.deepEqual(upgrade(), { state_format: 2 });
+  assert.deepEqual(upgrade(), { state_format: 2 });
+  assert.equal(readFileSync(join(target.root, `state.before-format-2-${operationId}.json`), 'utf8'), source);
+  assert.deepEqual(JSON.parse(readFileSync(statePath)), state);
+  assert.equal(startService(target).loaded, true);
+  assert.throws(upgrade, { code: 'state_migration_invalid' });
 });
 
 test('隔离受管安装拒绝双路由、外部 Node/CLI 和错误 plist 参数', (t) => {

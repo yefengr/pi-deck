@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from "@pi-air/protocol/session";
 import { SESSION_STATUS_KEEPALIVE_MS, SESSION_STATUS_LEASE_MS, SESSION_STATUS_REQUEST_TIMEOUT_MS, type ClientFrame, type ServerFrame, type SessionStatus } from "@pi-air/protocol/session";
 import { displayStatus, statusSignature } from "./session-display-record";
 
@@ -87,7 +88,7 @@ export class SessionStatusController {
     this.current = current;
     this.publish({ kind: "loading" });
     this.schedule(() => this.fail(current), SESSION_STATUS_REQUEST_TIMEOUT_MS);
-    if (!connection.send({ protocol_version: 2, type: "session_status_subscribe", id: current.id, channel_id: connection.channelId, session_id: connection.sessionId, leaf_id: connection.leafId })) this.fail(current);
+    if (!connection.send({ protocol_version: WIRE_SESSION_VERSION, type: "session_status_subscribe", id: current.id, channel_id: connection.channelId, session_id: connection.sessionId, leaf_id: connection.leafId })) this.fail(current);
   }
   private recover(current: Subscription): void {
     if (this.current !== current) return;
@@ -98,7 +99,7 @@ export class SessionStatusController {
     if (this.current !== current || !this.visible) return;
     if (Date.now() >= current.renewedAt + SESSION_STATUS_LEASE_MS || current.ping) { this.recover(current); return; }
     const connection = current.connection;
-    this.send({ protocol_version: 2, type: "ping", id: `${PREFIX}${this.makeId()}`, channel_id: connection.channelId, session_id: connection.sessionId, leaf_id: connection.leafId }, connection.origin, connection.send);
+    this.send({ protocol_version: WIRE_SESSION_VERSION, type: "ping", id: `${PREFIX}${this.makeId()}`, channel_id: connection.channelId, session_id: connection.sessionId, leaf_id: connection.leafId }, connection.origin, connection.send);
   }
   /** 只有当前订阅或续租明确收到通道失效，才需要重新握手。 */
   channelExpired(frame: ServerFrame, origin: object): boolean {

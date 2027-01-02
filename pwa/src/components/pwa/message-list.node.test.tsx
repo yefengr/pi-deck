@@ -192,7 +192,7 @@ test("uses a Mantine cancel action only for cancelable queued messages", () => {
 test("summarizes running tools in the group header without mounting raw args", () => {
   // 分属不同轮次，各自成组；运行中的工具在折叠的组头显示自己的标题。
   const running = (tool: string, id: string, args: Exclude<Extract<TimelinePartial, { kind: "tool" }>, { representation: "summary" }>["args"]): TimelinePartial => ({
-    protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: `group-${id}`, kind: "tool", partial_id: `tool:${id}`, tool_call_id: id, tool, args, status: "running",
+    protocol_version: 3, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: `group-${id}`, kind: "tool", partial_id: `tool:${id}`, tool_call_id: id, tool, args, status: "running",
   });
   const html = renderList([
     { kind: "partial", createdAt: 0, partial: running("read", "read-1", { path: "src/components/pwa/message-list.tsx" }) },
@@ -217,7 +217,7 @@ test("summarizes running tools in the group header without mounting raw args", (
 test("keeps streaming Thinking in the collapsed header and exposes the Reader through the detail preview", () => {
   const text = "Inspecting the request.\nFull reasoning stays collapsed.";
   const partial: TimelinePartial = {
-    protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1",
+    protocol_version: 3, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1",
     group_id: "group-1", partial_id: "thinking", kind: "thinking", status: "delta", delta: text,
   };
   const html = renderList([{ kind: "partial", createdAt: 0, partial }], { running: true });
@@ -374,7 +374,7 @@ describe("turn presentation", () => {
     );
     if (later === "formal") items.push(...events(user("u2", "g2", 3)));
     if (later === "partial") items.push({ kind: "partial", createdAt: 3, partial: {
-      protocol_version: 2, type: "timeline_partial", ...scope, group_id: "g2", partial_id: "later:assistant:0", kind: "assistant", status: "delta", delta: "Next run",
+      protocol_version: 3, type: "timeline_partial", ...scope, group_id: "g2", partial_id: "later:assistant:0", kind: "assistant", status: "delta", delta: "Next run",
     } });
     const html = renderList(items, { hasEarlier: false, running, isLive });
     expect(html).not.toContain("pwa-turn-meta");
@@ -412,11 +412,11 @@ describe("turn presentation", () => {
     // 正文、思考、工具与已完成摘要期间活动区都保持，高度不随具体活动变化。
     expect(slot(renderList([...events(user("u1", "g1", 1)), { kind: "event", event: { ...toolEvent, group_id: "g1" } }], live))).toBe(true);
     expect(slot(renderList(events(user("u1", "g1", 1), answer("a1", "g1", 2)), live))).toBe(true);
-    const streaming: TimelinePartial = { protocol_version: 2, type: "timeline_partial", ...scope, group_id: "g1", partial_id: "g1:assistant:0", kind: "assistant", status: "delta", delta: "Partial" };
+    const streaming: TimelinePartial = { protocol_version: 3, type: "timeline_partial", ...scope, group_id: "g1", partial_id: "g1:assistant:0", kind: "assistant", status: "delta", delta: "Partial" };
     expect(slot(renderList([...events(user("u1", "g1", 1)), { kind: "partial", createdAt: 2, partial: streaming }], live))).toBe(true);
-    const thinking: TimelinePartial = { protocol_version: 2, type: "timeline_partial", ...scope, group_id: "g1", partial_id: "g1:thinking:0", kind: "thinking", status: "delta", delta: "Reasoning" };
+    const thinking: TimelinePartial = { protocol_version: 3, type: "timeline_partial", ...scope, group_id: "g1", partial_id: "g1:thinking:0", kind: "thinking", status: "delta", delta: "Reasoning" };
     expect(slot(renderList([...events(user("u1", "g1", 1)), { kind: "partial", createdAt: 2, partial: thinking }], live))).toBe(true);
-    const tool: TimelinePartial = { protocol_version: 2, type: "timeline_partial", ...scope, group_id: "g1", partial_id: "tool:t1", kind: "tool", tool_call_id: "t1", tool: "bash", args: { command: "pnpm test" }, status: "running" };
+    const tool: TimelinePartial = { protocol_version: 3, type: "timeline_partial", ...scope, group_id: "g1", partial_id: "tool:t1", kind: "tool", tool_call_id: "t1", tool: "bash", args: { command: "pnpm test" }, status: "running" };
     const mixed = renderList([...events(user("u1", "g1", 1), { ...toolEvent, group_id: "g1" }), { kind: "partial", createdAt: 2, partial: tool }], live);
     const [head] = processHeads(mixed);
     expect(head).toContain('aria-expanded="false"');
@@ -436,7 +436,7 @@ describe("turn presentation", () => {
 
   test("a tool still being generated shows as preparing and counts as in progress", () => {
     const live = { hasEarlier: false, running: true };
-    const preparing: TimelinePartial = { protocol_version: 2, type: "timeline_partial", ...scope, group_id: "g1", partial_id: "tool:t1", kind: "tool", tool_call_id: "t1", tool: "bash", args: { command: "pnpm" }, status: "preparing" };
+    const preparing: TimelinePartial = { protocol_version: 3, type: "timeline_partial", ...scope, group_id: "g1", partial_id: "tool:t1", kind: "tool", tool_call_id: "t1", tool: "bash", args: { command: "pnpm" }, status: "preparing" };
     const html = renderList([...events(user("u1", "g1", 1)), { kind: "partial", createdAt: 2, partial: preparing }], live);
     const [head] = processHeads(html);
     expect(head).toContain('aria-expanded="false"');
@@ -456,7 +456,7 @@ test.each([
   { text: "\n \t\n", title: "Thinking…", preview: false },
 ])("renders the live thinking summary or running fallback in SSR ($title)", ({ text, title, preview }) => {
   const partial: TimelinePartial = {
-    protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1",
+    protocol_version: 3, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1",
     group_id: "group-1", partial_id: "thinking", kind: "thinking", status: "delta", delta: text,
   };
   const html = renderList([{ kind: "partial", createdAt: 0, partial }], { running: true });

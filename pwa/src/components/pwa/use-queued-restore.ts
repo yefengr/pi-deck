@@ -1,3 +1,4 @@
+import { PROTOCOL_VERSION as WIRE_SESSION_VERSION } from "@pi-air/protocol/session";
 import { useCallback, useRef, useState } from "react";
 import { getMessages } from "@/lib/i18n";
 import type { PeerChannel } from "@/lib/pi-air/peer-channel";
@@ -128,7 +129,7 @@ export function useQueuedRestore({ composer, readDraft, writeDraft, notify }: Op
     store(id);
     if (!draft || draft.key !== entry.attempt.draft.key || !uploadScope || !sameLease(draft, entry)) return;
     for (const item of entry.cancellation.attachments ?? []) {
-      draft.channel.send({ protocol_version: 2, type: "attachment_discard", id: crypto.randomUUID(),
+      draft.channel.send({ protocol_version: WIRE_SESSION_VERSION, type: "attachment_discard", id: crypto.randomUUID(),
         channel_id: draft.channel.channelId, session_id: draft.scope.sessionId, upload_scope: uploadScope, attachment_id: item.attachment_id });
     }
   }, [readDraft, sameLease, store]);
